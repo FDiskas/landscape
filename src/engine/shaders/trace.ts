@@ -1252,9 +1252,14 @@ vec2 cloudBody(vec3 q,float footprint){
   float base=(local.b-.5)*.1;
   float gradient=smoothstep(base,base+.1,h)*(1.-smoothstep(top*.4,top,h));
   if(gradient<=0.)return vec2(0,h);
+  // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
+  // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.
   vec4 shape=ditheredNoise(q,CLOUD_SHAPE_KM,footprint);
+  vec3 turned=vec3(q.x*.8+q.z*.6+7.3,q.y+.9,q.z*.8-q.x*.6+3.1);
+  vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.37,footprint);
   float cells=shape.g*.625+shape.b*.25+shape.a*.125;
-  float body=sat((shape.r-.66)/.32)*.6+sat((cells-.25)/.45)*.4;
+  float cellsOther=other.g*.625+other.b*.25+other.a*.125;
+  float body=(sat((shape.r-.66)/.32)*.35+sat((other.r-.66)/.32)*.25)+(sat((cells-.25)/.45)*.22+sat((cellsOther-.25)/.45)*.18);
   return vec2(sat(remap(body*gradient,1.-coverage,1.,0.,1.)),h);
 }
 
@@ -2112,6 +2117,19 @@ vec3 waterNormal(vec2 xz,float t){
     // The slope is measured in the turned frame; turn it back to the world's.
     slope+=(vec2(hx-h0,hz-h0)*turn)*VOLUME_TEXELS*.045*amp*weight;
     tile*=.41;amp*=.8;
+  }
+  // Long swell: crests hundreds of metres long, so the surface is not one scale of fine grain.
+  {
+    float a=-.4;
+    mat2 turn=mat2(cos(a),-sin(a),sin(a),cos(a));
+    vec2 q=turn*xz*vec2(1.,2.6);
+    float tileSwell=.62;
+    float e=tileSwell/VOLUME_TEXELS;
+    float lod=log2(max(fp*VOLUME_TEXELS/tileSwell,1.));
+    float h0=textureLod(noiseTex,vec3(q/tileSwell,.97),lod).r;
+    float hx=textureLod(noiseTex,vec3((q+vec2(e,0))/tileSwell,.97),lod).r;
+    float hz=textureLod(noiseTex,vec3((q+vec2(0,e))/tileSwell,.97),lod).r;
+    slope+=(vec2(hx-h0,hz-h0)*turn)*VOLUME_TEXELS*.045*.85;
   }
   return normalize(vec3(-slope.x*strength,1.,-slope.y*strength));
 }
