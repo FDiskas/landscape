@@ -43,3 +43,8 @@ updated: 2026-12-17
 ## Water calm (Ripples = 0)
 - The Ripples slider is the wind. In `waterNormal` (`src/engine/shaders/trace.ts`) the fetch-driven waves and their roughness fade with `wind=smoothstep(0,.3,ripples)`. The micro-slope floor falls from .015 to .004. Ripples 0 now gives a mirror lake. Ripples 0.3 and above look as before.
 - Before this fix, waves from `lakeFetch` stayed at full height at Ripples 0, so a big lake never went smooth.
+
+## Low sun hidden by terrain (sun glow and glitter must obey far ridges)
+- `airSunShare` (trace.ts) returned "fully lit" for `sunDir.y<=0`, but `sunRise()` (the old `smoothstep(-.06,.04,sunDir.y)`) is still about .6 at -0.3°. Air in front of the mountains glowed through them. It now tests shade until `sunRise()` is 0.
+- `BAKE_SHADOW` (bake.ts) marched 96 steps (x1.075) = about 11 km toward the sun. A low sun hidden behind a ridge farther than that still lit the water (glitter column on the fjord, seed 51147, sun 1.3°). It now marches 128 steps (about 100 km; the tile repeats every 48 km, and the march stops above `maxHeight`). Scenes with the sun behind the camera are pixel-identical.
+- Still short-ranged by design: `airSunShare` (4.5 km) and `fogSunlight` (2.1 km) look only that far toward the sun.

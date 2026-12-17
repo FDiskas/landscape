@@ -286,7 +286,7 @@ void main(){
   vec3 dir=normalize(vec3(sunDir.x,max(sunDir.y,.004),sunDir.z));
   float visible=1.;
   float t=.012;
-  for(int i=0;i<96;i++){
+  for(int i=0;i<128;i++){
     vec3 p=origin+dir*t;
     if(p.y>maxHeight)break;
     // Water is the surface: a bar drowned in the lake casts no shade on it.
