@@ -111,6 +111,8 @@ const float RAYLEIGH_FALLOFF=.36, MIE_FALLOFF=.85;
 // water, and that one number scales absorption-driven murk and scattering together.
 const vec3 WATER_CLEAR_ABSORB=vec3(450.,120.,50.);
 const float WATER_CLEAR_SCATTER_RATE=90.;
+// Ground colour at the bottom of a lake: silt and algae, brown with a green cast.
+const vec3 LAKE_BED_TINT=vec3(.95,.9,.55);
 const float CLOUD_EXTINCTION=75.;
 // Valley fog: extinction per km inside a bank at density 1 (about 220 m of sight), the
 // banks' and veils' noise scales (km), how many veils stack per km of height, and the
@@ -2192,13 +2194,23 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   }
   bedDepth=.5*bedDepth*.5+.5*max(waterLevel-baseHeight(bedXZ),0.);
   float path=bedDepth/down+bedDepth;
-  vec3 bedAlbedo=mix(vec3(.3,.27,.2),vec3(.11,.1,.085),smoothstep(.0005,.03,bedDepth));
   float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p);
   float sunHeight=max(sunDir.y,0.);
-  vec3 bedLight=sunColor*sunHeight*sunVis+skyLight*.6;
+  // The bed is the ground itself, shaded like the shore (rock, turf, gravel from the same masks), seen through water.
+  // A lake bed is not a beach: silt, weed and a film of algae make it dark and brown-green, so the ground colour is
+  // darkened and pulled toward that. Past a few metres the water has taken all of it, so it is not shaded at all.
+  vec3 bed=vec3(0);
+  float bedSeen=1.-smoothstep(.005,.008,bedDepth);
+  if(bedSeen>0.){
+    vec3 bedPoint=vec3(bedXZ.x,baseHeight(bedXZ),bedXZ.y);
+    PlantProbe none=noPlants();
+    bed=shadeTerrain(bedPoint,refracted,t+depth/down,false,none);
+    float lum=dot(bed,vec3(.2126,.7152,.0722));
+    bed=mix(bed,lum*LAKE_BED_TINT,.6)*.55*bedSeen;
+  }
   vec3 transmit=exp(-waterAbsorb*path);
   vec3 body=waterScatter*(skyLight*.8+sunColor*sunHeight*sunVis*.4);
-  vec3 under=bedAlbedo*bedLight*transmit+body*(1.-exp(-path*WATER_CLEAR_SCATTER_RATE*turbidity));
+  vec3 under=bed*transmit+body*(1.-exp(-path*WATER_CLEAR_SCATTER_RATE*turbidity));
   vec3 color=mix(under,reflected,fresnel);
 
   vec3 hv=normalize(sunDir-rd);
@@ -2208,22 +2220,23 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   float lobe=a2/(PI*pow(nh*nh*(a2-1.)+1.,2.));
   color+=sunColor*lobe*.02*sunVis*step(0.,sunDir.y);
 
-  // Foam rides the water's edge: measured along the bed (depth over its slope), ragged at two scales and
-  // broken into streaks and lace, so it never closes into a ribbon.
+  // A lake has no surf. Foam is only what a gust pushes against the bank: thin, scattered streaks right at the
+  // waterline, on gentle banks, in the rougher patches of the lake, and translucent so the dark water shows through.
   float foam=0.;
-  if(depth<.012){
+  if(depth<.004){
     float fp=t*pixelAngle;
     float e=tileSize/float(textureSize(heightTex,0).x)*1.5;
     vec2 bed=vec2(baseHeight(p.xz+vec2(e,0))-baseHeight(p.xz-vec2(e,0)),baseHeight(p.xz+vec2(0,e))-baseHeight(p.xz-vec2(0,e)))/(2.*e);
+    float gentle=1.-smoothstep(.15,.5,length(bed));
     float run=depth/max(length(bed),.03);
     float ragged=(planarNoise(p.xz,.03,.55,fp).g-.47)*.012+(planarNoise(p.xz,.008,.77,fp).b-.45)*.004;
     float edge=run+ragged;
-    float breaks=smoothstep(.3,.6,planarNoise(p.xz,.012,.41,fp).g+(planarNoise(p.xz,.004,.33,fp).b-.45)*.5);
-    float rim=(1.-smoothstep(.0004,.0032,edge))*mix(.08,1.,breaks);
-    float lace=smoothstep(.52,.78,planarNoise(p.xz,.006,.29,fp).g)*(1.-smoothstep(.0015,.009,edge))*.55;
-    foam=sat(rim+lace)*sat(.25+ripples*2.5)*smoothstep(-.0004,.0002,edge);
+    float windy=smoothstep(.45,.75,planarNoise(p.xz,.7,.93,fp*.4).g);
+    float streaks=smoothstep(.5,.72,planarNoise(p.xz*vec2(1.,2.4),.012,.41,fp).g+(planarNoise(p.xz,.004,.33,fp).b-.45)*.5);
+    float rim=(1.-smoothstep(.0002,.0016,edge))*streaks;
+    foam=rim*windy*gentle*sat(.25+ripples*2.5)*smoothstep(-.0004,.0002,edge);
   }
-  return mix(color,(sunColor*sunHeight*sunVis+skyLight)*.6,foam*.8);
+  return mix(color,(sunColor*sunHeight*sunVis+skyLight)*.35*vec3(.94,.97,1.),foam*.55);
 }
 
 // ---------------------------------------------------------------- frame
