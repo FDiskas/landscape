@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GALLERY } from "./app/gallery";
 import { useBirds } from "./app/useBirds";
 import { useShare } from "./app/useShare";
 import { useThumbnails } from "./app/useThumbnails";
 import { useViewport } from "./app/useViewport";
 import { useWallpaperExport } from "./app/useWallpaperExport";
-import { readViewState, writeViewState } from "./app/urlState";
+import { readViewState, type ViewState } from "./app/urlState";
+import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
@@ -17,9 +19,8 @@ import { ShareDialog } from "./ui/ShareDialog";
 import { TopBar } from "./ui/TopBar";
 import "./index.css";
 
-type Panel = "landscape" | "lighting" | "adjust" | "export" | null;
+type Panel = "landscape" | "lighting" | "adjust" | "export" | "gallery" | null;
 
-const HASH_WRITE_DELAY_MS = 400;
 const LANDSCAPE_OPTIONS = LANDSCAPE_IDS.map((id) => ({ id, name: LANDSCAPES[id].name, caption: LANDSCAPES[id].caption }));
 const LIGHTING_OPTIONS = LIGHTING_IDS.map((id) => ({ id, name: LIGHTING[id].name }));
 
@@ -62,10 +63,7 @@ export function App() {
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
   useEffect(() => controller?.setMode(mode), [controller, mode]);
   useEffect(() => controller?.setPlaying(playing), [controller, playing]);
-  useEffect(() => {
-    const timer = setTimeout(() => history.replaceState(null, "", writeViewState({ settings, camera })), HASH_WRITE_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [settings, camera]);
+  useViewHistory({ settings, camera }, applyView);
 
   function updateCamera(next: CameraState): void {
     controller?.setCamera(next);
@@ -81,6 +79,19 @@ export function App() {
   function changeLandscape(landscape: SceneSettings["landscape"]): void {
     setSettings({ ...settings, landscape });
     updateCamera(defaultCamera(landscape, settings.seed));
+  }
+
+  /** Applies a view whole: landscape, light, every adjustment, seed and camera. */
+  function applyView(view: ViewState): void {
+    setSettings(view.settings);
+    updateCamera(view.camera);
+  }
+
+  function applyGalleryItem(id: string): void {
+    const item = GALLERY.find((candidate) => candidate.id === id);
+    if (!item) return;
+    applyView(item.view);
+    setPanel(null);
   }
 
   function openExport(): void {
@@ -137,6 +148,10 @@ export function App() {
           onShare={() => void sharer.share()}
           onFullscreen={toggleFullscreen}
           onHide={() => setHidden(true)}
+          galleryOpen={panel === "gallery"}
+          galleryThumbnails={thumbnails.gallery}
+          onToggleGallery={() => togglePanel("gallery")}
+          onSelectGalleryItem={applyGalleryItem}
         />
 
         {panel === "adjust" && (

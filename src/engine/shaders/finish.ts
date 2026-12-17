@@ -44,8 +44,8 @@ vec3 lightShafts(vec2 uv,float noise,float lodBase){
   for(int i=0;i<24;i++){
     float t=(float(i)+noise)/24.;
     vec2 p=uv+ray*(t*stop);
-    // Blurred wide enough that one narrow cloud gap lights a soft fan, not a thin vertical streak.
-    float aperture=textureLod(image,p,lodBase+3.).a;
+    // Blurred enough that one narrow cloud gap lights a soft fan, not a thin streak, yet a ridge notch still cuts a clear beam.
+    float aperture=textureLod(image,p,lodBase+2.).a;
     float base=textureLod(image,p,lodBase+6.).a;
     flux+=max(0.,aperture-.8*base)*(.4+t);
   }

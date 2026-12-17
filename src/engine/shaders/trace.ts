@@ -1259,6 +1259,13 @@ struct AirLayer{vec3 transmit;vec3 glow;};
 
 // Samples along a view ray that test whether the air there is in the sun or in a mountain's shadow.
 const int AIR_STEPS=6;
+// Forward scatter of the sun in haze: a bright sun low behind a ridge must lift the air, not drown the ridge in a blob.
+const float SUN_HAZE_GLOW=.016;
+
+/** How much of the sun's disc is above the horizon: 0 once it has set, 1 when it is clearly up. */
+float sunRise(){
+  return smoothstep(-.06,.04,sunDir.y);
+}
 
 /**
  * Share of the air along a ray that the sun reaches. Each sample looks toward the sun over
@@ -1267,7 +1274,7 @@ const int AIR_STEPS=6;
  * shafts stand out of the peaks. Samples are weighted by the aerosol density they see.
  */
 float airSunShare(vec3 ro,vec3 rd,float t){
-  if(sunDir.y<=.0)return 1.;
+  if(sunRise()<=0.)return 1.;
   float lit=0.,total=0.;
   for(int i=0;i<AIR_STEPS;i++){
     float f=(float(i)+fract(lightJitter+float(i)*.618))/float(AIR_STEPS);
@@ -1294,13 +1301,13 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
   vec3 transmit=exp(-tauR-tauM);
-  float sunUp=smoothstep(-.06,.04,sunDir.y);
+  float sunUp=sunRise();
   float share=airSunShare(ro,rd,t);
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   // In shadow only skylight scatters: the air is dimmer, and bluer, than in the beam.
   vec3 shade=mix(vec3(.62,.72,.95),vec3(1),share);
   vec3 aerosol=mix(air,grey,.45)*.9*mix(vec3(.55,.62,.8),vec3(1),share)
-    +sunColor*(hg(dot(rd,sunDir),.76)*.05+.006)*sunUp*share;
+    +sunColor*(hg(dot(rd,sunDir),.76)*SUN_HAZE_GLOW+.006)*sunUp*share;
   vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
   // Over a green land the far air is not neutral blue: ranges go blue-green with distance. The in-scatter leans teal
   // (less red, a little more green), and only as much as the air is already cool, so warm dusk air keeps its colour.
@@ -1542,7 +1549,7 @@ float fogShadow(vec3 p){
 
 /** Share of the sun that reaches a point of the fog: ridges shade it, which cuts shafts and shadows into the banks. */
 float fogSunlight(vec3 p){
-  float up=smoothstep(-.06,.04,sunDir.y);
+  float up=sunRise();
   if(up<=0.)return 0.;
   float vis=1.;
   for(int i=0;i<3;i++){
@@ -2248,6 +2255,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
 const vec2 WIND=vec2(.914,.406);
 // Rms slope of the water's finest roughness, always there however calm the surface looks.
 const float WATER_MICRO_SLOPE=.015;
+// The same with no wind at all: a mirror, as a sheltered lake at dawn.
+const float WATER_CALM_MICRO_SLOPE=.004;
+// The Ripples setting is the wind. At and above this value the waves run at full height; below it they die away to a mirror.
+const float FULL_WAVES_AT_RIPPLES=.3;
 /**
  * Open water upwind of a point (km), from the heightfield: waves grow with the distance wind has run over water, so
  * a pond is ripples and a big lake or fjord is ripples on chop on swell. Taps thicken near the point, and each counts
@@ -2347,15 +2358,16 @@ vec3 waterNormal(vec2 xz,float t,float stretch,out float sigma,out float lostSlo
   float fetch=lakeFetch(xz);
   float resolvedWave;
   float seaFade=mix(1.,.45,smoothstep(1.5,8.,t));
-  vec2 sea=waveSlope(xz,fp,fetch,gust,resolvedWave)*seaFade;
+  float wind=smoothstep(0.,FULL_WAVES_AT_RIPPLES,ripples);
+  vec2 sea=waveSlope(xz,fp,fetch,gust,resolvedWave)*seaFade*wind;
   vec2 tilt=slope*strength+sea;
   // What the normal no longer carries at this distance is not flat water: it is slopes too fine for the pixel (and
   // the ripples and waves faded out above), so it goes into the roughness of the surface. Mean squares add. A calm
   // patch keeps only a little of it, so it reflects sharper than a gusty one.
   float rmsRipple=.054*ripples*mix(.6,1.3,gust);
-  float rmsWave=.056*sqrt(sat(fetch/4.))*mix(.7,1.25,gust);
+  float rmsWave=.056*sqrt(sat(fetch/4.))*mix(.7,1.25,gust)*wind;
   float keptRipple=decay*resolvedRipple,keptWave=seaFade*resolvedWave;
-  float micro=WATER_MICRO_SLOPE+.05*ripples*mix(.4,1.3,gust);
+  float micro=mix(WATER_CALM_MICRO_SLOPE,WATER_MICRO_SLOPE,wind)+.05*ripples*mix(.4,1.3,gust);
   float lost2=rmsRipple*rmsRipple*(1.-keptRipple*keptRipple)+rmsWave*rmsWave*(1.-keptWave*keptWave);
   lostSlope=sqrt(lost2);
   sigma=sqrt(micro*micro+lost2);
