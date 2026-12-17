@@ -1409,7 +1409,7 @@ bool curvedLevel(vec3 ro,vec3 rd,float level,out vec2 roots){
   return true;
 }
 
-vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out float depth){
+vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth){
   depth=tEnd;
   if(cloudCoverage<=.001)return vec4(0,0,0,1);
   // The layer is a shell around the Earth, so far off it sinks toward the horizon.
@@ -1439,7 +1439,7 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
     p.y+=earthDrop(t);
     vec3 q=cloudSpace(p);
     // Filter by the pixel, not the step: jittered steps average out across samples.
-    float fp=max(t*pixelAngle,ds*.03);
+    float fp=max(t*cone,ds*.03);
     vec2 body=cloudBody(q,fp);
     if(body.x<=0.){t+=ds*CLOUD_EMPTY_STRIDE;continue;}
     float cavity;
@@ -2267,10 +2267,9 @@ float lakeFetch(vec2 xz){
 }
 
 /** Slope of the wind-driven waves: chop tens of metres long and swell a few hundred, crests across the wind. */
-vec2 waveSlope(vec2 xz,float t,float fetch,float gust,out float resolved){
+vec2 waveSlope(vec2 xz,float fp,float fetch,float gust,out float resolved){
   // Wave height grows about with the square root of the fetch, and the sea is never all one height.
   float grown=sqrt(sat(fetch/4.));
-  float fp=t*pixelAngle;
   vec2 across=vec2(-WIND.y,WIND.x);
   vec2 base=vec2(dot(xz,WIND),dot(xz,across));
   vec2 slope=vec2(0);
@@ -2294,8 +2293,17 @@ vec2 waveSlope(vec2 xz,float t,float fetch,float gust,out float resolved){
   return slope*grown*mix(.7,1.25,gust);
 }
 
-vec3 waterNormal(vec2 xz,float t,out float sigma){
-  float fp=t*pixelAngle;
+/**
+ * How much longer than wide a pixel's footprint on the water is, past what the foreground needs. The footprint is
+ * t*pixelAngle across the view but 1/sin(grazing angle) times that along it: 17 times at a few hundred metres, over a
+ * hundred near the horizon. Every ripple there is averaged along the view, so fading ripples by the across footprint
+ * alone leaves them to alias into speckle. Beginning only where the stretch passes 3 (a viewer standing at the
+ * water's edge looks down steeper than that), the foreground keeps its detail.
+ */
+float waterStretch(vec3 rd){return max(1.,.33/max(-rd.y,.004));}
+
+vec3 waterNormal(vec2 xz,float t,float stretch,out float sigma,out float lostSlope){
+  float fp=t*pixelAngle*stretch;
   // Wind is neither constant nor everywhere. Each ripple scale runs along its own direction, and slowly varying
   // weights decide which one dominates where, so the direction wanders across the lake without the phase
   // swirls that a position-dependent rotation would cause. The surface also alternates between calm and gusty
@@ -2339,7 +2347,7 @@ vec3 waterNormal(vec2 xz,float t,out float sigma){
   float fetch=lakeFetch(xz);
   float resolvedWave;
   float seaFade=mix(1.,.45,smoothstep(1.5,8.,t));
-  vec2 sea=waveSlope(xz,t,fetch,gust,resolvedWave)*seaFade;
+  vec2 sea=waveSlope(xz,fp,fetch,gust,resolvedWave)*seaFade;
   vec2 tilt=slope*strength+sea;
   // What the normal no longer carries at this distance is not flat water: it is slopes too fine for the pixel (and
   // the ripples and waves faded out above), so it goes into the roughness of the surface. Mean squares add. A calm
@@ -2348,11 +2356,13 @@ vec3 waterNormal(vec2 xz,float t,out float sigma){
   float rmsWave=.056*sqrt(sat(fetch/4.))*mix(.7,1.25,gust);
   float keptRipple=decay*resolvedRipple,keptWave=seaFade*resolvedWave;
   float micro=WATER_MICRO_SLOPE+.05*ripples*mix(.4,1.3,gust);
-  sigma=sqrt(micro*micro+rmsRipple*rmsRipple*(1.-keptRipple*keptRipple)+rmsWave*rmsWave*(1.-keptWave*keptWave));
+  float lost2=rmsRipple*rmsRipple*(1.-keptRipple*keptRipple)+rmsWave*rmsWave*(1.-keptWave*keptWave);
+  lostSlope=sqrt(lost2);
+  sigma=sqrt(micro*micro+lost2);
   return normalize(vec3(-tilt.x,1.,-tilt.y));
 }
 
-vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
+vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   vec3 air;
   vec3 color=skyRadiance(r,dot(r,sunDir),air);
   PlantProbe plants;
@@ -2364,19 +2374,19 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   float tHit=traceTerrain(start,r,MAX_DIST,quality==2?220:130,false,plants);
   float tEnd=MAX_DIST;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(start+r*tHit,r,travelled+tHit,false,plants),start,r,tHit,air);
+    color=aerialPerspective(shadeTerrain(start+r*tHit,r,(travelled+tHit)*cone/pixelAngle,false,plants),start,r,tHit,air);
     tEnd=tHit;
   }
   float depth;
-  vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,depth);
+  vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,cone,depth);
   return color*cloud.a+hazedVolume(cloud,p,r,depth,air);
 }
 
 float schlickWater(float cosTheta){return .02+.98*pow(1.-cosTheta,5.);}
 
 vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
-  float sigma;
-  vec3 n=waterNormal(p.xz,t,sigma);
+  float sigma,lostSlope;
+  vec3 n=waterNormal(p.xz,t,waterStretch(rd),sigma,lostSlope);
   float facing=max(dot(-rd,n),0.);
   // Fresnel over the slopes the normal does not resolve: Schlick averaged at the view angle tilted by +-sigma (weights
   // 1:2:1, in the plane of the view). From above that lifts the reflection a little off 2%; at grazing, where Schlick
@@ -2397,7 +2407,11 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   leaned=dot(-rd,leaned)>.12?leaned:n;
   vec3 r=reflect(rd,leaned);
   r=normalize(vec3(r.x,abs(r.y)+.002,r.z));
-  vec3 reflected=traceReflection(p,r,t,jitter);
+  // Ripples finer than the footprint scatter the reflection over a cone, not along one ray: what the surface no longer
+  // resolves widens the cone the reflected clouds and ground are filtered by (as the pixel's own cone does for the
+  // view), so rough far water reflects a smooth image and not a crisp one that the random tilts then speckle.
+  float cone=max(pixelAngle,1.6*lostSlope);
+  vec3 reflected=traceReflection(p,r,t,cone,jitter);
 
   vec3 refracted=refract(rd,n,.75);
   float down=max(-refracted.y,.1);
@@ -2531,7 +2545,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #ifdef FOLIAGE_VOLUME
   if(!hidden)
 #endif
-  cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
+  cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,pixelAngle,depth);
   color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);
   // Where cloud veils the sun, its light scatters in the cloud itself: a round glare that does not follow the cloud's
   // holes, so the sun reads as a disc behind thin cloud and not as a blob in the shape of the gap it shines through.
