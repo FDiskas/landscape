@@ -907,12 +907,15 @@ bool foliageSeen(FoliageView view){return view.transmittance<1.;}
 float foliageDistance(FoliageView view){return view.distanceSum/max(1.-view.transmittance,1e-6);}
 
 /** Adds the foliage met over a step of ds (km) at distance t. Where it is less exposed, sky and sun reach less of it. */
-void addFoliage(inout FoliageView view,vec4 foliage,float t,float ds){
+void addFoliage(inout FoliageView view,vec4 foliage,float t,float ds,vec2 xz){
   float alpha=1.-exp(-foliage.x*ds);
   if(alpha<=0.)return;
   float weight=view.transmittance*alpha;
   float exposure=foliage.z;
-  vec3 albedo=foliageColour(foliageSpecies(foliage.y),foliage.w)*weight;
+  // A crown is lit from one side by a sun that is warm and a sky that is grey; a surface turns that into green by its
+  // normal, a volume has none, so the leaves' own colour is pushed toward green here (needles and larch less).
+  vec3 leafy=foliage.y==MAT_LEAVES?vec3(.92,1.3,.6):vec3(.95,1.15,.75);
+  vec3 albedo=foliageColour(foliageSpecies(foliage.y),foliage.w)*leafy*standTint(xz)*weight;
   float through=foliage.y==MAT_NEEDLES?.15:.6;
   view.reflects+=albedo*exposure;
   view.glows+=albedo*through*exposure;
@@ -1159,7 +1162,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     float crown=near.crownGap>0.?max(near.crownGap*.7,pixel):foliageStep(t,i);
     float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(near.solid.x*.7,pixel),crown);
     float ds=min(max(gaps.soil*.42,stride),reach);
-    addFoliage(plants.view,near.foliage,t,ds);
+    addFoliage(plants.view,near.foliage,t,ds,(ro+rd*t).xz);
     if(hideBehindFoliage(plants.view)){
       hi=-1.;probe=beginProbe(plants,ro,rd,hi);
       continue;
@@ -1804,7 +1807,7 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
   float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);
   float occlusion=surfaceAt(p.xz).z*mix(1.,.6,lowness);
   float mu=dot(rd,sunDir);
-  vec3 light=sunColor*sunVis*(view.reflects*(.8-.4*mu)+view.glows*pow(sat(mu),3.))
+  vec3 light=sunColor*sunVis*(view.reflects*(1.25-.5*mu)+view.glows*pow(sat(mu),3.))
     +view.skyLit*occlusion*(sky*1.1+bounce*.4);
   AirLayer a=airBetween(ro,rd,d,air);
   return light*a.transmit+a.glow*(1.-view.transmittance);
