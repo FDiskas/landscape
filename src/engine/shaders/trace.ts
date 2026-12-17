@@ -211,6 +211,19 @@ vec3 groundNormal(vec2 xz,float t,float fp,vec3 baked){
 }
 
 /**
+ * Forest stands: woods are planted, burnt and felled in blocks, so each block has one species mix and age.
+ * Returns a colour factor per block some 100 m across: dark old conifer, yellow-olive larch and birch, or the
+ * common green, so woods read as a patchwork and not as one green. Averages near 1, so woods keep their brightness.
+ */
+vec3 standTint(vec2 xz){
+  vec4 n=detailNoise(xz,.42,.45,0.);
+  float yellow=smoothstep(.58,.74,n.g);
+  float dark=smoothstep(.45,.3,n.b)*(1.-yellow);
+  vec3 tint=mix(vec3(1.),vec3(1.65,1.5,.62),yellow*.75);
+  return tint*mix(1.,.7,dark)*mix(1.,.9,yellow);
+}
+
+/**
  * Share of ground under forest. Slack (km) loosens every edge, so that a
  * point can tell whether any tree within reach of it might stand.
  */
@@ -576,13 +589,20 @@ vec4 shrub(Plant bush){
   l.xz=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*l.xz;
   float lobes=1.+.22*sin(3.*atan(l.z,l.x)+bush.seed.z*40.)+.12*sin(5.*atan(l.z,l.x)+bush.seed.y*23.);
   vec3 radii=size*vec3(mix(.85,1.5,fract(bush.seed.x*7.3))*lobes,mix(.5,.9,bush.seed.x),mix(.6,1.05,bush.seed.y)*lobes);
+  // Three habits: about a third stand tall, narrow and open (juniper, willow), a few spread as flat mats (heather),
+  // the rest are cushions. Widths stay inside SHRUB_SPAN and heights inside SHRUB_REACH.
+  float upright=smoothstep(.6,.78,fract(bush.seed.y*5.3+bush.seed.x*3.1));
+  float mat=1.-smoothstep(.0,.16,fract(bush.seed.z*7.9+.37))*(1.-upright);
+  mat*=1.-upright;
+  radii.y*=mix(mix(1.,1.55,upright),.55,mat);
+  radii.xz*=mix(mix(1.,.62,upright),1.12,mat);
   float shell=length((l-vec3(0,radii.y*.25,0))/radii);
   float d=(shell-1.)*min(radii.y,radii.z*.9);
   if(d<.6){
     vec4 n=volumeNoise(bush.world,.0024,footprintAt(bush.world));
     d+=(.5-(n.g*.6+n.b*.4))*size*.5;
     // Pits between the sprays, where the canopy is open and shows the dark inside.
-    d=max(d,(n.b-.64)*size*.4);
+    d=max(d,(n.b-mix(.64,.5,upright))*size*.4);
   }
   return vec4(d,MAT_SHRUB,sat(1.-shell),bush.seed.z);
 }
@@ -1722,7 +1742,7 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   }
 #ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
-  return foliageColour(species,tone)*spray;
+  return foliageColour(species,tone)*spray*standTint(p.xz);
 #else
   float furrows=solidNoise(p*vec3(1,.12,1),.0012,fp).g;
   vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
@@ -1821,7 +1841,7 @@ vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
  * dry turf some tens of metres across (hollows hold the green), tussocks a few metres across with
  * bare soil between them (the same noise that raises them in microRelief), and the blades.
  */
-struct Sward{float green;float density;float tall;float tone;};
+struct Sward{float green;float density;float tall;float tone;float lit;};
 
 Sward swardField(vec2 xz,float fp,float drainage,vec4 broad){
   float pasture=planarNoise(xz,7.3,.19,fp).g;
@@ -1842,6 +1862,21 @@ Sward swardField(vec2 xz,float fp,float drainage,vec4 broad){
   sw.density=mix(.85,sw.density,1.-smoothstep(.00006,.00035,fp));
   sw.tall=(.5+.85*smoothstep(.36,.68,tussock))*(.75+.5*sw.green);
   sw.tone=mix(tufts,.48,far);
+  // The scale a walker reads first: tussocks half a metre to a metre across, with dark gaps between them. Each
+  // crown is taller, lighter and drier than the gap around it, and drier still on knolls (low drainage), so a
+  // pasture is a patchwork of crowns, not a carpet. It resolves only while a pixel is a fraction of a crown,
+  // then hands over to the mean, so a far hillside never turns to spots.
+  // Two crown sizes (about 0.6 m and 1 m, at unrelated scales) beat against each other, so crowns differ in size
+  // and the gaps between them in width, and no crown has a twin.
+  float crowns=detailNoise(xz,.0023,.53,fp).g*.62+detailNoise(xz,.00373,.57,fp).g*.38;
+  float resolved=1.-smoothstep(.000015,.00012,fp);
+  float crown=smoothstep(.26,.64,crowns);
+  float knoll=1.-smoothstep(.05,.5,drainage);
+  sw.density*=mix(1.,.42+.75*crown,resolved);
+  sw.green=sat(sw.green-(crowns-.5)*.35*resolved-knoll*.18*resolved);
+  sw.tone=mix(sw.tone,.3+.55*crowns,resolved*.75);
+  sw.tall*=mix(1.,.5+.95*crown,resolved);
+  sw.lit=mix(.5,crown,resolved);
   return sw;
 }
 
@@ -1885,7 +1920,7 @@ vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward,float density){
   // The blade noise tiles every BLADE_TILE_KM; a random shift per few tiles keeps the repeats from lining up as stripes.
   vec2 shift=hashCell(ivec3(ivec2(floor(p.xz/(BLADE_TILE_KM*3.)))+ivec2(1<<20),2),311u).xy*BLADE_TILE_KM;
   // Healthy turf keeps the blade density it always had; only real gaps thin out.
-  float gaps=max(.75-density,0.)*.2;
+  float gaps=max(.75-density,0.)*.4;
   for(int i=0;i<GRASS_STEPS;i++){
     float f=1.-(float(i)+jitterGlobal)/float(GRASS_STEPS);
     vec3 q=p-rd*(span*f);
@@ -2022,7 +2057,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     vec3 straw=vec3(.17,.14,.07);
     // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
     // more toward the tips of dry clumps.
-    vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z);
+    vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z)*(.55+.9*sward.lit);
     float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
     struck=mix(struck,straw*(.7+.6*blade.z),dead);
     if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground)*.3)struck=petalField(xz,0.,broad,fine);
@@ -2077,7 +2112,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float lift=canopy>0.?p.y-ground-groundDetail(xz,ground,baked.y,footprintDistance)*fade:0.;
   float tree=step(.0004,canopy)*smoothstep(.0001,.0006,lift);
   // Each tree gets its own shade and a touch of yellow or blue.
-  vec3 foliage=foliageColour(crown.y,crown.z)*(.85+.3*fine.b);
+  vec3 foliage=foliageColour(crown.y,crown.z)*(.85+.3*fine.b)*standTint(xz);
   foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
   float within=sat(lift/max(canopy,.001));
   float clumps=1.;
@@ -2095,7 +2130,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     vec4 crowns=detailNoise(xz,.06,.5,fp);
     float clump=smoothstep(.2,.85,crowns.b*.65+crowns.g*.35);
     float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
-    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump);
+    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump)*standTint(xz);
     woodsAo*=.75+.5*clump;
   }
   albedo=mix(albedo,woodsColour,distantWoods);
