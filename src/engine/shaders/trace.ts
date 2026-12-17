@@ -2041,11 +2041,18 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   n=normalize(vec3(n.x-hill.slope.x*n.y*aboveWater,n.y,n.z-hill.slope.y*n.y*aboveWater));
 
   // Grass holds on gentle and concave ground, broken by rock where the slope steepens.
-  float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1;
-  float grassCover=smoothstep(.76,.86,nBase.y+patchy+drainage*.14-convex*.18)*smoothstep(0.,.003,rel);
-  // Scree collects in hollows below steep faces.
+  // How well the slope keeps soil. Smooth ground gives one clean line between rock and turf, so the edge is broken at
+  // every scale: broad patches, stands of turf a few tens of metres across (in 3D, so a face does not stretch them)
+  // and tufts clinging in the pockets.
+  float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1
+    +(solidNoise(p,.06,fp).g-.5)*.18+(solidNoise(p,.012,fp).b-.5)*.22+(solidNoise(p,.0035,fp).a-.5)*.14;
+  float hold=nBase.y+patchy+drainage*.14-convex*.18;
+  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel);
+  // Scree collects in hollows below steep faces, and as a ragged apron where the face gives way to turf.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
-  float scree=smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover);
+  float apron=smoothstep(.5,.6,hold)*(1.-smoothstep(.66,.78,hold));
+  float scree=max(smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover),
+    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55);
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
   float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
   float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
@@ -2074,6 +2081,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
+  // Talus under a face is weathered and lichened, darker than fresh gravel.
+  gravel*=mix(1.,.5,apron);
 
   vec3 albedo=mix(rock,gravel,scree);
   float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
