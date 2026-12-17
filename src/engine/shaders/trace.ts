@@ -2262,12 +2262,19 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   vec3 under=bed*transmit+body*(1.-exp(-path*WATER_CLEAR_SCATTER_RATE*turbidity));
   vec3 color=mix(under,reflected,fresnel);
 
-  vec3 hv=normalize(sunDir-rd);
-  float rough=.012+.1*ripples;
-  float a2=rough*rough;
-  float nh=max(dot(n,hv),0.);
-  float lobe=a2/(PI*pow(nh*nh*(a2-1.)+1.,2.));
-  color+=sunColor*lobe*.02*sunVis*step(0.,sunDir.y);
+  // Sun glitter: a GGX lobe on the perturbed normal (microfacets finer than a pixel), with Schlick's Fresnel and
+  // Smith shadowing, times the cosine to the sun. The waves tilt the normal, so the lobe breaks into the
+  // glints of the wave faces that turn toward the sun, not one smooth patch.
+  if(sunDir.y>0.){
+    vec3 hv=normalize(sunDir-rd);
+    float alpha=.03+.1*ripples;
+    float a2=alpha*alpha;
+    float nh=max(dot(n,hv),0.),nl=max(dot(n,sunDir),0.),nv=max(facing,.02);
+    float d=a2/(PI*pow(nh*nh*(a2-1.)+1.,2.));
+    float gl=2.*nl/(nl+sqrt(a2+(1.-a2)*nl*nl)),gv=2.*nv/(nv+sqrt(a2+(1.-a2)*nv*nv));
+    float f=.02+.98*pow(1.-max(dot(hv,sunDir),0.),5.);
+    color+=sunColor*sunVis*d*gl*gv*f/(4.*nl*nv+.02)*nl;
+  }
 
   // A lake has no surf. Foam is only what a gust pushes against the bank: thin, scattered streaks right at the
   // waterline, on gentle banks, in the rougher patches of the lake, and translucent so the dark water shows through.
