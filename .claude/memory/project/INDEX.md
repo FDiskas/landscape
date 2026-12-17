@@ -1,1 +1,1 @@
-- [renderer-gotchas](renderer-gotchas.md) — GLSL/tree/camera pitfalls, headless screenshot readiness flag, Cloud Lab credit. tags: webgl, glsl, testing, attribution
+- [renderer-gotchas](renderer-gotchas.md) — do not touch water shading; erosion/tree/cloud/rock pitfalls; user's dev server on :3000; headless test flag; Cloud Lab credit. tags: webgl, glsl, erosion, testing

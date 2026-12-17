@@ -26,6 +26,25 @@ ivec2 wrapCell(ivec2 cell,int period){return cell-period*ivec2(floor(vec2(cell)/
 ivec3 wrapCell(ivec3 cell,int period){return cell-period*ivec3(floor(vec3(cell)/float(period)));}
 `;
 
+/**
+ * Cubic B-spline filtering from four bilinear taps (needs linear filtering).
+ * Smooth (C2) between texels, so heightfields show no facets or creases.
+ */
+export const CUBIC_SAMPLE = /* glsl */ `
+vec4 cubicSample(sampler2D tex,vec2 uv){
+  vec2 size=vec2(textureSize(tex,0));
+  vec2 st=uv*size-.5;
+  vec2 i=floor(st),f=st-i;
+  vec2 f2=f*f,f3=f2*f;
+  vec2 w0=(1.-3.*f+3.*f2-f3)/6.,w1=(4.-6.*f2+3.*f3)/6.;
+  vec2 w2=(1.+3.*f+3.*f2-3.*f3)/6.,w3=f3/6.;
+  vec2 g0=w0+w1,g1=w2+w3;
+  vec2 c0=(i-.5+w1/g0)/size,c1=(i+1.5+w3/g1)/size;
+  return g0.y*(g0.x*textureLod(tex,c0,0.)+g1.x*textureLod(tex,vec2(c1.x,c0.y),0.))
+    +g1.y*(g0.x*textureLod(tex,vec2(c0.x,c1.y),0.)+g1.x*textureLod(tex,c1,0.));
+}
+`;
+
 /** Tileable gradient noise with analytic derivatives (value, d/dx, d/dy). */
 export const PERIODIC_NOISE = /* glsl */ `
 vec2 latticeGradient(ivec2 cell,int period,uint salt){

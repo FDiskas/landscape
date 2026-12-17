@@ -1,9 +1,10 @@
-import { COMMON, PERIODIC_NOISE } from "./common";
+import { COMMON, CUBIC_SAMPLE, PERIODIC_NOISE } from "./common";
 
 /**
- * Builds the tileable heightfield (km) in R and the erosion signal in G.
+ * Builds the tileable heightfield before stream-power erosion: height (km)
+ * in R and a drainage area of one cell in G.
  * Shape: warped ridged fbm, a composed basin for the lake and a ring of
- * taller ranges, then gully erosion that follows the local slope.
+ * taller ranges, then gully noise that follows the local slope.
  */
 export const BAKE_TERRAIN = /* glsl */ `
 ${COMMON}
@@ -151,6 +152,7 @@ const float AREA_EXPONENT=.5;
 const float TALUS=2.2;
 const float DIFFUSION=.004;
 const float PIT_LIFT=.00001;
+const float SHORE_FADE_KM=.06;
 
 void main(){
   ivec2 c=ivec2(gl_FragCoord.xy);
@@ -172,7 +174,8 @@ void main(){
   }
   float next=h;
   if(h>baseLevel){
-    float rate=strength*pow(area,AREA_EXPONENT);
+    // Fading near the shore keeps valley floors sloping into the water instead of planing flat shelves at its level.
+    float rate=strength*pow(area,AREA_EXPONENT)*smoothstep(0.,SHORE_FADE_KM,h-baseLevel);
     if(steepest>0.){
       float e=rate/run;
       next=(h+e*receiver)/(1.+e);
@@ -186,17 +189,43 @@ void main(){
 }
 `;
 
-/** Writes the eroded height (R, km) and a log drainage signal (G, 0..1) for shading. */
-export const EROSION_RESOLVE = /* glsl */ `
+/** Averages blocks of the full heightfield into the coarse erosion grid (height, area 1). */
+export const EROSION_SEED = /* glsl */ `
 ${COMMON}
-uniform sampler2D state;
+uniform sampler2D source;
+uniform int factor;
 out vec4 frag;
 
-const float DRAINAGE_LOG_RANGE=14.;
+void main(){
+  ivec2 base=ivec2(gl_FragCoord.xy)*factor;
+  float sum=0.;
+  for(int y=0;y<8;y++)for(int x=0;x<8;x++){
+    if(x<factor&&y<factor)sum+=texelFetch(source,base+ivec2(x,y),0).r;
+  }
+  frag=vec4(sum/float(factor*factor),1,0,0);
+}
+`;
+
+/**
+ * Adds the coarse erosion (eroded minus uneroded, cubic-filtered) to the full
+ * heightfield. Writes height (R, km) and a log drainage signal (G, 0..1).
+ */
+export const EROSION_RESOLVE = /* glsl */ `
+${COMMON}
+${CUBIC_SAMPLE}
+uniform sampler2D source, eroded, original;
+uniform float areaScale;
+out vec4 frag;
+
+const float DRAINAGE_LOG_RANGE=16.;
 
 void main(){
-  vec4 s=texelFetch(state,ivec2(gl_FragCoord.xy),0);
-  frag=vec4(s.x,sat(log2(max(s.y,1.))/DRAINAGE_LOG_RANGE),0,1);
+  vec2 uv=gl_FragCoord.xy/vec2(textureSize(source,0));
+  float h=texelFetch(source,ivec2(gl_FragCoord.xy),0).r;
+  vec4 after=cubicSample(eroded,uv);
+  float before=cubicSample(original,uv).r;
+  float drainage=sat(log2(max(after.y*areaScale,1.))/DRAINAGE_LOG_RANGE);
+  frag=vec4(h+after.x-before,drainage,0,1);
 }
 `;
 

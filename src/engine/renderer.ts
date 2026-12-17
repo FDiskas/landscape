@@ -8,8 +8,18 @@ import {
   type ShaderProgram,
   type UniformValues,
 } from "./gl";
-import type { ResolvedScene } from "./settings";
-import { BAKE_NOISE_VOLUME, BAKE_PROBE, BAKE_SHADOW, BAKE_SURFACE, BAKE_TERRAIN } from "./shaders/bake";
+import type { ErosionParams, ResolvedScene } from "./settings";
+import {
+  BAKE_NOISE_VOLUME,
+  BAKE_PROBE,
+  BAKE_SHADOW,
+  BAKE_SURFACE,
+  BAKE_TERRAIN,
+  EROSION_FLOW,
+  EROSION_RESOLVE,
+  EROSION_SEED,
+  EROSION_STEP,
+} from "./shaders/bake";
 import { FINISH } from "./shaders/finish";
 import { TRACE } from "./shaders/trace";
 
@@ -36,13 +46,22 @@ export interface Frame {
   readonly camera: CameraState;
 }
 
-const UNIT = { height: 0, surface: 1, shadow: 2, noise: 3, history: 4, image: 5 } as const;
+const UNIT = {
+  height: 0, surface: 1, shadow: 2, noise: 3, history: 4, image: 5,
+  bakeSource: 6, bakeEroded: 7, bakeOriginal: 8,
+} as const;
 const TILE_KM = 48;
 const HEIGHTMAP_SIZE = 2048;
 const PROBE_BLOCK = 4;
 const PROBE_SIZE = HEIGHTMAP_SIZE / PROBE_BLOCK;
 const NOISE_SIZE = 128;
 const BAKE_STRIP_ROWS = 256;
+/** Erosion runs on a coarse grid; its height change is added back to the full heightfield. */
+const EROSION_SIZE = 1024;
+const EROSION_FACTOR = HEIGHTMAP_SIZE / EROSION_SIZE;
+/** Drainage area reaches one cell further upstream per pass. */
+const EROSION_PASSES = 300;
+const EROSION_FLUSH_INTERVAL = 16;
 const CLOUD_FLOOR_KM = 1.5;
 const CLOUD_THICKNESS_KM = 1.5;
 const SHAFT_GAIN = 0.55;
@@ -63,8 +82,27 @@ interface TerrainTextures {
   };
 }
 
+interface RenderTexture {
+  readonly texture: WebGLTexture;
+  readonly framebuffer: WebGLFramebuffer;
+}
+
+/** Textures that live only during a terrain bake. */
+interface BakeScratch {
+  /** Full-resolution heights before erosion. */
+  readonly source: RenderTexture;
+  /** Coarse heights before erosion, to measure what erosion changed. */
+  readonly original: RenderTexture;
+  /** Coarse ping-pong erosion state: height, drainage area, flow terms. */
+  readonly state: readonly [RenderTexture, RenderTexture];
+}
+
 interface Programs {
   readonly terrain: ShaderProgram;
+  readonly erosionFlow: ShaderProgram;
+  readonly erosionStep: ShaderProgram;
+  readonly erosionSeed: ShaderProgram;
+  readonly erosionResolve: ShaderProgram;
   readonly surface: ShaderProgram;
   readonly shadow: ShaderProgram;
   readonly probe: ShaderProgram;
@@ -98,6 +136,10 @@ export class LandscapeRenderer {
     gl.disable(gl.DITHER);
     this.programs = {
       terrain: createProgram(gl, BAKE_TERRAIN, "Terrain"),
+      erosionFlow: createProgram(gl, EROSION_FLOW, "Erosion flow"),
+      erosionStep: createProgram(gl, EROSION_STEP, "Erosion step"),
+      erosionSeed: createProgram(gl, EROSION_SEED, "Erosion seed"),
+      erosionResolve: createProgram(gl, EROSION_RESOLVE, "Erosion resolve"),
       surface: createProgram(gl, BAKE_SURFACE, "Surface"),
       shadow: createProgram(gl, BAKE_SHADOW, "Shadow"),
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
@@ -129,7 +171,7 @@ export class LandscapeRenderer {
   /** Bakes terrain and sun visibility when the scene needs it. Cheap when nothing changed. */
   prepare(scene: ResolvedScene): void {
     if (scene.terrainKey !== this.terrainKey) {
-      this.bakeTerrain(scene.terrain);
+      this.bakeTerrain(scene.terrain, scene.erosion);
       this.terrainKey = scene.terrainKey;
       this.shadowKey = "";
     }
@@ -339,13 +381,31 @@ export class LandscapeRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  private bakeTerrain(terrain: UniformValues): void {
+  private bakeTerrain(terrain: UniformValues, erosion: ErosionParams): void {
     const gl = this.gl;
     const { framebuffers } = this.terrain;
     const size = HEIGHTMAP_SIZE;
-    this.drawInStrips(framebuffers.height, size, () =>
-      this.programs.terrain.use({ ...terrain, texSize: [size, size], tileSize: TILE_KM }),
-    );
+    const scratch = this.createBakeScratch();
+    try {
+      this.drawInStrips(scratch.source.framebuffer, size, () =>
+        this.programs.terrain.use({ ...terrain, texSize: [size, size], tileSize: TILE_KM }),
+      );
+      this.seedErosion(scratch);
+      this.erode(scratch.state, erosion);
+      bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, scratch.source.texture);
+      bindTexture(gl, UNIT.bakeEroded, gl.TEXTURE_2D, scratch.state[0].texture);
+      bindTexture(gl, UNIT.bakeOriginal, gl.TEXTURE_2D, scratch.original.texture);
+      this.drawInStrips(framebuffers.height, size, () =>
+        this.programs.erosionResolve.use({
+          source: UNIT.bakeSource,
+          eroded: UNIT.bakeEroded,
+          original: UNIT.bakeOriginal,
+          areaScale: EROSION_FACTOR * EROSION_FACTOR,
+        }),
+      );
+    } finally {
+      this.disposeBakeScratch(scratch);
+    }
     bindTexture(gl, UNIT.height, gl.TEXTURE_2D, this.terrain.height);
     this.drawInStrips(framebuffers.surface, size, () =>
       this.programs.surface.use({ heightTex: UNIT.height, texelKm: TILE_KM / size }),
@@ -359,6 +419,60 @@ export class LandscapeRenderer {
     let peak = 0;
     for (let i = 0; i < this.heightProbe.length; i += 4) peak = Math.max(peak, this.heightProbe[i] ?? 0);
     this.peakHeight = peak;
+  }
+
+  private createRenderTexture(internalFormat: number, size: number): RenderTexture {
+    const texture = createTexture2D(this.gl, { internalFormat, width: size, height: size, repeat: true });
+    return { texture, framebuffer: createFramebuffer(this.gl, texture) };
+  }
+
+  private createBakeScratch(): BakeScratch {
+    const gl = this.gl;
+    const coarse = () => this.createRenderTexture(gl.RGBA32F, EROSION_SIZE);
+    return {
+      source: this.createRenderTexture(gl.RG32F, HEIGHTMAP_SIZE),
+      original: coarse(),
+      state: [coarse(), coarse()],
+    };
+  }
+
+  private disposeBakeScratch(scratch: BakeScratch): void {
+    for (const target of [scratch.source, scratch.original, ...scratch.state]) {
+      this.gl.deleteTexture(target.texture);
+      this.gl.deleteFramebuffer(target.framebuffer);
+    }
+  }
+
+  /** Down-samples the full heightfield into the coarse grid twice: kept as is, and as the erosion start. */
+  private seedErosion(scratch: BakeScratch): void {
+    const gl = this.gl;
+    bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, scratch.source.texture);
+    gl.viewport(0, 0, EROSION_SIZE, EROSION_SIZE);
+    for (const target of [scratch.original, scratch.state[0]]) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      this.programs.erosionSeed.use({ source: UNIT.bakeSource, factor: EROSION_FACTOR });
+      drawFullscreenTriangle(gl);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Alternates the flow and step passes on the coarse grid; the result ends in `state[0]`. */
+  private erode(state: readonly [RenderTexture, RenderTexture], erosion: ErosionParams): void {
+    const gl = this.gl;
+    const step = { ...erosion, texelKm: TILE_KM / EROSION_SIZE, state: UNIT.bakeSource };
+    gl.viewport(0, 0, EROSION_SIZE, EROSION_SIZE);
+    for (let pass = 0; pass < EROSION_PASSES; pass++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, state[1].framebuffer);
+      bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, state[0].texture);
+      this.programs.erosionFlow.use({ state: UNIT.bakeSource });
+      drawFullscreenTriangle(gl);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, state[0].framebuffer);
+      bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, state[1].texture);
+      this.programs.erosionStep.use(step);
+      drawFullscreenTriangle(gl);
+      if (pass % EROSION_FLUSH_INTERVAL === EROSION_FLUSH_INTERVAL - 1) gl.flush();
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   private bakeShadow(scene: ResolvedScene): void {

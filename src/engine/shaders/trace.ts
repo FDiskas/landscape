@@ -1,4 +1,4 @@
-import { COMMON } from "./common";
+import { COMMON, CUBIC_SAMPLE } from "./common";
 
 /**
  * Camera pass. Marches the baked heightfield (with near-field rock detail and
@@ -8,6 +8,7 @@ import { COMMON } from "./common";
  */
 export const TRACE = /* glsl */ `
 ${COMMON}
+${CUBIC_SAMPLE}
 uniform sampler2D heightTex, surfaceTex, shadowTex, history;
 uniform sampler3D noiseTex;
 uniform vec2 resolution, subpixel;
@@ -26,13 +27,18 @@ out vec4 frag;
 
 const float MAX_DIST=110.;
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
+// Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
+const vec2 CUBIC_RANGE=vec2(5.,9.);
 const float TREE_CELL=.0105, TREE_HEIGHT=.021;
 // Close-up trees read as cones, so the foreground stays an open meadow (km).
 const vec2 TREE_CLEARING=vec2(.08,.3);
 const float LEAF_CLUMP_KM=.03;
+const int CANOPY_SHADOW_STEPS=6;
+const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
 const float FLOWER_TILE_KM=.045;
 const vec3 FLOWER_GOLD=vec3(.7,.5,.04), FLOWER_VIOLET=vec3(.36,.14,.55), FLOWER_WHITE=vec3(.78);
-const float CLOUD_EXTINCTION=95.;
+const float CLOUD_EXTINCTION=75.;
+const vec3 AERIAL_SCATTER=vec3(.022,.032,.05);
 const float CLOUD_FAR=70.;
 const float VOLUME_TEXELS=128.;
 
@@ -53,6 +59,27 @@ vec4 surfaceAt(vec2 xz){return textureLod(surfaceTex,xz/tileSize,0.);}
 vec3 bakedNormal(vec4 s){return vec3(s.x,sqrt(max(1.-dot(s.xy,s.xy),0.)),s.y);}
 float detailFade(float t){return 1.-smoothstep(DETAIL_NEAR,DETAIL_FAR,t);}
 
+/** Height (x) and drainage (y): cubic near the camera, where bilinear texels show as facets. */
+vec2 groundSample(vec2 xz,float t){
+  vec2 uv=xz/tileSize;
+  if(t>=CUBIC_RANGE.y)return textureLod(heightTex,uv,0.).rg;
+  vec2 filtered=cubicSample(heightTex,uv).rg;
+  if(t<=CUBIC_RANGE.x)return filtered;
+  return mix(filtered,textureLod(heightTex,uv,0.).rg,smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t));
+}
+float groundHeight(vec2 xz,float t){return groundSample(xz,t).x;}
+
+/** Normal of the filtered ground at the scale of the pixel footprint. */
+vec3 groundNormal(vec2 xz,float t,float fp,vec3 baked){
+  if(t>=CUBIC_RANGE.y)return baked;
+  float texel=tileSize/float(textureSize(heightTex,0).x);
+  float e=max(texel*.5,fp);
+  float dx=groundHeight(xz+vec2(e,0),t)-groundHeight(xz-vec2(e,0),t);
+  float dz=groundHeight(xz+vec2(0,e),t)-groundHeight(xz-vec2(0,e),t);
+  vec3 filtered=normalize(vec3(-dx,2.*e,-dz));
+  return normalize(mix(filtered,baked,smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t)));
+}
+
 float forestDensity(vec2 xz,float ground,float upness){
   if(forest<=0.)return 0.;
   float above=smoothstep(waterLevel+.004,waterLevel+.018,ground);
@@ -68,15 +95,15 @@ vec3 treeHash(vec2 cell){return hashCell(ivec3(ivec2(cell)+ivec2(1<<20),3),71u);
 
 /** Broadleaf share of the woods: valley floors are deciduous, slopes are conifer. */
 float broadleafShare(float ground){
-  return .75*(1.-smoothstep(waterLevel+.04,waterLevel+.3,ground));
+  return .4*(1.-smoothstep(waterLevel+.04,waterLevel+.3,ground));
 }
 
-/** Crown height above ground (x) and broadleaf weight of the tallest crown (y). */
-vec2 treeCanopy(vec2 xz,float density,float broadleaf){
-  if(density<.02)return vec2(0);
+/** Crown height above ground (x), broadleaf weight (y) and a per-tree random (z) of the tallest crown. */
+vec3 treeCanopy(vec2 xz,float density,float broadleaf){
+  if(density<.02)return vec3(0);
   vec2 g=xz/TREE_CELL;
   vec2 i=floor(g),f=g-i;
-  vec2 top=vec2(0);
+  vec3 top=vec3(0);
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     vec2 o=vec2(x,y);
     vec3 r=treeHash(i+o);
@@ -87,20 +114,27 @@ vec2 treeCanopy(vec2 xz,float density,float broadleaf){
     vec2 d=(o+.2+.6*r.xy-f)*TREE_CELL;
     float height=TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence);
     float leafy=step(r.y,broadleaf);
-    float radius=height*mix(.3,.5,leafy);
+    float radius=height*mix(.24,.46,leafy);
     float q=length(d)/radius;
     if(q>=1.)continue;
-    float conifer=pow(1.-q,1.15);
+    // Spruce outline: branch tips reach out unevenly around the trunk, with gaps between whorls.
+    float tips=sin(atan(d.y,d.x)*7.+r.x*40.)*q*.16;
+    float whorls=(.5+.5*sin(q*26.+r.y*9.))*q*.06;
+    float conifer=max(pow(1.-q,1.05)*(1.+tips)-whorls,0.);
     float dome=(1.-q*q*sqrt(q))*mix(.7,.85,r.x);
     float crown=height*mix(conifer,dome,leafy);
-    if(crown>top.x)top=vec2(crown,leafy);
+    if(crown>top.x)top=vec3(crown,leafy,r.z);
   }
   return top;
 }
 
+/** Outcrops and knolls below the heightfield's 23 m texel, strongest on steep ground. */
 float rockDetail(vec2 xz,float upness){
-  float n=planarNoise(xz,.38,.13,0.).r*.65+planarNoise(xz,.11,.37,0.).g*.35;
-  return (n-.62)*.014*(1.2-upness);
+  float steep=1.-smoothstep(.72,.95,upness);
+  float ridged=1.-abs(planarNoise(xz,.42,.13,0.).r*2.-1.);
+  float knolls=planarNoise(xz,.13,.37,0.).g;
+  float grit=planarNoise(xz,.045,.61,0.).b;
+  return ((ridged-.62)*.011+(knolls-.5)*.006+(grit-.5)*.0018)*(.3+.7*steep);
 }
 
 float detailHeight(vec2 xz,float ground,vec3 nBase,float fade){
@@ -110,7 +144,7 @@ float detailHeight(vec2 xz,float ground,vec3 nBase,float fade){
 }
 
 float terrainHeight(vec2 xz,float t){
-  float h=baseHeight(xz);
+  float h=groundHeight(xz,t);
   float fade=detailFade(t);
   if(fade<=0.)return h;
   return h+detailHeight(xz,h,bakedNormal(surfaceAt(xz)),fade);
@@ -190,11 +224,25 @@ vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
   return color+sunColor*40.*disk;
 }
 
-float fogAmount(vec3 ro,vec3 rd,float t){
+/** Air mass along the ray (km at ground density); the air thins with height. */
+float airPath(vec3 ro,vec3 rd,float t){
   const float FALLOFF=.42;
   float k=rd.y*FALLOFF;
   float path=abs(k)>1e-4?(1.-exp(-t*k))/k:t;
-  return 1.-exp(-haze*.026*exp(-ro.y*FALLOFF)*path);
+  return exp(-ro.y*FALLOFF)*path;
+}
+
+float fogAmount(vec3 ro,vec3 rd,float t){
+  return 1.-exp(-haze*.026*airPath(ro,rd,t));
+}
+
+/**
+ * Aerial perspective over land: short wavelengths scatter most, so distant
+ * ranges fade toward the sky colour and turn blue before they turn grey.
+ */
+vec3 aerialPerspective(vec3 color,vec3 ro,vec3 rd,float t,vec3 air){
+  vec3 transmit=exp(-haze*airPath(ro,rd,t)*AERIAL_SCATTER);
+  return color*transmit+air*(1.-transmit);
 }
 
 // ---------------------------------------------------------------- clouds
@@ -213,15 +261,21 @@ float cloudDensity(vec3 p,float footprint,bool detailed){
   if(raw<threshold-.25)return 0.;
   // Carve billows (worley spheres) before thresholding; the mean carve is
   // added back so the undetailed shadow lookup keeps the same coverage.
-  const float MEAN_CARVE=.2;
+  const float MEAN_CARVE=.24;
   if(detailed){
     vec4 mid=volumeNoise(q+vec3(0,-shape.g*.3,0),2.4,footprint);
-    vec4 fine=volumeNoise(q,.75,footprint);
     float billow=mid.g*.6+mid.b*.3+mid.a*.1;
+    raw-=(1.-billow)*.3-MEAN_CARVE;
+    // Fibrous edges: warped fine noise eats most where the cloud is thin.
+    float edge=1.-smoothstep(0.,.2,raw-threshold);
+    vec4 fine=volumeNoise(q+(mid.gba-.5)*.3,.75,footprint);
     float wisp=fine.g*.6+fine.b*.4;
-    raw-=(1.-billow)*.3+(1.-wisp)*.12*(1.-h*.7)-MEAN_CARVE;
+    raw-=(1.-wisp)*(.06+.22*edge)*(1.-h*.5);
   }
-  return sat((raw-threshold)/max(coverage,.2)*1.8);
+  // A wide, quadratic ramp from the threshold keeps the outer third of a cloud
+  // translucent, so far clouds still show a soft rim several pixels wide.
+  float x=sat((raw-threshold)/max(coverage,.2));
+  return min(x*x*1.8,1.);
 }
 
 float sunOpticalDepth(vec3 p){
@@ -260,7 +314,8 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,int steps,out float dep
     if(i>=steps)break;
     float t=t0+(float(i)+jitter)*ds;
     vec3 p=ro+rd*t;
-    float d=cloudDensity(p,max(t*pixelAngle,ds*.25),true);
+    // Filter by the pixel, not the step: jittered steps average out across samples.
+    float d=cloudDensity(p,max(t*pixelAngle,ds*.04),true);
     if(d<=.002)continue;
     float sigma=d*CLOUD_EXTINCTION;
     float tau=sunOpticalDepth(p)*.6;
@@ -292,28 +347,57 @@ float cloudShadow(vec3 p){
 }
 
 // ---------------------------------------------------------------- shading
-// Bump detail stretched downhill so rock reads as gullies and scree, filtered by footprint.
-// Returns the perturbed normal and a cavity term in w.
-vec4 rockRelief(vec2 xz,vec3 n,float fp){
-  vec2 down=normalize(n.xz+vec2(1e-5,0));
-  vec2 across=vec2(-down.y,down.x);
-  vec2 q=vec2(dot(xz,across),dot(xz,down)*.6);
-  vec2 slope=vec2(0);
+// Rock is textured in world space (3D noise), so cliffs do not stretch a ground projection.
+const vec3 ROCK_DARK=vec3(.065,.064,.062), ROCK_LIGHT=vec3(.24,.235,.225);
+const vec3 SCREE=vec3(.2,.195,.185);
+
+vec3 rockAlbedo(vec3 p,float fp,float drainage){
+  vec4 coarse=volumeNoise(p,.6,fp);
+  vec4 fine=volumeNoise(p,.07,fp);
+  // Water stains run down the faces: noise squashed along the vertical.
+  float stain=volumeNoise(p*vec3(1,.2,1),.09,fp).g;
+  float tone=coarse.r*.55+fine.g*.45;
+  vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.3,.85,tone));
+  rock=mix(rock,rock*vec3(1.1,1.,.86),smoothstep(.55,.8,coarse.b)*.6);
+  rock*=1.-.35*smoothstep(.55,.8,stain);
+  return rock*mix(1.,.75,drainage);
+}
+
+/** Worley relief over three octaves; returns the bent normal and a cavity term in w. */
+vec4 noiseBump(vec3 p,vec3 n,float fp,float tile,float amp){
+  vec3 slope=vec3(0);
   float cavity=0.;
-  float tile=.35,amp=.045;
   for(int i=0;i<3;i++){
     float e=max(tile/VOLUME_TEXELS,fp);
-    float layer=.11+float(i)*.21;
     float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
-    float h0=textureLod(noiseTex,vec3(q/tile,layer),lod).r;
-    float ha=textureLod(noiseTex,vec3((q+vec2(e,0))/tile,layer),lod).r;
-    float hd=textureLod(noiseTex,vec3((q+vec2(0,e))/tile,layer),lod).r;
-    slope+=vec2(ha-h0,hd-h0)/e*amp;
-    cavity+=(h0-.8)*(i==0?.6:.4);
-    tile*=.3;amp*=.3;
+    float h0=textureLod(noiseTex,p/tile,lod).g;
+    vec3 h1=vec3(textureLod(noiseTex,(p+vec3(e,0,0))/tile,lod).g,
+                 textureLod(noiseTex,(p+vec3(0,e,0))/tile,lod).g,
+                 textureLod(noiseTex,(p+vec3(0,0,e))/tile,lod).g);
+    slope+=(h1-h0)/e*tile*amp;
+    if(i==0)cavity=h0-.6;
+    tile*=.31;amp*=.8;
   }
-  vec2 world=across*slope.x+down*slope.y*.6;
-  return vec4(normalize(n+vec3(-world.x,0,-world.y)),cavity);
+  slope-=n*dot(slope,n);
+  return vec4(normalize(n-slope),cavity);
+}
+
+// Joints in rock run mostly vertical, so the relief is stretched along the fall line.
+vec4 rockBump(vec3 p,vec3 n,float fp){return noiseBump(p*vec3(1,.4,1),n,fp,.12,.08);}
+
+// Foliage clumps a few metres across, deep enough to self-shade.
+vec4 foliageBump(vec3 p,vec3 n,float fp){return noiseBump(p,n,fp,.022,.35);}
+
+/** Sun light left after neighbouring crowns: a short march toward the sun through the canopy. */
+float canopyShadow(vec3 p,float density,float broadleaf){
+  if(sunDir.y<=0.)return 1.;
+  float lit=1.;
+  for(int i=1;i<=CANOPY_SHADOW_STEPS;i++){
+    vec3 q=p+sunDir*(float(i)*CANOPY_SHADOW_STEP);
+    float top=groundHeight(q.xz,0.)+treeCanopy(q.xz,density,broadleaf).x;
+    lit=min(lit,sat((q.y-top)/CANOPY_SHADOW_SOFTNESS+.5));
+  }
+  return lit;
 }
 
 /**
@@ -335,65 +419,84 @@ vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
   return mix(petal,FLOWER_WHITE,step(.82,fine.a)*.7);
 }
 
+vec3 grassAlbedo(vec2 xz,float fp,float ground,float drainage,vec4 broad,vec4 fine){
+  vec3 lush=vec3(.05,.095,.022),dry=vec3(.13,.12,.055),alpine=vec3(.075,.085,.04);
+  float pasture=planarNoise(xz,7.3,.19,fp).g;
+  float green=sat(.25+greenery*.45+(broad.g*.5+pasture*.5-.55)*1.6+drainage*.4);
+  vec3 grass=mix(dry,lush,green);
+  grass=mix(grass,alpine,smoothstep(treeLine-.05,treeLine+.3,ground));
+  grass*=.75+.5*fine.g*broad.a;
+  return mix(grass,petalField(xz,fp,broad,fine),flowerCover(xz,fp,broad,ground));
+}
+
 vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
   vec2 xz=p.xz;
   vec4 s=surfaceAt(xz);
-  vec3 nBase=bakedNormal(s);
+  vec3 baked=bakedNormal(s);
   float ao=s.z,convex=s.w;
-  vec2 hf=textureLod(heightTex,xz/tileSize,0.).rg;
-  float ground=hf.x,carve=hf.y;
   float fp=footprintDistance*pixelAngle;
+  vec2 hf=groundSample(xz,footprintDistance);
+  float ground=hf.x,drainage=hf.y;
+  vec3 nBase=groundNormal(xz,footprintDistance,fp,baked);
   float fade=detailed?detailFade(footprintDistance):0.;
-  float woods=forestDensity(xz,ground,nBase.y);
-  vec2 crown=fade>0.?treeCanopy(xz,woods,broadleafShare(ground)):vec2(0);
+  // Same inputs as the march, so crowns are shaded where they were hit.
+  float woods=forestDensity(xz,ground,baked.y);
+  vec3 crown=fade>0.?treeCanopy(xz,woods,broadleafShare(ground)):vec3(0);
   float canopy=crown.x*fade;
   vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
   vec4 broad=planarNoise(xz,1.9,.43,fp);
   vec4 fine=planarNoise(xz,.21,.77,fp);
   float rel=ground-waterLevel;
 
-  float strata=.5+.5*sin(ground*70.+broad.r*9.+fine.g*3.);
-  vec3 rock=mix(vec3(.085,.08,.075),vec3(.25,.235,.21),sat(fine.r*.9+strata*.12-.2));
-  rock=mix(rock,rock*vec3(.92,.97,1.08),broad.b);
-  rock=mix(rock,rock*vec3(1.12,.94,.78),sat(-carve*1.6));
-
-  vec3 lush=vec3(.048,.085,.026),dry=vec3(.16,.14,.075),alpine=vec3(.085,.09,.052);
-  float pasture=planarNoise(xz,7.3,.19,fp).g;
-  vec3 grass=mix(dry,lush,sat(.2+greenery*.45+(broad.g*.5+pasture*.5-.55)*1.6));
-  grass=mix(grass,alpine,smoothstep(treeLine-.05,treeLine+.3,ground));
-  grass*=.7+.6*fine.g*broad.a;
-  grass=mix(grass,petalField(xz,fp,broad,fine),flowerCover(xz,fp,broad,ground));
-
-  float grassCover=smoothstep(.7,.84,nBase.y+(broad.r-.6)*.25-convex*.1)*smoothstep(0.,.003,rel);
+  // Grass holds on gentle and concave ground, broken by rock where the slope steepens.
+  float patchy=(broad.r-.55)*.3+(fine.b-.5)*.05;
+  float grassCover=smoothstep(.76,.86,nBase.y+patchy+drainage*.1-convex*.12)*smoothstep(0.,.003,rel);
+  // Scree collects in hollows below steep faces.
+  float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
+  float scree=smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover);
   float sand=(1.-smoothstep(.0003,.0025,rel))*smoothstep(.72,.9,nBase.y);
-  float snowCover=smoothstep(snowLine-.12,snowLine+.12,ground+(broad.r-.6)*.35+convex*.06)
+  // Snow lingers in gullies and hollows; wind strips the ridges.
+  float snowCover=smoothstep(snowLine-.12,snowLine+.12,ground+(broad.r-.6)*.35-convex*.1+drainage*.12)
     *smoothstep(.4,.66,n.y)*snow;
 
-  vec4 relief=rockRelief(xz,n,fp);
-  float rockiness=(1.-grassCover*.75)*(1.-snowCover*.6)*(1.-sand);
-  n=normalize(mix(n,relief.xyz,rockiness));
-  rock*=sat(1.+relief.w*1.6);
+  float rockiness=(1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand);
+  vec3 surfaceNormal=n;
+  vec4 bump=rockBump(p,n,fp);
+  n=normalize(mix(n,bump.xyz,rockiness));
+  vec3 rock=rockAlbedo(p,fp,drainage)*sat(1.+bump.w*1.4);
+  vec3 gravel=SCREE*(.8+.4*fine.g);
 
-  vec3 albedo=mix(rock,grass,grassCover);
+  vec3 albedo=mix(rock,gravel,scree);
+  albedo=mix(albedo,grassAlbedo(xz,fp,ground,drainage,broad,fine),grassCover);
   albedo=mix(albedo,vec3(.34,.31,.25),sand);
   albedo*=mix(.55,1.,smoothstep(0.,.0015,rel));
 
-  vec3 needles=vec3(.02,.04,.019)*(.75+.5*fine.g);
-  vec3 leaves=vec3(.028,.054,.021)*(.8+.4*fine.b);
+  vec3 needles=vec3(.018,.034,.016)*(.75+.5*fine.g);
+  vec3 leaves=vec3(.026,.046,.018)*(.8+.4*fine.b);
   float lift=p.y-ground;
   float tree=smoothstep(.0015,.004,canopy)*smoothstep(.0002,.001,lift);
-  vec3 foliage=mix(needles,leaves,crown.y);
+  // Each tree gets its own shade and a touch of yellow or blue.
+  vec3 foliage=mix(needles,leaves,crown.y)*(.7+.6*crown.z);
+  foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
   float within=sat(lift/max(canopy,.001));
+  float clumps=1.;
+  if(tree>0.){
+    vec4 leafBump=foliageBump(p,surfaceNormal,fp);
+    n=normalize(mix(n,leafBump.xyz,tree));
+    clumps=sat(1.+leafBump.w*1.6);
+  }
   float distantWoods=woods*(1.-fade);
   albedo=mix(albedo,needles*.85,distantWoods);
   ao*=mix(1.,.62,distantWoods);
-  albedo=mix(albedo,foliage*mix(.7,1.25,within),tree);
-  float occlusion=ao*mix(1.,mix(.3,1.,within),tree);
+  albedo=mix(albedo,foliage*mix(.6,1.2,within)*clumps,tree);
+  float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree);
   albedo=mix(albedo,vec3(.8,.84,.9),snowCover*(1.-tree)*(1.-distantWoods*.7));
 
   float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cloudShadow(p);
+  // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
+  if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods,broadleafShare(ground));
   float ndl=max(dot(n,sunDir),0.);
-  vec3 light=sunColor*ndl*sunVis*mix(1.,.6+.4*within,tree)
+  vec3 light=sunColor*ndl*sunVis
     +skyLight*occlusion*(.62+.6*n.y)
     +bounce*occlusion*(.6-.4*n.y);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
@@ -482,7 +585,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   float tEnd=MAX_DIST;
   float open=0.;
   if(tHit>0.){
-    color=mix(shadeTerrain(ro+rd*tHit,rd,tHit,true),air,fogAmount(ro,rd,tHit));
+    color=aerialPerspective(shadeTerrain(ro+rd*tHit,rd,tHit,true),ro,rd,tHit,air);
     tEnd=tHit;
   }else if(tWater<MAX_DIST){
     color=mix(shadeWater(ro+rd*tWater,rd,tWater,jitter),air,fogAmount(ro,rd,tWater));

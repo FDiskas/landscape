@@ -2,7 +2,7 @@
 
 Procedural landscape wallpapers in the browser. Pick a place and a light, move the camera, and save a JPG up to 5K for your desktop or phone.
 
-Everything is rendered live on the GPU with WebGL2: a ray-marched heightfield with lakes, forests, flower meadows and snow, a volumetric cumulus layer with cloud shadows and reflections, and a film finish (ACES, bloom, light shafts, grain).
+Everything is rendered live on the GPU with WebGL2: a heightfield shaped by stream-power erosion (drainage-area incision run on the GPU), ray-marched with cubic filtering and near-field rock detail; lakes, forests with self-shadowing crowns, flower meadows, scree and snow; a volumetric cumulus layer with cloud shadows and reflections; aerial perspective; and a film finish (ACES, bloom, light shafts, grain).
 
 ## Run
 
@@ -31,7 +31,7 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 
 ## Code map
 
-- `src/engine/` — renderer. `renderer.ts` runs the bakes and the progressive accumulation; `shaders/bake.ts` (terrain, surface, shadow, noise volume), `shaders/trace.ts` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
+- `src/engine/` — renderer. `renderer.ts` runs the bakes and the progressive accumulation; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
 
