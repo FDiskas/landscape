@@ -84,7 +84,7 @@ export const LANDSCAPES = {
       erosion: 0.04, reliefKm: 1.05,
     },
     waterFraction: 0.07, snowFraction: 2, treeFraction: 0.3, forest: 0.25, flowers: 0.3, lushness: 0.9, fluvial: 0.0024,
-    rock: [0.78, 0.76, 0.72], waterAbsorb: [380, 140, 90], waterScatter: [0.012, 0.018, 0.016],
+    rock: [0.78, 0.76, 0.72], waterAbsorb: [380, 140, 90], waterScatter: [0.02, 0.085, 0.07],
     camera: { distance: 4.2, altitude: 0.04, pitch: 0, fov: 52 },
   },
   fjord: {
