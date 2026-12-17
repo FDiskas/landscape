@@ -1526,13 +1526,21 @@ vec3 overcastSky(float cover){
   return mix(lit,vec3(dot(lit,vec3(.2126,.7152,.0722))),.7*veil);
 }
 
+/**
+ * Shade of the cloud layer on the ground. Most cloud is low and flat-topped, so one sample at the middle of the
+ * layer finds only the tall towers and the rest of the sky casts no shadow; the beam is sampled at four heights
+ * through the layer instead, which also softens the edge of each shadow the way the slant path does.
+ */
 float cloudShadow(vec3 p){
   if(cloudCoverage<=.001||sunDir.y<=.01)return 1.;
-  float t=((cloudBase+cloudTop)*.5-p.y)/sunDir.y;
-  if(t<0.)return 1.;
-  vec3 q=p+sunDir*t;
-  float d=cloudCoarse(q,.3)+cloudCoarse(q+sunDir*.3,.3)+cloudCoarse(q-sunDir*.3,.3);
-  return mix(.08,1.,exp(-d*4.));
+  float thick=cloudTop-cloudBase;
+  float d=0.;
+  for(int i=0;i<4;i++){
+    float y=cloudBase+thick*(i==0?.07:i==1?.2:i==2?.42:.75);
+    float t=(y-p.y)/sunDir.y;
+    if(t>0.)d+=cloudCoarse(p+sunDir*t,.3);
+  }
+  return mix(.08,1.,exp(-d*2.4));
 }
 
 // ---------------------------------------------------------------- shading
