@@ -2088,19 +2088,28 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
 }
 
 vec3 waterNormal(vec2 xz,float t){
-  float strength=ripples*(.25+.75*exp(-t*.08));
   float fp=t*pixelAngle;
+  // Wind is neither constant nor everywhere. Each ripple scale runs along its own direction, and slowly varying
+  // weights decide which one dominates where, so the direction wanders across the lake without the phase
+  // swirls that a position-dependent rotation would cause. The surface also alternates between calm and gusty
+  // patches a few hundred metres across.
+  float gust=smoothstep(.25,.65,planarNoise(xz,.7,.93,fp*.4).g);
+  float strength=ripples*(.25+.75*exp(-t*.08))*mix(.6,1.3,gust);
   vec2 slope=vec2(0);
   float tile=.11,amp=1.;
   for(int i=0;i<3;i++){
-    vec2 q=xz*vec2(1.,1.9);
+    float a=(float(i)-1.)*.65;
+    mat2 turn=mat2(cos(a),-sin(a),sin(a),cos(a));
+    float weight=.35+1.3*smoothstep(.3,.65,planarNoise(xz,1.6+.5*float(i),.19+.23*float(i),fp*.2).g);
+    vec2 q=turn*xz*vec2(1.,1.9);
     float e=tile/VOLUME_TEXELS;
     float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
     float layer=.52+float(i)*.17;
     float h0=textureLod(noiseTex,vec3(q/tile,layer),lod).r;
     float hx=textureLod(noiseTex,vec3((q+vec2(e,0))/tile,layer),lod).r;
     float hz=textureLod(noiseTex,vec3((q+vec2(0,e))/tile,layer),lod).r;
-    slope+=vec2(hx-h0,hz-h0)*VOLUME_TEXELS*.045*amp;
+    // The slope is measured in the turned frame; turn it back to the world's.
+    slope+=(vec2(hx-h0,hz-h0)*turn)*VOLUME_TEXELS*.045*amp*weight;
     tile*=.41;amp*=.8;
   }
   return normalize(vec3(-slope.x*strength,1.,-slope.y*strength));
