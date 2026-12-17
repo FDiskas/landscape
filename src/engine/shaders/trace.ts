@@ -1220,6 +1220,11 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 aerosol=mix(air,grey,.45)*.9*mix(vec3(.55,.62,.8),vec3(1),share)
     +sunColor*(hg(dot(rd,sunDir),.76)*.05+.006)*sunUp*share;
   vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
+  // Over a green land the far air is not neutral blue: ranges go blue-green with distance. The in-scatter leans teal
+  // (less red, a little more green), and only as much as the air is already cool, so warm dusk air keeps its colour.
+  // It is the glow that carries it, so near ground is untouched and the tint grows as the air thickens.
+  float cool=sat((air.b-air.r)/max(air.b,1e-3)*5.);
+  scatter*=mix(vec3(1),vec3(.8,1.07,.96),cool);
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 
