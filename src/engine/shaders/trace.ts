@@ -2112,6 +2112,52 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   return color;
 }
 
+// One wind for the whole lake (the clouds' drift): waves run before it, crests across it.
+const vec2 WIND=vec2(.914,.406);
+/**
+ * Open water upwind of a point (km), from the heightfield: waves grow with the distance wind has run over water, so
+ * a pond is ripples and a big lake or fjord is ripples on chop on swell. Taps thicken near the point, and each counts
+ * only while every tap before it was water, with a soft edge so the fetch eases across a shore instead of stepping.
+ */
+float lakeFetch(vec2 xz){
+  float fetch=0.,alive=1.,last=0.;
+  for(int i=0;i<10;i++){
+    float d=.04*pow(1.55,float(i));
+    float wet=sat((waterLevel-baseHeight(xz-WIND*d))/.01);
+    alive*=wet;
+    fetch+=(d-last)*alive;
+    last=d;
+    if(alive<.01)break;
+  }
+  return fetch;
+}
+
+/** Slope of the wind-driven waves: chop tens of metres long and swell a few hundred, crests across the wind. */
+vec2 waveSlope(vec2 xz,float t,float fetch,float gust){
+  // Wave height grows about with the square root of the fetch, and the sea is never all one height.
+  float grown=sqrt(sat(fetch/4.));
+  float fp=t*pixelAngle;
+  vec2 across=vec2(-WIND.y,WIND.x);
+  vec2 base=vec2(dot(xz,WIND),dot(xz,across));
+  vec2 slope=vec2(0);
+  for(int i=0;i<2;i++){
+    float tile=i==0?.07:.38;
+    float gain=i==0?1.5:1.0;
+    // Stretched across the wind: a crest is longer than the distance between crests.
+    vec2 q=base*vec2(1.,i==0?.5:.4);
+    float e=tile/VOLUME_TEXELS;
+    float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+    float layer=i==0?.33:.74;
+    float h0=textureLod(noiseTex,vec3(q/tile,layer),lod).r;
+    float hx=textureLod(noiseTex,vec3((q+vec2(e,0))/tile,layer),lod).r;
+    float hz=textureLod(noiseTex,vec3((q+vec2(0,e))/tile,layer),lod).r;
+    // Measured in the wind's frame (x along the wind, y across, scaled): back to the world's.
+    vec2 g=vec2(hx-h0,(hz-h0)*(i==0?.5:.4))*VOLUME_TEXELS*.045*gain;
+    slope+=g.x*WIND+g.y*across;
+  }
+  return slope*grown*mix(.7,1.25,gust);
+}
+
 vec3 waterNormal(vec2 xz,float t){
   float fp=t*pixelAngle;
   // Wind is neither constant nor everywhere. Each ripple scale runs along its own direction, and slowly varying
@@ -2151,7 +2197,10 @@ vec3 waterNormal(vec2 xz,float t){
     float hz=textureLod(noiseTex,vec3((q+vec2(0,e))/tileSwell,.97),lod).r;
     slope+=(vec2(hx-h0,hz-h0)*turn)*VOLUME_TEXELS*.045*.85;
   }
-  return normalize(vec3(-slope.x*strength,1.,-slope.y*strength));
+  float fetch=lakeFetch(xz);
+  vec2 sea=waveSlope(xz,t,fetch,gust)*mix(1.,.45,smoothstep(1.5,8.,t));
+  vec2 tilt=slope*strength+sea;
+  return normalize(vec3(-tilt.x,1.,-tilt.y));
 }
 
 vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
