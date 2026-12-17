@@ -58,6 +58,10 @@ const float SNAG_SHARE=.03;
 const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
 // Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
 const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
+// A shrub reaches this many times its size sideways (lobes and lumps) and SHRUB_REACH (km) up.
+const float SHRUB_SPAN=2.4, SHRUB_REACH=.0035;
+/** Size (km) of a shrub from its random: many small bushes and a few big ones. */
+float shrubSize(float r){return SHRUB_SIZE*(.35+1.1*r*r);}
 const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6.;
 #ifndef FOLIAGE_VOLUME
 const int MODEL_SHADOW_STEPS=14;
@@ -270,7 +274,7 @@ float microRelief(vec2 xz,float upness,float fp){
   vec4 knolls=planarNoise(xz,.026,.21,fp);
   vec4 tussocks=planarNoise(xz,.0065,.43,fp);
   vec4 clods=planarNoise(xz,.0017,.59,fp);
-  float soft=(knolls.r-.55)*.0012+(tussocks.g-.5)*.00032+(clods.b-.5)*.00009;
+  float soft=(knolls.r-.55)*.0012+(tussocks.g-.48)*.00045+(clods.b-.5)*.00009;
   float broken=(1.-abs(knolls.g*2.-1.)-.6)*.0016;
   return soft+broken*rough;
 }
@@ -368,6 +372,16 @@ Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceA
 float rootHeight(vec2 at){return baseHeight(at)-.0005;}
 float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}
 
+/** Trunk radius (m) at height y of a tree of height h: flared at the root, before the species' taper. */
+float trunkBase(float h,float y){return (.09+h*.011)*(1.+.8*exp(-max(y,0.)*1.1));}
+
+/** How far (m) a trunk strays from plumb at its height: a lean, and a bow that bends the upper trunk. */
+vec2 trunkSway(Plant tree){
+  float a=tree.seed.x*TAU*11.,b=tree.seed.y*TAU*7.;
+  float y=max(tree.local.y,0.),u=y/tree.height;
+  return vec2(cos(a),sin(a))*(tree.seed.z-.5)*.07*y+vec2(cos(b),sin(b))*.035*tree.height*u*u*(tree.seed.y-.3);
+}
+
 /** How a conifer grows (m): branch droop per metre of reach, crown base, width, whorl spacing, foliage fill at trunk and tips, tuft depth. */
 struct ConiferForm{float droop;float base;float width;float spacing;vec2 fill;float tufts;};
 
@@ -457,13 +471,13 @@ vec3 conifer(Plant tree,ConiferForm form){
     crown.x+=(.5-(n.g*.6+n.b*.4))*form.tufts*2.;
   }
 #ifndef FOLIAGE_VOLUME
-  float bark=(.06+tree.height*.008)*(1.-.7*sat(q.y/tree.height));
+  float bark=trunkBase(tree.height,q.y)*(1.-.7*sat(q.y/tree.height));
   float trunk=max(radial-bark,q.y-tree.height*.92);
   return crown.x<trunk?vec4(crown.x,material,crown.y,tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
 #else
   // The trunk tapers to the leader's tip inside the top whorls, so no cut end shows above the needles.
   float top=tree.height*CONIFER_TRUNK_TOP;
-  float bark=(.06+tree.height*.008)*pow(sat(1.-q.y/top),.7);
+  float bark=trunkBase(tree.height,q.y)*pow(sat(1.-q.y/top),.7);
   float trunk=max(radial-bark,q.y-top);
   return vec3(crown,trunk);
 #endif
@@ -474,7 +488,7 @@ vec4 snag(Plant tree){
   vec3 q=tree.local;
   float h=tree.height*mix(.6,.9,tree.seed.y);
   float radial=length(q.xz);
-  float bark=(.05+tree.height*.007)*(1.-.6*sat(q.y/h));
+  float bark=trunkBase(tree.height,q.y)*.8*(1.-.6*sat(q.y/h));
   float trunk=max(radial-bark,q.y-h);
   float along=(q.y+.3*radial)/.7;
   float tier=floor(along);
@@ -496,15 +510,19 @@ vec3 broadleaf(Plant tree){
   float h=tree.height;
   float base=h*mix(.3,.45,tree.seed.y);
   float width=h*mix(.24,.32,tree.seed.z);
-  vec3 radii=vec3(width,(h-base)*.5,width);
-  vec3 centre=vec3(0,h-radii.y,0);
+  // Not a ball: the crown is a few lobes that swell and recede with height, off-centre over the trunk.
+  float ang=atan(q.z,q.x);
+  float lobes=1.+.17*sin(3.*ang+tree.seed.x*40.+q.y*.22)+.1*sin(5.*ang+tree.seed.z*30.-q.y*.31);
+  vec3 radii=vec3(width*lobes,(h-base)*.5,width*lobes);
+  vec2 offset=vec2(cos(tree.seed.x*TAU*5.),sin(tree.seed.x*TAU*5.))*width*.14;
+  vec3 centre=vec3(offset.x,h-radii.y,offset.y);
   float shell=length((q-centre)/radii);
   float crown=(shell-1.)*min(width,radii.y);
   if(crown<width*.5){
     vec4 n=volumeNoise(tree.world,.008,footprintAt(tree.world));
     crown+=(.55-(n.g*.65+n.b*.35))*width*.45;
   }
-  float bark=(.07+h*.008)*(1.-.5*sat(q.y/h));
+  float bark=trunkBase(h,q.y)*(1.-.55*sat(q.y/h));
   float trunk=max(length(q.xz)-bark,q.y-centre.y);
 #ifndef FOLIAGE_VOLUME
   return crown<trunk?vec4(crown,MAT_LEAVES,sat(1.-shell),tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
@@ -513,15 +531,24 @@ vec3 broadleaf(Plant tree){
 #endif
 }
 
-/** A shrub (dwarf pine, alder, juniper): a lumpy cushion sunk into the turf. */
+/**
+ * A shrub (dwarf pine, alder, juniper, heather): a lobed cushion of its own proportions and heading,
+ * sunk into the turf, its canopy pitted by dark gaps between the sprays.
+ */
 vec4 shrub(Plant bush){
   float size=bush.height;
-  vec3 radii=size*vec3(1.,mix(.4,.75,bush.seed.x),mix(.7,1.2,bush.seed.y));
-  float shell=length((bush.local-vec3(0,radii.y*.25,0))/radii);
+  float turn=fract(bush.seed.x*13.7)*TAU;
+  vec3 l=bush.local;
+  l.xz=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*l.xz;
+  float lobes=1.+.22*sin(3.*atan(l.z,l.x)+bush.seed.z*40.)+.12*sin(5.*atan(l.z,l.x)+bush.seed.y*23.);
+  vec3 radii=size*vec3(mix(.85,1.5,fract(bush.seed.x*7.3))*lobes,mix(.5,.9,bush.seed.x),mix(.6,1.05,bush.seed.y)*lobes);
+  float shell=length((l-vec3(0,radii.y*.25,0))/radii);
   float d=(shell-1.)*min(radii.y,radii.z*.9);
   if(d<.6){
     vec4 n=volumeNoise(bush.world,.0024,footprintAt(bush.world));
     d+=(.5-(n.g*.6+n.b*.4))*size*.5;
+    // Pits between the sprays, where the canopy is open and shows the dark inside.
+    d=max(d,(n.b-.64)*size*.4);
   }
   return vec4(d,MAT_SHRUB,sat(1.-shell),bush.seed.z);
 }
@@ -529,13 +556,15 @@ vec4 shrub(Plant bush){
 /** Shrub cover: thickets along forest edges, a belt of dwarf pine at the tree line, a few bushes in pasture. */
 float shrubDensity(vec2 xz,float ground,float upness){
   float woods=forestDensity(xz,ground,upness);
-  float edge=sat(woods*4.)*(1.-smoothstep(.4,.8,woods));
+  float edge=sat(woods*3.)*(1.-smoothstep(.55,.95,woods));
   float krummholz=smoothstep(treeLine-.14,treeLine-.04,ground)*(1.-smoothstep(treeLine+.06,treeLine+.18,ground));
   float scatter=smoothstep(.45,.8,planarNoise(xz,.32,.91,0.).g);
   float level=smoothstep(.7,.85,upness);
   float dry=smoothstep(waterLevel+.003,waterLevel+.012,ground);
   float bare=1.-smoothstep(snowLine-.1,snowLine,ground);
-  return sat(edge*.55+krummholz*scatter*.9+scatter*.1)*level*dry*bare*sat(forest*1.5);
+  // Shrubs grow in thickets some tens of metres across, with open ground and the odd loner between.
+  float thicket=smoothstep(.5,.66,planarNoise(xz,.075,.97,0.).b);
+  return sat(edge*.85*(.25+.75*thicket)+krummholz*scatter*.9+scatter*(.025+.6*thicket*thicket))*level*dry*bare*sat(forest*1.5);
 }
 
 /** Share of shrubs drawn as a tint of the ground rather than modelled, at a distance from the eye. */
@@ -614,6 +643,7 @@ void addTrees(vec3 p,Plot plot,inout PlantSample plants){
     if(presence<=0.)continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),7),211u);
     Plant tree=Plant((p-foot)*1000.,TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence)*1000.,seed,p);
+    tree.local.xz-=trunkSway(tree);
     float species=treeSpecies(r.y,foot.y);
 #ifndef FOLIAGE_VOLUME
     vec4 hit;
@@ -658,12 +688,12 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
     vec2 cell=i+vec2(x,y);
     vec3 r=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),11),251u);
     vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
-    if(distance(p.xz,centre)-SHRUB_SIZE*1.6>=best.x)continue;
+    if(distance(p.xz,centre)-shrubSize(r.x)*SHRUB_SPAN>=best.x)continue;
     if(fract(r.z*31.7)<shrubsAsTint(distance(centre,eye.xz)))continue;
     float foot=rootHeight(centre);
     if(r.z>=shrubDensity(centre,foot,plot.normal.y))continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),13),263u);
-    Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,SHRUB_SIZE*(.45+.9*r.x)*1000.,seed,p);
+    Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,shrubSize(r.x)*1000.,seed,p);
     vec4 hit=shrub(bush);
     hit.x*=.001;
     if(hit.x<best.x)best=hit;
@@ -692,7 +722,7 @@ PlantSample vegetation(vec3 p,Plot plot){
   float fromEye=distance(p,eye);
 #ifndef FOLIAGE_VOLUME
   if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)best=nearestTree(p,plot,best);
-  if(above<SHRUB_SIZE*1.6&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
+  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
   return best;
 #else
   if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)addTrees(p,plot,plants);
@@ -702,7 +732,7 @@ PlantSample vegetation(vec3 p,Plot plot){
     plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
     plants.foliage.z*=.5+clumps.b;
   }
-  if(above<SHRUB_SIZE*1.6&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)plants.solid=nearestShrub(p,plot,plants.solid);
+  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)plants.solid=nearestShrub(p,plot,plants.solid);
   return plants;
 #endif
 }
@@ -731,7 +761,7 @@ float plantBounds(vec3 p,Plot plot){
       float radial=distance(p.xz,trunk),rise=p.y-foot.y;
       float species=treeSpecies(r.y,foot.y);
       // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
-      float girth=species==BROADLEAF?height*.42+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06));
+      float girth=species==BROADLEAF?height*.55+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06))+height*.07*sat(rise/height);
       bound=min(bound,max((radial-girth)*.95,rise-height*1.08-.001));
     }
   }
@@ -743,8 +773,8 @@ float plantBounds(vec3 p,Plot plot){
       vec3 r=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),11),251u);
       if(r.z>=density)continue;
       vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
-      float size=SHRUB_SIZE*(.45+.9*r.x)*1.3;
-      bound=min(bound,max(distance(p.xz,centre)-size,p.y-rootHeight(centre)-size));
+      float size=shrubSize(r.x);
+      bound=min(bound,max(distance(p.xz,centre)-size*SHRUB_SPAN,p.y-rootHeight(centre)-size*1.4));
     }
   }
   return bound;
@@ -1465,6 +1495,20 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   return vec4(gathered,transmittance);
 }
 
+/**
+ * Skylight on a surface. Cloud over the sun only takes the beam away, so the ambient light stays as it
+ * is; but under a sky that is cloud nearly everywhere the whole overcast dome is the light, brighter
+ * than the clear sky's zenith-weighted skylight, softer and less coloured. That keeps the ground in the
+ * same air as the cloud above it. Never more than twice the clear skylight, so shade stays shade.
+ */
+vec3 overcastSky(float cover){
+  float veil=max(.25*(1.-cover),.9*smoothstep(.5,.85,cloudCoverage));
+  vec3 lit=mix(skyLight,skyLight*.3+horizon*1.35,veil);
+  float lumLit=dot(lit,vec3(.2126,.7152,.0722)),lumSky=dot(skyLight,vec3(.2126,.7152,.0722));
+  lit*=min(1.,2.*lumSky/max(lumLit,1e-4));
+  return mix(lit,vec3(dot(lit,vec3(.2126,.7152,.0722))),.7*veil);
+}
+
 float cloudShadow(vec3 p){
   if(cloudCoverage<=.001||sunDir.y<=.01)return 1.;
   float t=((cloudBase+cloudTop)*.5-p.y)/sunDir.y;
@@ -1592,7 +1636,7 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
 #ifndef FOLIAGE_VOLUME
   if(material==MAT_BARK||material==MAT_DEADWOOD){
     float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
-    vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.1,.075,.055);
+    vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
     return bark*(.6+.6*furrows);
   }
   // Sprays of needles and leaves a hand or two across.
@@ -1605,15 +1649,16 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
     // Sprays of needles and leaves a hand or two across: dark dwarf pine, brighter green alder, bluish juniper.
     float spray=.75+.5*volumeNoise(p,.0011,fp).b;
 #endif
-    vec3 bush=tone<.5?vec3(.018,.032,.014):tone<.8?vec3(.035,.055,.018):vec3(.03,.04,.032);
-    return bush*spray;
+    // Dark dwarf pine, yellow-green willow, grey juniper, russet heather; sprays on top catch more light.
+    vec3 bush=tone<.35?vec3(.02,.03,.016):tone<.6?vec3(.028,.042,.018):tone<.82?vec3(.026,.036,.026):vec3(.04,.031,.023);
+    return bush*spray*(.75+.5*sat(1.-hit.z));
   }
 #ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
   return foliageColour(species,tone)*spray;
 #else
   float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
-  vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.1,.075,.055);
+  vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
   return bark*(.6+.6*furrows);
 #endif
 }
@@ -1629,14 +1674,16 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
   vec3 n=plants.normal;
   vec3 albedo=plantAlbedo(hit,p,footprintAt(p));
   bool wood=hit.y==MAT_BARK||hit.y==MAT_DEADWOOD;
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p)*plants.shade;
+  float cover=cloudShadow(p);
+  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cover*plants.shade;
+  vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-plot.ground)/TREE_HEIGHT);
   float woods=forestDensity(p.xz,plot.ground,plot.normal.y);
   float occlusion=surfaceAt(p.xz).z*mix(1.,.3,hit.z)*mix(1.,.5,woods*lowness);
   float wrap=wood?0.:.2;
   float ndl=sat((dot(n,sunDir)+wrap)/(1.+wrap));
   vec3 light=sunColor*ndl*sunVis
-    +skyLight*occlusion*(.62+.6*n.y)
+    +sky*occlusion*(.62+.6*n.y)
     +bounce*occlusion*(.6-.4*n.y);
   vec3 color=albedo*light;
 #ifndef FOLIAGE_VOLUME
@@ -1674,17 +1721,26 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
 
 #endif
 
-/**
- * Share of the ground covered by blossom. Single flowers only resolve up close,
- * so beyond that the speckle fades to its mean and patches read as a colour wash.
- */
-float flowerCover(vec2 xz,float fp,vec4 broad,float ground){
+/** Where flowers grow (0..1): drifts across the lowland meadows, thick in groups some metres wide. */
+float flowerDrift(vec2 xz,float fp,vec4 broad,float ground){
   if(flowers<=0.)return 0.;
   float field=smoothstep(.42,.72,planarNoise(xz,.9,.53,fp).b)*smoothstep(.35,.65,broad.b);
   float lowland=1.-smoothstep(treeLine-.1,treeLine+.1,ground);
-  float speck=smoothstep(.55,.78,planarNoise(xz,FLOWER_TILE_KM,.53,fp).g);
-  float resolved=1.-smoothstep(.0005,.004,fp);
-  return sat(flowers*field*lowland)*mix(.14,speck,resolved)*.9;
+  float groups=.35+.65*smoothstep(.4,.7,planarNoise(xz,.045,.53,fp).g);
+  return sat(flowers*field*lowland)*groups;
+}
+
+/**
+ * Share of the ground under blossom: single heads a hand across inside the drifts. They only
+ * resolve up close; further out the share falls to its mean, a faint tint, never a flat patch.
+ */
+float flowerCover(vec2 xz,float fp,vec4 broad,float ground){
+  float drift=flowerDrift(xz,fp,broad,ground);
+  if(drift<=0.)return 0.;
+  float heads=smoothstep(.48,.58,planarNoise(xz,.0016,.55,fp).a);
+  // The heads' noise has blurred to its mean by a mip or two, so the hand-over to the mean tint happens there.
+  float resolved=1.-smoothstep(.000012,.00005,fp);
+  return sat(drift*2.2)*mix(.14,heads,resolved);
 }
 
 vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
@@ -1693,46 +1749,82 @@ vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
   return mix(petal,FLOWER_WHITE,step(.82,fine.a)*.7);
 }
 
-/** Grass colour without blossom: lush in wet hollows, straw on dry knolls, olive above the trees. */
-vec3 swardAlbedo(vec2 xz,float fp,float ground,float drainage,vec4 broad,vec4 fine){
-  vec3 lush=vec3(.065,.1,.026),dry=vec3(.2,.165,.075),alpine=vec3(.11,.1,.05);
+/**
+ * Meadow structure at three scales, all from fields that already exist: patches of lush and
+ * dry turf some tens of metres across (hollows hold the green), tussocks a few metres across with
+ * bare soil between them (the same noise that raises them in microRelief), and the blades.
+ */
+struct Sward{float green;float density;float tall;float tone;};
+
+Sward swardField(vec2 xz,float fp,float drainage,vec4 broad){
   float pasture=planarNoise(xz,7.3,.19,fp).g;
-  // Mottling at the scale of a few strides: dry tufts, dark clumps.
-  vec4 tufts=planarNoise(xz,.012,.27,fp);
-  float green=sat(.2+greenery*.45+(broad.g*.5+pasture*.5-.55)*1.6+drainage*.4+(tufts.r-.5)*.5);
-  vec3 grass=mix(dry,lush,green);
-  grass=mix(grass,alpine,smoothstep(treeLine-.05,treeLine+.3,ground));
-  return grass*(.75+.5*fine.g*broad.a)*(.8+.4*tufts.g);
+  float blotch=planarNoise(xz,.14,.05,fp).g;
+  float tufts=planarNoise(xz,.012,.27,fp).g;
+  float tussock=planarNoise(xz,.0065,.43,fp).g;
+  // Greenery saturates instead of clamping, so a high setting still leaves dry patches.
+  float lush=1.-exp(-greenery*.9);
+  Sward sw;
+  // Seen from afar, turf varies little: the clump-scale mottling fades out and the broad patches lose contrast.
+  float far=smoothstep(.00004,.0005,fp);
+  sw.green=sat(.4+lush*.4+(broad.g*.5+pasture*.5-.48)*2.*(1.-.4*far)+(blotch-.48)*2.*(1.-.55*far)+drainage*.4*(1.-.5*far)+(tufts-.48)*1.1*(1.-.9*far));
+  // Two clump sizes beat against each other, so tussocks differ in size and the gaps between them in width.
+  float clump=smoothstep(.1,.34,tussock*.6+(tufts-.48)*.9+(blotch-.48)*.8+.2);
+  // Between tussocks the turf thins and shades but stays grass: bare earth only on the thinnest patches.
+  sw.density=.38+.62*sat(clump*(.7+.3*sw.green)+.3*sw.green);
+  // Gaps a metre or two wide only resolve close up; further out the sward reads as its mean, never as dark spots on a hillside.
+  sw.density=mix(.85,sw.density,1.-smoothstep(.00006,.00035,fp));
+  sw.tall=(.5+.85*smoothstep(.36,.68,tussock))*(.75+.5*sw.green);
+  sw.tone=mix(tufts,.48,far);
+  return sw;
 }
 
-vec3 grassAlbedo(vec2 xz,float fp,float ground,float drainage,vec4 broad,vec4 fine){
-  vec3 grass=swardAlbedo(xz,fp,ground,drainage,broad,fine);
+/** Turf colour: sedge in the wet, straw on the dry, olive above the trees; tone varies per clump or blade. */
+vec3 swardColour(float green,float alpine,float tone){
+  vec3 lush=vec3(.056,.088,.026),dry=vec3(.15,.128,.064),high=vec3(.1,.092,.05);
+  return mix(mix(dry,lush,green),high,alpine)*(.72+.56*tone)*1.12;
+}
+
+const vec3 SOIL=vec3(.056,.05,.04);
+
+/** Mean colour of the sward: turf over bare soil between the tussocks. */
+vec3 swardAlbedo(Sward sw,float alpine,vec4 fine,vec4 broad){
+  vec3 turf=swardColour(sw.green,alpine,sw.tone)*(.85+.3*fine.g*broad.a);
+  return mix(SOIL,turf,smoothstep(.08,.5,sw.density));
+}
+
+vec3 grassAlbedo(Sward sw,vec2 xz,float fp,float ground,float alpine,vec4 broad,vec4 fine){
+  vec3 grass=swardAlbedo(sw,alpine,fine,broad);
   return mix(grass,petalField(xz,fp,broad,fine),flowerCover(xz,fp,broad,ground));
 }
 
-/** Height of the sward (km): long in lush lowland meadows, short on dry or alpine ground. */
-float swardHeight(vec2 xz,float ground,float drainage){
+/** Height of the sward (km): long in lush lowland meadows and tussock crowns, short on dry or alpine ground. */
+float swardHeight(vec2 xz,float ground,float drainage,Sward sw){
   float lush=planarNoise(xz,.06,.15,0.).g;
   float alpine=smoothstep(treeLine-.1,treeLine+.25,ground);
-  return mix(.0002,.0009,sat(lush*.8+drainage*.6))*mix(1.,.35,alpine);
+  return mix(.0002,.0009,sat(lush*.8+drainage*.6))*mix(1.,.35,alpine)*sw.tall;
 }
 
 /**
  * Marches the grass layer above a ground hit, from its top back down to the
  * soil. Blades are thin worley cells that narrow toward the tip and lean with
- * the wind. Returns the height fraction of the first blade struck (x, 0: the
+ * the wind; where the sward is thin (density) they thin out to bare soil.
+ * Returns the height fraction of the first blade struck (x, 0: the
  * ray reached the soil), the tone of its clump (y) and a random per blade (z).
  */
-vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward){
+vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward,float density){
   float slant=max(dot(-rd,n),.05);
   float span=sward/slant;
   vec2 lean=(planarNoise(p.xz,.018,.11,0.).rg-.5)*2.2;
+  // The blade noise tiles every BLADE_TILE_KM; a random shift per few tiles keeps the repeats from lining up as stripes.
+  vec2 shift=hashCell(ivec3(ivec2(floor(p.xz/(BLADE_TILE_KM*3.)))+ivec2(1<<20),2),311u).xy*BLADE_TILE_KM;
+  // Healthy turf keeps the blade density it always had; only real gaps thin out.
+  float gaps=max(.75-density,0.)*.2;
   for(int i=0;i<GRASS_STEPS;i++){
     float f=1.-(float(i)+jitterGlobal)/float(GRASS_STEPS);
     vec3 q=p-rd*(span*f);
     vec2 xz=q.xz-lean*(f*f*sward);
-    vec4 cells=planarNoise(xz,BLADE_TILE_KM,.37,0.);
-    if(cells.a>mix(.6,.84,f*f))return vec3(max(f,.01),cells.g,fract(cells.b*53.+cells.r*17.));
+    vec4 cells=planarNoise(xz+shift,BLADE_TILE_KM,.37,0.);
+    if(cells.a>mix(.6,.84,f*f)+gaps)return vec3(max(f,.01),cells.g,fract(cells.b*53.+cells.r*17.));
   }
   return vec3(0);
 }
@@ -1765,7 +1857,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Scree collects in hollows below steep faces.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
   float scree=smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover);
-  float sand=(1.-smoothstep(.0003,.0025,rel))*smoothstep(.72,.9,nBase.y);
+  // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
+  float shoreWide=planarNoise(xz,.07,.61,fp).g-.48,shoreFine=planarNoise(xz,.012,.35,fp).b-.48;
+  float beachEdge=max(.0007,.0021+shoreWide*.011);
+  float sand=(1.-smoothstep(.0002,beachEdge,rel+shoreFine*.0009))*smoothstep(.72,.9,nBase.y);
+  float shoreWet=1.-smoothstep(.0001,.0012+shoreFine*.0008,rel);
   // Snow lingers in gullies and hollows; wind strips the ridges.
   float snowCover=smoothstep(snowLine-.12,snowLine+.12,ground+(broad.r-.6)*.35-convex*.1+drainage*.12)
     *smoothstep(.4,.66,n.y)*snow;
@@ -1790,23 +1886,29 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*volumeNoise(p,.003,fp).g);
 
   vec3 albedo=mix(rock,gravel,scree);
-  vec3 grass=grassAlbedo(xz,fp,ground,drainage,broad,fine);
+  float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
+  Sward sward=swardField(xz,fp,drainage,broad);
+  vec3 grass=grassAlbedo(sward,xz,fp,ground,alpine,broad,fine);
+  ao*=mix(1.,.6+.4*sward.density,grassCover);
+  // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
+  if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
   float swardShade=1.;
   // Close up, the sward is a layer of blades over dark soil; further out, its mean.
   float bladeView=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover);
   float slant=max(dot(-rd,nBase),0.);
   float meanShade=mix(.92,.72,slant);
   if(bladeView>0.){
-    vec3 blade=grassBlades(p,rd,nBase,swardHeight(xz,ground,drainage));
+    vec3 blade=grassBlades(p,rd,nBase,swardHeight(xz,ground,drainage,sward),sward.density);
     float hit=step(.001,blade.x);
-    vec3 straw=vec3(.22,.18,.085);
-    // Each blade has its own shade; some are dead straw, more toward the tips of dry clumps.
-    vec3 struck=swardAlbedo(xz+vec2(blade.y*.01),0.,ground,drainage,broad,fine)*(.55+.9*blade.z);
-    float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x,blade.z);
+    vec3 straw=vec3(.17,.14,.07);
+    // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
+    // more toward the tips of dry clumps.
+    vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z);
+    float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
     struck=mix(struck,straw*(.7+.6*blade.z),dead);
-    if(blade.x>.7&&blade.y>1.-flowerCover(xz,0.,broad,ground))struck=petalField(xz,0.,broad,fine);
-    vec3 bladeColor=mix(vec3(.06,.05,.03),struck,hit);
-    float bladeShade=mix(.3,mix(.4,1.,pow(blade.x,1.4)),hit);
+    if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground)*.3)struck=petalField(xz,0.,broad,fine);
+    vec3 bladeColor=mix(SOIL,struck,hit);
+    float bladeShade=mix(.5,mix(.45,1.,pow(blade.x,1.4)),hit);
     grass=mix(grass,bladeColor,bladeView);
     swardShade=mix(meanShade,bladeShade,bladeView);
     // Blades face every way, so each catches the sun differently.
@@ -1824,8 +1926,27 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float scrub=detailed?shrubDensity(xz,ground,baked.y)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
   grass=mix(grass,vec3(.022,.036,.015),scrub);
   albedo=mix(albedo,grass,grassCover);
-  albedo=mix(albedo,vec3(.34,.31,.25),sand);
+  if(sand>.01){
+    vec4 grain=planarNoise(xz,.0016,.71,fp);
+    vec3 beach=vec3(.34,.31,.25)*(.88+.24*grain.b);
+    // Pebbles where the beach is coarse, bright sand elsewhere.
+    float coarse=smoothstep(-.06,.1,shoreWide+shoreFine*.5)*smoothstep(.0004,.0012,rel);
+    float pebble=smoothstep(.62,.74,grain.a)*coarse;
+    beach=mix(beach,vec3(.15,.14,.125)*(.55+.9*grain.g),pebble);
+    // The strand line: dark wrack along a contour of the tide, and now and then a bleached log.
+    float tide=exp(-pow((rel-.0015-shoreWide*.004)/.00045,2.));
+    float wrack=tide*(1.-smoothstep(0.,.03,abs(planarNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
+    beach=mix(beach,vec3(.11,.09,.065),wrack*.5);
+    float driftwood=tide*(1.-smoothstep(0.,.012,abs(planarNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
+      *smoothstep(.55,.66,planarNoise(xz,.14,.87,fp).b);
+    beach=mix(beach,vec3(.26,.23,.19)*(.8+.4*grain.g),driftwood);
+    // Wet sand is dark and slick.
+    beach*=mix(1.,.6,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
+    albedo=mix(albedo,beach,sand);
+  }
   albedo*=mix(.55,1.,smoothstep(0.,.0015,rel));
+  // Turf at the water is soaked: darker and lusher.
+  albedo*=mix(.7,1.,smoothstep(.0005,.006,rel+shoreFine*.002));
   albedo*=mix(1.,swardShade,grassCover);
   // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
   float ledge=1.-smoothstep(.0,.3,beds.x);
@@ -1863,7 +1984,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree);
   albedo=mix(albedo,vec3(.8,.84,.9),snowCover*(1.-tree)*(1.-distantWoods*.7));
 
-  float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cloudShadow(p);
+  float cover=cloudShadow(p);
+  float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cover;
+  vec3 sky=overcastSky(cover);
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
   if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
   sunVis*=plantShade;
@@ -1881,7 +2004,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // thrown back from sunlit ground below.
   float sideways=1.-n.y*n.y;
   vec3 light=sunColor*diffuse*sunVis
-    +skyLight*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
+    +sky*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
     +bounce*occlusion*(.6-.4*n.y)
     +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
     +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
