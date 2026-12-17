@@ -106,6 +106,11 @@ const vec3 FLOWER_GOLD=vec3(.7,.5,.04), FLOWER_VIOLET=vec3(.32,.16,.46), FLOWER_
 const vec3 RAYLEIGH=vec3(.011,.023,.05);
 const float MIE=.03;
 const float RAYLEIGH_FALLOFF=.36, MIE_FALLOFF=.85;
+// Water, per km (so 450 is .45 per metre): absorption of clear lake water, red first and blue last, and the rate at
+// which in-scattered light overtakes the bed. A landscape's own absorption sets its turbidity relative to this clear
+// water, and that one number scales absorption-driven murk and scattering together.
+const vec3 WATER_CLEAR_ABSORB=vec3(450.,120.,50.);
+const float WATER_CLEAR_SCATTER_RATE=90.;
 const float CLOUD_EXTINCTION=75.;
 // Valley fog: extinction per km inside a bank at density 1 (about 220 m of sight), the
 // banks' and veils' noise scales (km), how many veils stack per km of height, and the
@@ -2171,7 +2176,9 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   vec3 reflected=traceReflection(p,r,t,jitter);
 
   vec3 refracted=refract(rd,n,.75);
-  float down=max(-refracted.y,.2);
+  float down=max(-refracted.y,.1);
+  // 1 for clear lake water; a landscape's absorption relative to it. Murky water loses its bed and fills with body colour sooner.
+  float turbidity=clamp(waterAbsorb.g/WATER_CLEAR_ABSORB.g,.4,2.5);
   float depth=max(waterLevel-baseHeight(p.xz),0.);
   vec2 bedXZ=p.xz+refracted.xz*(depth/down);
   // The bed seen through water is soft: light scatters in the water between the bed and the eye, so the bed is
@@ -2191,7 +2198,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   vec3 bedLight=sunColor*sunHeight*sunVis+skyLight*.6;
   vec3 transmit=exp(-waterAbsorb*path);
   vec3 body=waterScatter*(skyLight*.8+sunColor*sunHeight*sunVis*.4);
-  vec3 under=bedAlbedo*bedLight*transmit+body*(1.-exp(-path*90.));
+  vec3 under=bedAlbedo*bedLight*transmit+body*(1.-exp(-path*WATER_CLEAR_SCATTER_RATE*turbidity));
   vec3 color=mix(under,reflected,fresnel);
 
   vec3 hv=normalize(sunDir-rd);
