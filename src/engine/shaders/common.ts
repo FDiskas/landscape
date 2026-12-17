@@ -27,12 +27,13 @@ ivec3 wrapCell(ivec3 cell,int period){return cell-period*ivec3(floor(vec3(cell)/
 `;
 
 /**
- * Cubic B-spline filtering from four bilinear taps (needs linear filtering).
+ * Cubic B-spline filtering from four bilinear taps (needs linear filtering), at mip level `lod` when the texture has one.
  * Smooth (C2) between texels, so heightfields show no facets or creases.
  */
 export const CUBIC_SAMPLE = /* glsl */ `
-vec4 cubicSample(sampler2D tex,vec2 uv){
-  vec2 size=vec2(textureSize(tex,0));
+vec4 cubicSampleLod(sampler2D tex,vec2 uv,int lod){
+  vec2 size=vec2(textureSize(tex,lod));
+  float level=float(lod);
   vec2 st=uv*size-.5;
   vec2 i=floor(st),f=st-i;
   vec2 f2=f*f,f3=f2*f;
@@ -40,9 +41,10 @@ vec4 cubicSample(sampler2D tex,vec2 uv){
   vec2 w2=(1.+3.*f+3.*f2-3.*f3)/6.,w3=f3/6.;
   vec2 g0=w0+w1,g1=w2+w3;
   vec2 c0=(i-.5+w1/g0)/size,c1=(i+1.5+w3/g1)/size;
-  return g0.y*(g0.x*textureLod(tex,c0,0.)+g1.x*textureLod(tex,vec2(c1.x,c0.y),0.))
-    +g1.y*(g0.x*textureLod(tex,vec2(c0.x,c1.y),0.)+g1.x*textureLod(tex,c1,0.));
+  return g0.y*(g0.x*textureLod(tex,c0,level)+g1.x*textureLod(tex,vec2(c1.x,c0.y),level))
+    +g1.y*(g0.x*textureLod(tex,vec2(c0.x,c1.y),level)+g1.x*textureLod(tex,c1,level));
 }
+vec4 cubicSample(sampler2D tex,vec2 uv){return cubicSampleLod(tex,uv,0);}
 `;
 
 /** Tileable gradient noise with analytic derivatives (value, d/dx, d/dy). */

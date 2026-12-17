@@ -394,7 +394,7 @@ export class LandscapeRenderer {
   private createTerrainTextures(): TerrainTextures {
     const gl = this.gl;
     const size = HEIGHTMAP_SIZE;
-    const height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true });
+    const height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true, mipmaps: true });
     const surface = createTexture2D(gl, { internalFormat: gl.RGBA16F, width: size, height: size, repeat: true });
     const shadow = createTexture2D(gl, { internalFormat: gl.R8, width: size, height: size, repeat: true });
     const probe = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: PROBE_SIZE, height: PROBE_SIZE });
@@ -454,6 +454,8 @@ export class LandscapeRenderer {
       this.disposeBakeScratch(scratch);
     }
     bindTexture(gl, UNIT.height, gl.TEXTURE_2D, this.terrain.height);
+    // The coarse levels hold the height smoothed over a few texels: rock beds follow that, not the texel-scale ripple.
+    gl.generateMipmap(gl.TEXTURE_2D);
     this.drawInStrips(framebuffers.surface, size, () =>
       this.programs.surface.use({ heightTex: UNIT.height, texelKm: TILE_KM / size }),
     );

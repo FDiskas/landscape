@@ -101,6 +101,7 @@ const float GRASS_NEAR=.12, BLADE_TILE_KM=.0011;
 const int GRASS_STEPS=12;
 // Thickness of one rock bed (km).
 const float STRATA_KM=.011;
+const int BED_MIP=1;
 const vec3 FLOWER_GOLD=vec3(.7,.5,.04), FLOWER_VIOLET=vec3(.32,.16,.46), FLOWER_WHITE=vec3(.78);
 // Extinction per km at ground density (molecules, aerosols) and its falloff per km of height.
 const vec3 RAYLEIGH=vec3(.011,.023,.05);
@@ -375,7 +376,21 @@ float boulderHeight(vec2 xz,float ground,float upness,float fp){
 /** Position within the rock bed (fract) for the ground height: beds are tilted and warped. */
 float bedCoordinate(vec2 xz,float ground){
   float warp=planarNoise(xz,.8,.9,0.).r;
-  return (ground+dot(xz,vec2(.11,-.06))+(warp-.5)*.05)/STRATA_KM;
+  // Beds follow the height smoothed over several texels (the heightmap's second mip, cubic): the raw height holds
+  // texel-scale ripple that an 11 m sawtooth turns into regular bricks with a joint at every texel.
+  float bed=cubicSampleLod(heightTex,xz/tileSize,BED_MIP).r;
+  return (bed+dot(xz,vec2(.11,-.06))+(warp-.5)*.05)/STRATA_KM;
+}
+
+/**
+ * How far one bed weathers back (0 to 1). Beds differ: some are hard and stand out as a ledge, most barely mark the
+ * face, and a ledge fades out along its length where the rock changes, so no two beds repeat and the face does not
+ * read as a staircase of equal steps.
+ */
+float bedResistance(vec2 xz,float bed){
+  vec3 r=hashCell(ivec3(int(bed),7,3),5u);
+  float along=detailNoise(xz,.19,fract(r.y*7.3)*.9+.05,0.).g;
+  return smoothstep(.25,.85,r.x*.55+along*.7-.12);
 }
 
 /**
@@ -387,7 +402,7 @@ float rockLedges(vec2 xz,float ground,float upness){
   if(steep<=0.)return 0.;
   float s=bedCoordinate(xz,ground);
   float f=fract(s);
-  return (smoothstep(.78,1.,f)-f)*STRATA_KM*.65*steep;
+  return (smoothstep(.78,1.,f)-f)*STRATA_KM*.65*steep*bedResistance(xz,floor(s));
 }
 
 /** Relief of bare ground below the heightfield texel: outcrops, ledges, hummocks and boulders. */
