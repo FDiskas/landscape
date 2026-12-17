@@ -14,10 +14,12 @@ export interface ExportPanelProps {
   readonly onSave: () => void;
   readonly onSaveScreenView: () => void;
   readonly onClose: () => void;
+  /** Technical readout of this device's render targets and the last save; only with `?debug=export`. */
+  readonly readout: string | null;
 }
 
 export function ExportPanel(props: ExportPanelProps) {
-  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, support, onSave, onSaveScreenView, onClose } = props;
+  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, support, onSave, onSaveScreenView, onClose, readout } = props;
   const unavailable = support?.available === false ? support.reason : null;
   const precisionNotice = support?.available ? support.precisionNotice : null;
   return (
@@ -85,6 +87,7 @@ export function ExportPanel(props: ExportPanelProps) {
           Save the view on screen instead
         </button>
       )}
+      {readout && <pre className="debug-readout">{readout}</pre>}
     </div>
   );
 }

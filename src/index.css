@@ -833,6 +833,23 @@ button {
   color: #ffb4a8;
 }
 
+.export-card.error p {
+  margin: 0 0 12px;
+  line-height: 1.45;
+}
+
+.debug-readout {
+  margin: 12px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--muted);
+  font: 10px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .progress {
   height: 4px;
   margin: 14px 0 10px;

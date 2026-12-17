@@ -5,11 +5,12 @@ import {
   fovForAspect,
   type CameraState,
 } from "../engine/camera";
-import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass } from "../engine/capabilities";
+import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
 import { GpuAllocationError } from "../engine/gl";
 import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
 import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { BirdView } from "./birds";
+import { meanBrightness } from "./exportImage";
 
 export type InteractionMode = "look" | "sun";
 
@@ -158,6 +159,20 @@ export class ViewportController {
     return this.renderer.capabilities.deviceClass;
   }
 
+  get capabilities(): GpuCapabilities {
+    return this.renderer.capabilities;
+  }
+
+  /** Edge (px) of the squares a still is drawn in on this device. */
+  get exportTileEdge(): number {
+    return DEVICE_PROFILES[this.deviceClass].exportTile;
+  }
+
+  /** Mean brightness (0..255) of the picture on screen: what a finished still is compared with. */
+  screenBrightness(): number {
+    return meanBrightness(this.renderer.readCanvas());
+  }
+
   /** Reserves a small still and frees it again: the device either can render pictures or says why not. */
   checkStillSupport(): StillSupport {
     if (this.busy) return { available: true, precisionNotice: this.precisionNotice };
@@ -256,7 +271,7 @@ export class ViewportController {
       camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
       time: this.clock,
     };
-    const tiles = exportTiles(width, height, DEVICE_PROFILES[this.deviceClass].exportTile);
+    const tiles = exportTiles(width, height, this.exportTileEdge);
     const total = tiles.length * samples;
     let done = 0;
     let perFrame = 1;

@@ -180,6 +180,7 @@ export function App() {
               support={exporter.support}
               onSave={() => void exporter.save()}
               onSaveScreenView={() => void exporter.saveScreenView()}
+              readout={exporter.readout}
               onClose={() => setPanel(null)}
             />
           )}
@@ -257,7 +258,17 @@ export function App() {
       {sharer.state && <ShareDialog state={sharer.state} onClose={sharer.close} />}
       {exporter.error && (
         <div className="export-overlay" onClick={exporter.clearError}>
-          <div className="glass export-card error">{exporter.error}</div>
+          <div className="glass export-card error" onClick={(event) => event.stopPropagation()}>
+            <p>{exporter.error}</p>
+            <div className="export-meta">
+              <button type="button" className="text-button" onClick={() => void exporter.saveScreenView()}>
+                Save the view on screen instead
+              </button>
+              <button type="button" className="text-button" onClick={exporter.clearError}>
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </main>

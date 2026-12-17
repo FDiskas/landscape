@@ -21,8 +21,27 @@ export const DEVICE_PROFILES: Readonly<Record<DeviceClass, DeviceProfile>> = {
   mobile: { exportTile: 256, stillQuality: "draft" },
 };
 
+/** What one try at drawing into a render-target format showed. */
+export interface FormatProbe {
+  readonly format: string;
+  readonly passed: boolean;
+  /** Why the probe stopped; null when it passed. */
+  readonly failure: string | null;
+  /** Result of `checkFramebufferStatus`; null when the texture could not even be allocated. */
+  readonly framebufferStatus: number | null;
+  /** Light read back from the target; null when the driver would not read it back. */
+  readonly storedRadiance: number | null;
+}
+
 export interface GpuCapabilities {
   readonly accumulation: AccumulationFormat;
+  /** True when `?accum=` chose the format instead of the probe. */
+  readonly accumulationForced: boolean;
+  readonly probes: readonly FormatProbe[];
+  /** Whether the driver offers each extension the render targets depend on. */
+  readonly extensions: Readonly<Record<string, boolean>>;
+  /** The graphics chip as the driver names it. */
+  readonly gpu: string;
   /** Internal format of the baked surface texture: half-float, or full float where half-float does not render. */
   readonly surfaceFormat: number;
   readonly deviceClass: DeviceClass;
@@ -44,6 +63,7 @@ const PROBE_EDGE = 16;
 const PROBE_RADIANCE = 3.5;
 const MIN_STORED_SHARE = 0.9;
 const MOBILE_USER_AGENT = /Android|iPhone|iPad|iPod|Mobile/i;
+const REPORTED_EXTENSIONS = ["EXT_color_buffer_float", "EXT_color_buffer_half_float", "OES_texture_float_linear"] as const;
 
 export const REDUCED_PRECISION_NOTICE =
   "This device cannot keep the full range of light while it renders. The picture still saves, but very bright areas and smooth skies can show faint banding.";
@@ -52,9 +72,10 @@ interface DebugFlags {
   readonly accumulation?: AccumulationFormat;
   readonly deviceClass?: DeviceClass;
   readonly simulateStillMemoryFailure: boolean;
+  readonly exportReadout: boolean;
 }
 
-/** Test switches in the page address: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`. */
+/** Test switches in the page address: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`, `?debug=export`. */
 function readDebugFlags(): DebugFlags {
   const query = new URLSearchParams(location.search);
   const device = query.get("device");
@@ -62,7 +83,13 @@ function readDebugFlags(): DebugFlags {
     accumulation: ACCUMULATION_FLAG_VALUES[query.get("accum") ?? ""],
     deviceClass: device === "mobile" || device === "desktop" ? device : undefined,
     simulateStillMemoryFailure: query.get("stillfail") === "1",
+    exportReadout: query.get("debug") === "export",
   };
+}
+
+/** True when the page address asks for the technical readout in the save panel (`?debug=export`). */
+export function exportReadoutEnabled(): boolean {
+  return readDebugFlags().exportReadout;
 }
 
 export function detectDeviceClass(): DeviceClass {
@@ -76,24 +103,43 @@ export function accumulationInternalFormat(gl: WebGL2RenderingContext, format: A
   return { rgba16f: gl.RGBA16F, rgba32f: gl.RGBA32F, rgba8: gl.RGBA8 }[format];
 }
 
+const FRAMEBUFFER_STATUS_NAMES: Readonly<Record<number, string>> = {
+  0x8cd5: "COMPLETE",
+  0x8cd6: "INCOMPLETE_ATTACHMENT",
+  0x8cd7: "INCOMPLETE_MISSING_ATTACHMENT",
+  0x8cdd: "UNSUPPORTED",
+  0x8d56: "INCOMPLETE_MULTISAMPLE",
+};
+
+/** A framebuffer status as `NAME (0xcode)`, for readouts. */
+export function describeFramebufferStatus(status: number): string {
+  return `${FRAMEBUFFER_STATUS_NAMES[status] ?? "UNKNOWN"} (0x${status.toString(16)})`;
+}
+
 /** Draws into a small mipmapped texture of this format and checks that it holds light brighter than white. */
-function rendersHdr(gl: WebGL2RenderingContext, internalFormat: number): boolean {
+function probeFormat(gl: WebGL2RenderingContext, format: string, internalFormat: number): FormatProbe {
   const texture = gl.createTexture();
   const framebuffer = gl.createFramebuffer();
   const levels = 1 + Math.log2(PROBE_EDGE);
+  let framebufferStatus: number | null = null;
+  let storedRadiance: number | null = null;
+  const outcome = (failure: string | null): FormatProbe => ({ format, passed: failure === null, failure, framebufferStatus, storedRadiance });
   try {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     while (gl.getError() !== gl.NO_ERROR);
     gl.texStorage2D(gl.TEXTURE_2D, levels, internalFormat, PROBE_EDGE, PROBE_EDGE);
-    if (gl.getError() !== gl.NO_ERROR) return false;
+    if (gl.getError() !== gl.NO_ERROR) return outcome("the texture could not be allocated");
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+    framebufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (framebufferStatus !== gl.FRAMEBUFFER_COMPLETE) return outcome("the framebuffer is incomplete");
     gl.clearColor(PROBE_RADIANCE, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.generateMipmap(gl.TEXTURE_2D);
-    if (gl.getError() !== gl.NO_ERROR) return false;
-    return storedRadiance(gl) >= PROBE_RADIANCE * MIN_STORED_SHARE;
+    if (gl.getError() !== gl.NO_ERROR) return outcome("mipmaps cannot be generated");
+    storedRadiance = storedRadianceOf(gl);
+    const stored = storedRadiance ?? PROBE_RADIANCE;
+    return outcome(stored >= PROBE_RADIANCE * MIN_STORED_SHARE ? null : "the target clamps light to display white");
   } finally {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(framebuffer);
@@ -101,47 +147,54 @@ function rendersHdr(gl: WebGL2RenderingContext, internalFormat: number): boolean
   }
 }
 
-/** The red value at the corner of the bound target; the target's own value when the driver will not read it back. */
-function storedRadiance(gl: WebGL2RenderingContext): number {
+/** The red value at the corner of the bound target; null when the driver will not read it back. */
+function storedRadianceOf(gl: WebGL2RenderingContext): number | null {
   const pixel = new Float32Array(4);
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
-  return gl.getError() === gl.NO_ERROR ? (pixel[0] ?? 0) : PROBE_RADIANCE;
+  return gl.getError() === gl.NO_ERROR ? (pixel[0] ?? 0) : null;
 }
 
-function requireBakeFormats(gl: WebGL2RenderingContext): void {
+/** Probes the two formats the terrain bake needs; throws a plain-words error when either fails. */
+function probeBakeFormats(gl: WebGL2RenderingContext): FormatProbe[] {
   if (!gl.getExtension("OES_texture_float_linear")) {
     throw new Error("This device's graphics chip cannot smooth 32-bit float textures (missing OES_texture_float_linear), which the terrain needs. Try another browser or device, or turn on hardware acceleration.");
   }
-  const needs: readonly (readonly [string, number])[] = [
-    ["RG32F", gl.RG32F],
-    ["RGBA32F", gl.RGBA32F],
-  ];
-  const broken = needs.filter(([, format]) => !rendersHdr(gl, format)).map(([name]) => name);
+  const probes = [probeFormat(gl, "RG32F", gl.RG32F), probeFormat(gl, "RGBA32F", gl.RGBA32F)];
+  const broken = probes.filter((probe) => !probe.passed).map((probe) => probe.format);
   if (broken.length > 0) {
     throw new Error(
       `This device's graphics chip cannot draw into ${broken.join(" and ")} textures, which the terrain needs (checked by drawing into one). Try another browser or device, or turn on hardware acceleration.`,
     );
   }
+  return probes;
 }
 
-function workingAccumulationFormats(gl: WebGL2RenderingContext): Set<AccumulationFormat> {
+function workingAccumulationFormats(probes: readonly FormatProbe[]): Set<AccumulationFormat> {
+  const passed = (format: string) => probes.some((probe) => probe.format === format && probe.passed);
   const working = new Set<AccumulationFormat>(["rgba8"]);
-  for (const format of ["rgba16f", "rgba32f"] as const) {
-    if (rendersHdr(gl, accumulationInternalFormat(gl, format))) working.add(format);
-  }
+  if (passed("RGBA16F")) working.add("rgba16f");
+  if (passed("RGBA32F")) working.add("rgba32f");
   return working;
+}
+
+function gpuName(gl: WebGL2RenderingContext): string {
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 }
 
 /** Throws a plain-words error when the GPU cannot run the renderer at all. */
 export function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
-  gl.getExtension("EXT_color_buffer_float");
-  gl.getExtension("EXT_color_buffer_half_float");
-  requireBakeFormats(gl);
+  const extensions = Object.fromEntries(REPORTED_EXTENSIONS.map((name) => [name, gl.getExtension(name) !== null]));
+  const probes = [...probeBakeFormats(gl), probeFormat(gl, "RGBA16F", gl.RGBA16F)];
   const flags = readDebugFlags();
-  const working = workingAccumulationFormats(gl);
+  const working = workingAccumulationFormats(probes);
   const accumulation = flags.accumulation ?? ACCUMULATION_PREFERENCE.find((format) => working.has(format)) ?? "rgba8";
   return {
     accumulation,
+    accumulationForced: flags.accumulation !== undefined,
+    probes,
+    extensions,
+    gpu: gpuName(gl),
     surfaceFormat: working.has("rgba16f") ? gl.RGBA16F : gl.RGBA32F,
     deviceClass: detectDeviceClass(),
     simulateStillMemoryFailure: flags.simulateStillMemoryFailure,

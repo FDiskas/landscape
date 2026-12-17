@@ -12,6 +12,14 @@ export interface QualityOption {
 }
 
 const JPEG_QUALITY = 0.95;
+/** A picture under this share of the screen's brightness counts as blank and is not saved. */
+const BLANK_SHARE = 0.2;
+/** Mean brightness (0..255) under which the screen gives no reference, as in a scene that is truly black. */
+const MIN_REFERENCE_BRIGHTNESS = 1;
+const SAMPLED_PIXELS = 1_000_000;
+const LUMA_RED = 0.2126;
+const LUMA_GREEN = 0.7152;
+const LUMA_BLUE = 0.0722;
 
 export function screenResolution(): ResolutionOption {
   const ratio = devicePixelRatio || 1;
@@ -43,6 +51,26 @@ export function fitResolution(option: ResolutionOption, limit: number): Resoluti
   const scale = Math.min(1, limit / Math.max(option.width, option.height));
   if (scale === 1) return option;
   return { ...option, width: Math.floor(option.width * scale), height: Math.floor(option.height * scale) };
+}
+
+/** Mean brightness of the image as stored (0..255), from an even grid of at most about a million pixels. */
+export function meanBrightness(image: ImageData): number {
+  const step = Math.max(1, Math.floor(Math.sqrt((image.width * image.height) / SAMPLED_PIXELS)));
+  let sum = 0;
+  let count = 0;
+  for (let y = 0; y < image.height; y += step) {
+    for (let x = 0; x < image.width; x += step) {
+      const at = (y * image.width + x) * 4;
+      sum += LUMA_RED * (image.data[at] ?? 0) + LUMA_GREEN * (image.data[at + 1] ?? 0) + LUMA_BLUE * (image.data[at + 2] ?? 0);
+      count++;
+    }
+  }
+  return count === 0 ? 0 : sum / count;
+}
+
+/** True when a rendered picture is much darker than the screen it was made from, which means the render failed. */
+export function looksBlank(pictureBrightness: number, screenBrightness: number): boolean {
+  return screenBrightness >= MIN_REFERENCE_BRIGHTNESS && pictureBrightness < screenBrightness * BLANK_SHARE;
 }
 
 export async function encodeJpeg(image: ImageData, quality = JPEG_QUALITY): Promise<Blob> {

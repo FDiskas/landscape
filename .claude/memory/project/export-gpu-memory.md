@@ -2,7 +2,7 @@
 name: export-gpu-memory
 description: Why wallpaper export failed on phones ("cannot render to a float texture"), how still targets are now reserved and shrunk, and how to test it headlessly
 keywords: [export, still, phone, android, framebuffer, out of memory, RGBA16F, texStorage2D, GpuAllocationError]
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 ### Rule / Fact
@@ -12,6 +12,10 @@ updated: 2026-12-17
 - Measured on the Mac (Metal): f16 vs f32 are equal in frame time (41.5 vs 41.9 ms); f16 vs f32 exports 45 dB PSNR (mean abs diff 1/255, f32 +0.2% brighter); u8 37 dB, +0.2% brighter, slightly grainier, sun in frame untested.
 - The old error string came from `createFramebuffer` on ANY incomplete framebuffer. Real cause on phones: the export-size pair plus the readback were allocated while the preview target was still alive, and the RGBA8 readback only after the last sample.
 - Stills now go through `createStillTarget` (pair + readback, cleared to commit memory). `ViewportController` frees the preview target first and retries at 85% per side down to a 640 px long edge (`StillMemoryError` below that). Spp does not change memory, only time.
+
+- Phone diagnostics (`?debug=export`): the save panel shows a readout (`src/app/exportReadout.ts`): build chunk name (`import.meta.url`), GPU name, extensions, one line per probe (framebuffer status, read-back light), tile, spp, readback type, screen vs picture brightness, time, file size. Every export compares mean brightness with the screen; a picture under 20% of it is refused (`looksBlank`, `BlankPictureError`) and the error card offers "Save the view on screen instead".
+- Dec 2026 phone report ("float texture" dialog, black JPG): the string "This GPU cannot render to a float texture." was removed in 3790faf, so the live bundle cannot print it. The phone ran a build older than that (stale open tab). Read the `build` line first when a phone screenshot arrives. Live chunk on 2026-12-18 was `chunk-ndqwcabc.js`.
+- Headless test of a device that returns zeros: wrap `WebGL2RenderingContext.prototype.readPixels` to zero UNSIGNED_BYTE reads wider than 2000 px.
 
 ### Why
 The phone failure could not be reproduced on a device. It was reproduced by wrapping `texStorage2D` to skip allocations above a pixel count (the framebuffer then reports 0x8cd6, the same error). The phone's own status code is still unknown; the error text now carries it.

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { CameraState } from "../engine/camera";
-import { DEVICE_PROFILES, detectDeviceClass } from "../engine/capabilities";
+import { DEVICE_PROFILES, detectDeviceClass, exportReadoutEnabled } from "../engine/capabilities";
 import { LANDSCAPES } from "../engine/catalog";
 import type { SceneSettings } from "../engine/settings";
 import {
@@ -8,10 +8,13 @@ import {
   downloadBlob,
   encodeJpeg,
   fitResolution,
+  looksBlank,
+  meanBrightness,
   resolutionOptions,
   type QualityOption,
   type ResolutionOption,
 } from "./exportImage";
+import { describeExport, type ExportRun } from "./exportReadout";
 import type { StillRequest, StillSupport, ViewportController } from "./viewport";
 
 export interface ExportJob {
@@ -34,6 +37,17 @@ function reducedSizeNotice(asked: ResolutionOption, saved: ImageData): string {
   return `Saved at ${saved.width} × ${saved.height}, not ${asked.width} × ${asked.height}: this device does not have enough graphics memory for the larger size. Pick a smaller size to skip this step.`;
 }
 
+/** The render finished but the picture is far darker than the screen, so it is not saved. */
+class BlankPictureError extends Error {
+  constructor() {
+    super(
+      "The picture came out black, so it was not saved. The screen shows the landscape correctly, but this device could not draw the large picture. " +
+        "Save the view on screen instead: it has a smaller size, but it looks the way you see it now.",
+    );
+    this.name = "BlankPictureError";
+  }
+}
+
 /** What a wallpaper shows: the scene, the view and what is drawn over the render. */
 export interface WallpaperView {
   readonly settings: SceneSettings;
@@ -50,16 +64,35 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [support, setSupport] = useState<StillSupport | null>(null);
+  const [run, setRun] = useState<ExportRun | null>(null);
+  const [readoutEnabled] = useState(exportReadoutEnabled);
 
   async function save(): Promise<void> {
     if (!controller || job) return;
     const target = fitResolution(resolution, controller.maxImageSize);
     const abort = new AbortController();
     const label = `${target.width} × ${target.height} · ${quality.label}`;
+    let attempt: ExportRun = {
+      requested: `${target.width} × ${target.height}`,
+      rendered: null,
+      tileEdge: controller.exportTileEdge,
+      samples: quality.samples,
+      screenBrightness: null,
+      pictureBrightness: null,
+      renderMs: null,
+      fileBytes: null,
+      result: "rendering",
+    };
+    const record = (changes: Partial<ExportRun>) => {
+      attempt = { ...attempt, ...changes };
+      setRun(attempt);
+    };
     setError(null);
     setNotice(null);
     setJob({ label, progress: 0, cancel: () => abort.abort() });
     try {
+      record({ screenBrightness: controller.screenBrightness() });
+      const started = performance.now();
       const image = await controller.renderStill({
         settings,
         camera,
@@ -70,10 +103,21 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
         decorate,
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
-      downloadBlob(await encodeJpeg(image), fileName(settings, image));
+      const pictureBrightness = meanBrightness(image);
+      record({ rendered: `${image.width} × ${image.height}`, renderMs: performance.now() - started, pictureBrightness });
+      if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
+      const file = await encodeJpeg(image);
+      downloadBlob(file, fileName(settings, image));
+      record({ fileBytes: file.size, result: "saved" });
       if (image.width !== target.width) setNotice(reducedSizeNotice(target, image));
     } catch (problem) {
-      if (!abort.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem));
+      if (abort.signal.aborted) {
+        record({ result: "cancelled" });
+        return;
+      }
+      const message = problem instanceof Error ? problem.message : String(problem);
+      record({ result: problem instanceof BlankPictureError ? "NOT SAVED: picture far darker than the screen" : `FAILED: ${message}` });
+      setError(message);
     } finally {
       setJob(null);
     }
@@ -90,10 +134,16 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
     try {
       const image = controller.captureView(decorate);
       downloadBlob(await encodeJpeg(image), fileName(settings, image));
+      setError(null);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
     }
   }
 
-  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save, support, checkSupport, saveScreenView };
+  const readout =
+    readoutEnabled && controller
+      ? describeExport({ capabilities: controller.capabilities, maxImageSize: controller.maxImageSize, tileEdge: controller.exportTileEdge }, run)
+      : null;
+
+  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save, support, checkSupport, saveScreenView, readout };
 }
