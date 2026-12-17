@@ -175,6 +175,7 @@ export function App() {
               quality={exporter.quality}
               onResolution={exporter.setResolution}
               onQuality={exporter.setQuality}
+              notice={exporter.notice}
               onSave={() => void exporter.save()}
               onClose={() => setPanel(null)}
             />

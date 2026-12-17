@@ -8,12 +8,13 @@ export interface ExportPanelProps {
   readonly quality: QualityOption;
   readonly onResolution: (option: ResolutionOption) => void;
   readonly onQuality: (option: QualityOption) => void;
+  readonly notice: string | null;
   readonly onSave: () => void;
   readonly onClose: () => void;
 }
 
 export function ExportPanel(props: ExportPanelProps) {
-  const { resolutions, resolution, qualities, quality, onResolution, onQuality, onSave, onClose } = props;
+  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, onSave, onClose } = props;
   return (
     <div className="popover panel export-panel">
       <header className="panel-head">
@@ -55,6 +56,11 @@ export function ExportPanel(props: ExportPanelProps) {
         ))}
       </div>
       <p className="hint">The frame on screen shows the crop. Higher quality takes longer and gives smoother edges and clouds.</p>
+      {notice && (
+        <p className="hint" role="status">
+          {notice}
+        </p>
+      )}
       <button type="button" className="primary-button" onClick={onSave}>
         <DownloadIcon />
         Render and save JPG

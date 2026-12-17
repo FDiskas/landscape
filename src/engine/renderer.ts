@@ -124,7 +124,7 @@ interface Programs {
 
 function requireExtensions(gl: WebGL2RenderingContext): void {
   for (const name of ["EXT_color_buffer_float", "OES_texture_float_linear"]) {
-    if (!gl.getExtension(name)) throw new Error(`This browser lacks ${name}. Use a desktop browser with hardware acceleration.`);
+    if (!gl.getExtension(name)) throw new Error(`This device's graphics chip cannot draw the high-precision images this app needs (missing ${name}). Try another browser or device, or turn on hardware acceleration.`);
   }
 }
 

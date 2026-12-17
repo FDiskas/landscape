@@ -26,6 +26,10 @@ function fileName(settings: SceneSettings, size: { readonly width: number; reado
   return `landscape-${place}-${settings.lighting}-${settings.seed}-${size.width}x${size.height}.jpg`;
 }
 
+function reducedSizeNotice(asked: ResolutionOption, saved: ImageData): string {
+  return `Saved at ${saved.width} × ${saved.height}, not ${asked.width} × ${asked.height}: this device does not have enough graphics memory for the larger size. Pick a smaller size to skip this step.`;
+}
+
 /** What a wallpaper shows: the scene, the view and what is drawn over the render. */
 export interface WallpaperView {
   readonly settings: SceneSettings;
@@ -40,6 +44,7 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
   const [quality, setQuality] = useState<QualityOption>(QUALITY_OPTIONS[DEFAULT_QUALITY_INDEX] as QualityOption);
   const [job, setJob] = useState<ExportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function save(): Promise<void> {
     if (!controller || job) return;
@@ -47,6 +52,7 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
     const abort = new AbortController();
     const label = `${target.width} × ${target.height} · ${quality.label}`;
     setError(null);
+    setNotice(null);
     setJob({ label, progress: 0, cancel: () => abort.abort() });
     try {
       const image = await controller.renderStill({
@@ -60,6 +66,7 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
       downloadBlob(await encodeJpeg(image), fileName(settings, image));
+      if (image.width !== target.width) setNotice(reducedSizeNotice(target, image));
     } catch (problem) {
       if (!abort.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem));
     } finally {
@@ -67,5 +74,5 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
     }
   }
 
-  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, clearError: () => setError(null), save };
+  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save };
 }
