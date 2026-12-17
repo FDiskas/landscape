@@ -143,8 +143,33 @@ float lightJitter;
 float hg(float mu,float g){float d=1.+g*g-2.*g*mu;return (1.-g*g)/(d*sqrt(d));}
 float cloudStep(float t,float scale){return max(CLOUD_MIN_STEP,t*CLOUD_STEP_GROWTH)*scale;}
 
+/**
+ * Noise lattice coordinates (in tiles) for a ground point. One tileable volume is read at every scale, so a
+ * plain xz/tile repeats exactly every tile along both axes. Each layer is turned by its own angle, so layers
+ * do not share axes, and the plan is domain-warped by two sines at unrelated wavelengths (about 10 and 12 tiles)
+ * whose amplitude is most of a tile: a copy one tile over is shifted half a tile, so no blob lines up with its
+ * twin. The warp's Jacobian stays above .7, so the noise is stretched at most about half, never folded.
+ * Phases depend on the layer only, so two reads of one tile and layer still agree.
+ */
+vec2 lattice(vec2 xz,float tileKm,float layer){
+  float a=layer*8.17+.6;
+  vec2 u=mat2(cos(a),sin(a),-sin(a),cos(a))*xz/tileKm;
+  vec2 ph=vec2(layer*23.1+1.7,layer*37.3+4.1);
+  return u+.85*vec2(sin(u.y*.61+ph.x),sin(u.x*.53+ph.y));
+}
 vec4 planarNoise(vec2 xz,float tileKm,float layer,float footprint){
   return textureLod(noiseTex,vec3(xz/tileKm,layer),log2(max(footprint*VOLUME_TEXELS/tileKm,1.)));
+}
+/** Planar noise for what is seen close up and repeats in view, turned and warped. Landmarks (woods, weather, lakes) keep planarNoise, so a shared scene keeps its layout. */
+vec4 detailNoise(vec2 xz,float tileKm,float layer,float footprint){
+  return textureLod(noiseTex,vec3(lattice(xz,tileKm,layer),layer),log2(max(footprint*VOLUME_TEXELS/tileKm,1.)));
+}
+/** Volume noise for rock, scree and snow: turned and warped like the planar layers, so cliffs show no lattice either. */
+vec4 solidNoise(vec3 p,float tileKm,float footprint){
+  float a=tileKm*173.+.9;
+  vec3 q=vec3(cos(a)*p.x+sin(a)*p.z,p.y,-sin(a)*p.x+cos(a)*p.z)/tileKm;
+  q+=.8*vec3(sin(q.y*.57+a),sin(q.z*.49+a*2.),sin(q.x*.67+a*3.));
+  return textureLod(noiseTex,q,log2(max(footprint*VOLUME_TEXELS/tileKm,1.)));
 }
 vec4 volumeNoise(vec3 p,float tileKm,float footprint){
   return textureLod(noiseTex,p/tileKm,log2(max(footprint*VOLUME_TEXELS/tileKm,1.)));
@@ -280,9 +305,9 @@ float nearFade(float t){return 1.-smoothstep(MICRO_FAR*.5,MICRO_FAR,t);}
 /** Knolls, tussocks and clods a walker sees: relief from metres down to a hand's width (km). */
 float microRelief(vec2 xz,float upness,float fp){
   float rough=1.-smoothstep(.75,.95,upness);
-  vec4 knolls=planarNoise(xz,.026,.21,fp);
-  vec4 tussocks=planarNoise(xz,.0065,.43,fp);
-  vec4 clods=planarNoise(xz,.0017,.59,fp);
+  vec4 knolls=detailNoise(xz,.026,.21,fp);
+  vec4 tussocks=detailNoise(xz,.0065,.43,fp);
+  vec4 clods=detailNoise(xz,.0017,.59,fp);
   float soft=(knolls.r-.55)*.0012+(tussocks.g-.48)*.00045+(clods.b-.5)*.00009;
   float broken=(1.-abs(knolls.g*2.-1.)-.6)*.0016;
   return soft+broken*rough;
@@ -330,7 +355,7 @@ float boulderHeight(vec2 xz,float ground,float upness,float fp){
   vec2 stone=boulderField(xz,boulderDensity(xz,ground,upness));
   if(stone.x<=0.)return 0.;
   // Facets and cracks on the stone surface.
-  float facets=planarNoise(xz,.0045,.67,fp).g;
+  float facets=detailNoise(xz,.0045,.67,fp).g;
   return stone.x*(.8+.4*facets);
 }
 
@@ -1573,11 +1598,11 @@ vec2 rockBeds(vec2 xz,float ground,float fp){
 }
 
 vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
-  vec4 coarse=volumeNoise(p,.6,fp);
-  vec4 fine=volumeNoise(p,.07,fp);
-  vec4 grain=volumeNoise(p,.006,fp);
+  vec4 coarse=solidNoise(p,.6,fp);
+  vec4 fine=solidNoise(p,.07,fp);
+  vec4 grain=solidNoise(p,.006,fp);
   // Water stains run down the faces: noise squashed along the vertical.
-  float stain=volumeNoise(p*vec3(1,.2,1),.09,fp).g;
+  float stain=solidNoise(p*vec3(1,.2,1),.09,fp).g;
   float tone=coarse.r*.45+fine.g*.35+grain.b*.2;
   vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.3,.85,tone))*rockTint;
   rock*=mix(.7,1.25,beds.y);
@@ -1599,8 +1624,8 @@ vec3 weatheredRock(vec3 rock,vec3 p,vec3 n,float drainage){
   float fp=footprintAt(p);
   float resolved=1.-smoothstep(.0004,.004,fp);
   if(resolved<=0.)return rock;
-  vec4 crust=volumeNoise(p,.0018,fp);
-  vec4 spread=volumeNoise(p,.011,fp);
+  vec4 crust=solidNoise(p,.0018,fp);
+  vec4 spread=solidNoise(p,.011,fp);
   float colonised=smoothstep(.35,.6,spread.g);
   float pale=smoothstep(.62,.68,crust.b)*colonised;
   float map=smoothstep(.7,.74,crust.a)*(1.-pale)*smoothstep(.3,.5,spread.b);
@@ -1672,19 +1697,19 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   float material=hit.y,tone=hit.w;
 #ifndef FOLIAGE_VOLUME
   if(material==MAT_BARK||material==MAT_DEADWOOD){
-    float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
+    float furrows=solidNoise(p*vec3(1,.12,1),.0012,fp).g;
     vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
     return bark*(.6+.6*furrows);
   }
   // Sprays of needles and leaves a hand or two across.
-  float spray=.75+.5*volumeNoise(p,.0011,fp).b;
+  float spray=.75+.5*solidNoise(p,.0011,fp).b;
 #endif /* ! FOLIAGE_VOLUME */
   if(material==MAT_SHRUB){
 #ifndef FOLIAGE_VOLUME
     // Dark dwarf pine, brighter green alder, bluish juniper.
 #else
     // Sprays of needles and leaves a hand or two across: dark dwarf pine, brighter green alder, bluish juniper.
-    float spray=.75+.5*volumeNoise(p,.0011,fp).b;
+    float spray=.75+.5*solidNoise(p,.0011,fp).b;
 #endif
     // Dark dwarf pine, yellow-green willow, grey juniper, russet heather; sprays on top catch more light.
     vec3 bush=tone<.35?vec3(.02,.03,.016):tone<.6?vec3(.028,.042,.018):tone<.82?vec3(.026,.036,.026):vec3(.04,.031,.023);
@@ -1694,7 +1719,7 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
   return foliageColour(species,tone)*spray;
 #else
-  float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
+  float furrows=solidNoise(p*vec3(1,.12,1),.0012,fp).g;
   vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
   return bark*(.6+.6*furrows);
 #endif
@@ -1763,7 +1788,7 @@ float flowerDrift(vec2 xz,float fp,vec4 broad,float ground){
   if(flowers<=0.)return 0.;
   float field=smoothstep(.42,.72,planarNoise(xz,.9,.53,fp).b)*smoothstep(.35,.65,broad.b);
   float lowland=1.-smoothstep(treeLine-.1,treeLine+.1,ground);
-  float groups=.35+.65*smoothstep(.4,.7,planarNoise(xz,.045,.53,fp).g);
+  float groups=.35+.65*smoothstep(.4,.7,detailNoise(xz,.045,.53,fp).g);
   return sat(flowers*field*lowland)*groups;
 }
 
@@ -1774,14 +1799,14 @@ float flowerDrift(vec2 xz,float fp,vec4 broad,float ground){
 float flowerCover(vec2 xz,float fp,vec4 broad,float ground){
   float drift=flowerDrift(xz,fp,broad,ground);
   if(drift<=0.)return 0.;
-  float heads=smoothstep(.48,.58,planarNoise(xz,.0016,.55,fp).a);
+  float heads=smoothstep(.48,.58,detailNoise(xz,.0016,.55,fp).a);
   // The heads' noise has blurred to its mean by a mip or two, so the hand-over to the mean tint happens there.
   float resolved=1.-smoothstep(.000012,.00005,fp);
   return sat(drift*2.2)*mix(.14,heads,resolved);
 }
 
 vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
-  float hue=planarNoise(xz,.6,.71,fp).r;
+  float hue=detailNoise(xz,.6,.71,fp).r;
   vec3 petal=mix(FLOWER_GOLD,FLOWER_VIOLET,smoothstep(.45,.6,hue));
   return mix(petal,FLOWER_WHITE,step(.82,fine.a)*.7);
 }
@@ -1795,9 +1820,9 @@ struct Sward{float green;float density;float tall;float tone;};
 
 Sward swardField(vec2 xz,float fp,float drainage,vec4 broad){
   float pasture=planarNoise(xz,7.3,.19,fp).g;
-  float blotch=planarNoise(xz,.14,.05,fp).g;
-  float tufts=planarNoise(xz,.012,.27,fp).g;
-  float tussock=planarNoise(xz,.0065,.43,fp).g;
+  float blotch=detailNoise(xz,.14,.05,fp).g;
+  float tufts=detailNoise(xz,.012,.27,fp).g;
+  float tussock=detailNoise(xz,.0065,.43,fp).g;
   // Greenery saturates instead of clamping, so a high setting still leaves dry patches.
   float lush=1.-exp(-greenery*.9);
   Sward sw;
@@ -1836,7 +1861,7 @@ vec3 grassAlbedo(Sward sw,vec2 xz,float fp,float ground,float alpine,vec4 broad,
 
 /** Height of the sward (km): long in lush lowland meadows and tussock crowns, short on dry or alpine ground. */
 float swardHeight(vec2 xz,float ground,float drainage,Sward sw){
-  float lush=planarNoise(xz,.06,.15,0.).g;
+  float lush=detailNoise(xz,.06,.15,0.).g;
   float alpine=smoothstep(treeLine-.1,treeLine+.25,ground);
   return mix(.0002,.0009,sat(lush*.8+drainage*.6))*mix(1.,.35,alpine)*sw.tall;
 }
@@ -1851,7 +1876,7 @@ float swardHeight(vec2 xz,float ground,float drainage,Sward sw){
 vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward,float density){
   float slant=max(dot(-rd,n),.05);
   float span=sward/slant;
-  vec2 lean=(planarNoise(p.xz,.018,.11,0.).rg-.5)*2.2;
+  vec2 lean=(detailNoise(p.xz,.018,.11,0.).rg-.5)*2.2;
   // The blade noise tiles every BLADE_TILE_KM; a random shift per few tiles keeps the repeats from lining up as stripes.
   vec2 shift=hashCell(ivec3(ivec2(floor(p.xz/(BLADE_TILE_KM*3.)))+ivec2(1<<20),2),311u).xy*BLADE_TILE_KM;
   // Healthy turf keeps the blade density it always had; only real gaps thin out.
@@ -1860,7 +1885,7 @@ vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward,float density){
     float f=1.-(float(i)+jitterGlobal)/float(GRASS_STEPS);
     vec3 q=p-rd*(span*f);
     vec2 xz=q.xz-lean*(f*f*sward);
-    vec4 cells=planarNoise(xz+shift,BLADE_TILE_KM,.37,0.);
+    vec4 cells=detailNoise(xz+shift,BLADE_TILE_KM,.37,0.);
     if(cells.a>mix(.6,.84,f*f)+gaps)return vec3(max(f,.01),cells.g,fract(cells.b*53.+cells.r*17.));
   }
   return vec3(0);
@@ -1874,9 +1899,9 @@ float resolvedAt(float fp,float tile){return 1.-smoothstep(tile*.05,tile*.2,fp);
 vec2 reliefSlope(vec2 xz,float tile,float layer,float fp,float strength){
   float e=max(tile/VOLUME_TEXELS,fp);
   float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
-  float h0=textureLod(noiseTex,vec3(xz/tile,layer),lod).g;
-  float hx=textureLod(noiseTex,vec3((xz+vec2(e,0))/tile,layer),lod).g;
-  float hz=textureLod(noiseTex,vec3((xz+vec2(0,e))/tile,layer),lod).g;
+  float h0=detailNoise(xz,tile,layer,fp).g;
+  float hx=detailNoise(xz+vec2(e,0),tile,layer,fp).g;
+  float hz=detailNoise(xz+vec2(0,e),tile,layer,fp).g;
   return vec2(hx-h0,hz-h0)/e*tile*strength*resolvedAt(fp,tile);
 }
 
@@ -1891,7 +1916,7 @@ struct Hillside{float lush;float rock;float cavity;vec2 slope;};
  */
 Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief){
   vec4 broadPatch=planarNoise(xz,.55,.47,fp);
-  vec4 pocket=planarNoise(xz,.11,.65,fp);
+  vec4 pocket=detailNoise(xz,.11,.65,fp);
   float resolvedPockets=resolvedAt(fp,.11);
   float hollow=sat(drainage*1.5-convex*.8);
   float rib=sat(convex*1.1+(1.-upness)*1.2-.2);
@@ -1926,7 +1951,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float canopy=crown.x*fade;
   vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
   vec4 broad=planarNoise(xz,1.9,.43,fp);
-  vec4 fine=planarNoise(xz,.21,.77,fp);
+  vec4 fine=detailNoise(xz,.21,.77,fp);
   float rel=ground-waterLevel;
   // Shore bands are measured along the ground, not up the bank: a metre of rise is a few metres of beach on a steep bank
   // and dozens on a flat one, so by height alone the band shrank to a hairline. shoreRel is the height a 7 degree bank
@@ -1945,7 +1970,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
   float scree=smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover);
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
-  float shoreWide=planarNoise(xz,.07,.61,fp).g-.48,shoreFine=planarNoise(xz,.012,.35,fp).b-.48;
+  float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
   float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
   // Steep banks get a strip of gravel too, only narrower.
   float sand=(1.-smoothstep(beachEdge*.5,beachEdge,shoreRel+shoreFine*.0009))*smoothstep(.45,.82,nBase.y);
@@ -1971,7 +1996,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   rock*=mix(.72,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
-  vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*volumeNoise(p,.003,fp).g);
+  vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
 
   vec3 albedo=mix(rock,gravel,scree);
   float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
@@ -2016,7 +2041,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   grass=mix(grass,vec3(.022,.036,.015),scrub);
   albedo=mix(albedo,grass,grassCover);
   if(sand>.01){
-    vec4 grain=planarNoise(xz,.0016,.71,fp);
+    vec4 grain=detailNoise(xz,.0016,.71,fp);
     // Sand on gentle banks, dark wet shingle where the bank is steep.
     vec3 beach=mix(vec3(.15,.14,.125)*(.7+.6*grain.g),vec3(.27,.245,.2)*(.88+.24*grain.b),smoothstep(.62,.9,nBase.y));
     // Pebbles where the beach is coarse, bright sand elsewhere.
@@ -2062,7 +2087,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   if(distantWoods>.01){
     // Beyond the modelled crowns a forest still reads as trees: sunlit crowns and dark gaps at crown
     // scale, and pale patches of broadleaf. The noise mips out with distance, so it never shimmers.
-    vec4 crowns=planarNoise(xz,.06,.5,fp);
+    vec4 crowns=detailNoise(xz,.06,.5,fp);
     float clump=smoothstep(.2,.85,crowns.b*.65+crowns.g*.35);
     float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
     woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump);
@@ -2107,7 +2132,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     +skyLight*vec3(.55,.85,1.)*occlusion*.12);
   vec3 hv=normalize(sunDir-rd);
   // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
-  float glint=smoothstep(.55,.9,volumeNoise(p,.0035,fp).g);
+  float glint=smoothstep(.55,.9,solidNoise(p,.0035,fp).g);
   color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
   return color;
 }
