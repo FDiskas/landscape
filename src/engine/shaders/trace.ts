@@ -2377,7 +2377,13 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
     bed=mix(bed,lum*LAKE_BED_TINT,.6)*.55*bedSeen;
   }
   vec3 transmit=exp(-waterAbsorb*path);
-  vec3 body=waterScatter*(skyLight*.8+sunColor*sunHeight*sunVis*.4);
+  // A lake is not one colour from above: algae and silt gather in drifts hundreds of metres across, glacial flour and
+  // depth run bluer. Two patch sizes at unrelated scales tint the body colour between green-olive and blue-teal;
+  // the patches blur to their mean with distance, and average to 1, so the lake keeps its brightness.
+  float bodyFp=t*pixelAngle;
+  float drift=detailNoise(p.xz,.9,.87,bodyFp).g*.6+detailNoise(p.xz,3.4,.91,bodyFp).g*.4;
+  vec3 bodyTint=mix(vec3(.74,.93,1.28),vec3(1.28,1.14,.64),smoothstep(.32,.68,drift));
+  vec3 body=waterScatter*bodyTint*(skyLight*.8+sunColor*sunHeight*sunVis*.4);
   vec3 under=bed*transmit+body*(1.-exp(-path*WATER_CLEAR_SCATTER_RATE*turbidity));
   vec3 color=mix(under,reflected,fresnel);
 
