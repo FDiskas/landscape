@@ -170,7 +170,7 @@ export const LIGHTING = {
   golden: {
     name: "Golden hour", bearing: 60, elevation: 7,
     zenith: [0.009, 0.061, 0.185], horizon: [0.96, 0.69, 0.49], below: [0.047, 0.121, 0.248],
-    direct: [4.84, 2.27, 0.89], sky: [0.24, 0.37, 0.65], bounce: [0.089, 0.105, 0.152],
+    direct: [4.84, 2.27, 0.89], sky: [0.3, 0.46, 0.8], bounce: [0.15, 0.115, 0.1],
     mist: 1.04, halo: 0.92, clouds: 0.45, fog: 0, cirrus: 0.45, stars: 0, exposure: 0,
   },
   sunset: {

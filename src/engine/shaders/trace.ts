@@ -90,13 +90,15 @@ const vec3 RAYLEIGH=vec3(.011,.023,.05);
 const float MIE=.03;
 const float RAYLEIGH_FALLOFF=.36, MIE_FALLOFF=.85;
 const float CLOUD_EXTINCTION=75.;
-// Valley fog: extinction per km inside a bank at density 1 (about 300 m of sight), the
-// banks' and wisps' noise scales (km), how far (km) the banks float over the ground or
-// the lake, and the march: its steps and how far (km) it reaches.
-const float FOG_EXTINCTION=10.;
-const float FOG_BANK_KM=1.4, FOG_WISP_KM=.3;
-const float FOG_LIFT_KM=.025;
-const int FOG_STEPS=28;
+// Valley fog: extinction per km inside a bank at density 1 (about 220 m of sight), the
+// banks' and veils' noise scales (km), how many veils stack per km of height, and the
+// march: its steps and how far (km) it reaches.
+const float FOG_EXTINCTION=4.5;
+const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42;
+const float FOG_LAYERS=7.;
+// The fog thins out below its height and ends at most at this multiple of it.
+const float FOG_CEILING=1.2;
+const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
 const float CLOUD_FAR=70.;
 // Weather map, cloud body, billow and wisp scales (km).
@@ -1281,32 +1283,82 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
 
 // ---------------------------------------------------------------- valley fog
 /**
- * Fog density at a point. The fog lies in banks under an inversion lid, a
- * little over the ground and the lake: trees and shores show beneath it, its
- * top is lumpy and it tears into wisps, like low cloud.
+ * Fog density (x) at a point and its height in the bank (y: 0 on the valley floor,
+ * 1 at the nominal top). Not a cloud: cold air pools in the hollows and thins smoothly
+ * upward with no crest, in flat translucent sheets that hills and tree-lines stand out of.
+ * Detail is stratified: the noise is stretched along the ground and squeezed vertically,
+ * so veils lie in layers. The plan is warped and turned per octave, so that no tile repeats.
  */
-float fogDensity(vec3 p,float footprint){
-  float h=(p.y-fogFloor)/fogHeight;
-  if(h<=0.||h>=1.3)return 0.;
-  vec2 drift=cloudShift*.3;
-  vec4 bank=planarNoise(p.xz+drift,FOG_BANK_KM,.63,footprint);
-  float top=.55+.75*bank.g;
-  float lid=1.-smoothstep(top*.5,top,h);
-  if(lid<=0.)return 0.;
-  float ground=max(baseHeight(p.xz),waterLevel);
-  float lift=FOG_LIFT_KM*(.4+1.2*bank.b);
-  float under=smoothstep(lift*.4,lift*1.4,p.y-ground);
-  vec4 wisp=ditheredNoise(vec3(p.x+drift.x,p.y*2.,p.z+drift.y),FOG_WISP_KM,footprint);
-  float coverage=sat(.25+.25*fog);
-  float body=bank.r*.6+(wisp.g*.6+wisp.b*.4)*.4;
-  return sat(remap(body*lid*under,1.-coverage,1.,0.,1.))*(.5+.5*fog);
+// The warp of the plan at the point being sampled; it varies over kilometres, so the sun's path reuses it.
+vec2 fogWarp;
+
+/** Vertical profile (x) and gaps (y) of the bank at a plan point q and relative height u, with the noise they share. */
+vec2 fogBody(vec2 q,float u,float footprint,out vec4 bank,out vec2 turned){
+  bank=planarNoise(q,FOG_BANK_KM,.63,footprint);
+  turned=vec2(q.x*.8+q.y*.6,q.y*.8-q.x*.6);
+  vec4 mid=planarNoise(turned+vec2(3.3,1.9),FOG_BANK_KM*.33,.21,footprint);
+  float top=.7+.3*bank.g+.15*mid.g;
+  float x=sat(1.-u/top);
+  float coverage=sat(.3+.28*fog);
+  float field=bank.r*.5+bank.g*.2+mid.g*.3;
+  return vec2(pow(x,1.4),sat(remap(field,.95-coverage*.9,1.1-coverage*.55,0.,1.)));
 }
 
-/** Light of the fog: pale sky light from all round, brighter toward the sun. */
-vec3 fogLight(vec3 rd,vec3 air){
-  float sunUp=smoothstep(-.06,.04,sunDir.y);
+vec2 fogDensity(vec3 p,float footprint){
+  float h=p.y-fogFloor;
+  if(h<=0.||h>=fogHeight*FOG_CEILING)return vec2(0);
+  vec2 q=p.xz+cloudShift*.3;
+  fogWarp=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*1.9;
+  q+=fogWarp;
+  float u=h/fogHeight;
+  vec4 bank;vec2 turned;
+  vec2 shape=fogBody(q,u,footprint,bank,turned);
+  float body=shape.x*shape.y;
+  if(body<=0.)return vec2(0);
+  // Layers: thin veils with clearer air between, longer along the ground than they are tall.
+  vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS,turned.y*.3),FOG_WISP_KM,footprint);
+  float layers=smoothstep(.2,.8,fine.g*.6+fine.b*.4);
+  float d=body*mix(.2,1.3,layers);
+  return vec2(sat(d)*(.5+.5*fog),u);
+}
+
+/** The bank without its fine carving, which is all that the sun's path through the fog needs. */
+float fogCoarse(vec3 p){
+  float h=p.y-fogFloor;
+  if(h<=0.||h>=fogHeight*FOG_CEILING)return 0.;
+  vec4 bank;vec2 turned;
+  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogHeight,.04,bank,turned);
+  return shape.x*shape.y;
+}
+
+/** Fog in the way of the sun: banks shade each other, so that their tops stand out in light and shadow. */
+float fogShadow(vec3 p){
+  float depth=fogCoarse(p+sunDir*.1)*.1+fogCoarse(p+sunDir*.4)*.3;
+  return exp(-depth*FOG_EXTINCTION*.6);
+}
+
+/** Share of the sun that reaches a point of the fog: ridges shade it, which cuts shafts and shadows into the banks. */
+float fogSunlight(vec3 p){
+  float up=smoothstep(-.06,.04,sunDir.y);
+  if(up<=0.)return 0.;
+  float vis=1.;
+  for(int i=0;i<3;i++){
+    vec3 q=p+sunDir*(i==0?.2:i==1?.7:2.1);
+    vis*=smoothstep(-.025,.05,q.y-baseHeight(q.xz));
+  }
+  return vis*up;
+}
+
+/**
+ * Light of the fog: the beam scattered all round and strongly forward, so that fog
+ * glows toward the sun, over pale skylight that is bluer in shade.
+ */
+vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
+  float mu=dot(rd,sunDir);
+  vec3 beam=sunColor*sunVis*(.14+.12*hg(mu,.62));
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
-  return mix(grey,air,.35)*1.05+sunColor*hg(dot(rd,sunDir),.6)*.05*sunUp;
+  vec3 ambient=mix(grey,air,.55)*.5+skyLight*.25+bounce*.25;
+  return beam+ambient*(.7+.3*u);
 }
 
 /**
@@ -1317,29 +1369,30 @@ vec3 fogLight(vec3 rd,vec3 air){
 vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   depth=tEnd;
   if(fog<=0.)return vec4(0,0,0,1);
-  float ceiling=fogFloor+fogHeight*1.3;
+  float ceiling=fogFloor+fogHeight*FOG_CEILING;
   float t0=0.,t1=min(tEnd,FOG_FAR);
   if(abs(rd.y)>1e-5){
     float a=(fogFloor-ro.y)/rd.y,b=(ceiling-ro.y)/rd.y;
     t0=max(min(a,b),0.);t1=min(t1,max(a,b));
   }else if(ro.y<=fogFloor||ro.y>=ceiling)return vec4(0,0,0,1);
   if(t1<=t0)return vec4(0,0,0,1);
-  vec3 light=fogLight(rd,air);
   float start=fract(lightJitter*7.13+.29);
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);
+  // Fewer steps while the camera moves: the picture is rough anyway, and the fog is the costliest layer.
+  int steps=quality==0?FOG_STEPS_MOTION:FOG_STEPS;
   for(int i=0;i<FOG_STEPS;i++){
-    float u0=(float(i)+start)/float(FOG_STEPS),u1=(float(i)+1.+start)/float(FOG_STEPS);
+    if(i>=steps)break;
+    float u0=(float(i)+start)/float(steps),u1=(float(i)+1.+start)/float(steps);
     float t=mix(t0,t1,u0*u0);
     float ds=(t1-t0)*(u1*u1-u0*u0);
     vec3 p=ro+rd*t;
-    float d=fogDensity(p,max(t*pixelAngle,ds*.05));
+    vec2 fogHere=fogDensity(p,max(t*pixelAngle,ds*.05));
+    float d=fogHere.x;
     if(d<=.001)continue;
-    // The top of a bank is lit; deeper in, it greys toward its shaded base.
-    float lit=.65+.35*sat((p.y-fogFloor)/fogHeight);
     float stepT=exp(-d*FOG_EXTINCTION*ds);
     float absorbed=transmittance*(1.-stepT);
-    gathered+=light*lit*absorbed;
+    gathered+=fogLight(rd,air,d>.02?fogSunlight(p)*fogShadow(p):0.,fogHere.y)*absorbed;
     weight+=absorbed;weightedT+=absorbed*t;
     transmittance*=stepT;
     if(transmittance<.01)break;
@@ -1729,8 +1782,19 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     clumps=sat(1.+leafBump.w*1.6);
   }
   float distantWoods=woods*(1.-fade);
-  albedo=mix(albedo,needles*.85,distantWoods);
-  ao*=mix(1.,.62,distantWoods);
+  vec3 woodsColour=needles*.85;
+  float woodsAo=.62;
+  if(distantWoods>.01){
+    // Beyond the modelled crowns a forest still reads as trees: sunlit crowns and dark gaps at crown
+    // scale, and pale patches of broadleaf. The noise mips out with distance, so it never shimmers.
+    vec4 crowns=planarNoise(xz,.06,.5,fp);
+    float clump=smoothstep(.2,.85,crowns.b*.65+crowns.g*.35);
+    float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
+    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump);
+    woodsAo*=.75+.5*clump;
+  }
+  albedo=mix(albedo,woodsColour,distantWoods);
+  ao*=mix(1.,woodsAo,distantWoods);
   albedo=mix(albedo,foliage*mix(.6,1.2,within)*clumps,tree);
   float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree);
   albedo=mix(albedo,vec3(.8,.84,.9),snowCover*(1.-tree)*(1.-distantWoods*.7));
@@ -1740,9 +1804,14 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
   sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);
+  // With the sun low the sky is bright all round and the lit horizon fills the shade, warmer on the sunward side.
+  float lowSun=1.-smoothstep(.04,.45,sunDir.y);
+  vec3 sunward=normalize(vec3(sunDir.x,0.,sunDir.z)+vec3(1e-4,0.,0.));
+  float facing=sat(dot(n,sunward)*.5+.5);
   vec3 light=sunColor*ndl*sunVis
-    +skyLight*occlusion*(.62+.6*n.y)
-    +bounce*occlusion*(.6-.4*n.y);
+    +skyLight*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
+    +bounce*occlusion*(.6-.4*n.y)
+    +horizon*occlusion*lowSun*(.05+.12*facing)*(1.-.5*n.y);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
   vec3 color=albedo*light+albedo*sunColor*backlit*(grassCover*.35+tree*.25)*(1.-snowCover);
   vec3 hv=normalize(sunDir-rd);
