@@ -111,7 +111,7 @@ const float CLOUD_EXTINCTION=75.;
 // banks' and veils' noise scales (km), how many veils stack per km of height, and the
 // march: its steps and how far (km) it reaches.
 const float FOG_EXTINCTION=4.5;
-const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42;
+const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14.;
 const float FOG_LAYERS=7.;
 // The fog thins out below its height and ends at most at this multiple of it.
 const float FOG_CEILING=1.2;
@@ -1415,6 +1415,16 @@ vec2 fogDensity(vec3 p,float footprint){
   vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS,turned.y*.3),FOG_WISP_KM,footprint);
   float layers=smoothstep(.2,.8,fine.g*.6+fine.b*.4);
   float d=body*mix(.2,1.3,layers);
+  // Fog lies on the ground, not on a plane: over a slope it thins with height above the slope as well as above
+  // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
+  float above=max(p.y-max(baseHeight(p.xz),fogFloor),0.);
+  d*=mix(.3,1.,exp(-above/(fogHeight*.7)));
+  // Slow, very large swells in density (tens of kilometres), so the bank is never one even cream.
+  float swell=planarNoise(p.xz+cloudShift*.1,FOG_SWELL_KM,.91,footprint*.3).g;
+  d*=mix(.45,1.3,smoothstep(.3,.7,swell));
+  // Far banks thin out: the sight line through a layer is the whole sight line, and would end in a wall.
+  float reach=distance(p,eye);
+  d*=mix(1.,.28,smoothstep(.8,8.,reach))*mix(.55,1.,smoothstep(.1,1.4,reach));
   return vec2(sat(d)*(.5+.5*fog),u);
 }
 
