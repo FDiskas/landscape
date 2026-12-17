@@ -83,7 +83,7 @@ export const SLIDER_GROUPS: readonly SliderGroup[] = [
       { key: "cloudHeight", label: "Cloud height", min: -1, max: 4, step: 0.05, unit: " km" },
       { key: "haze", label: "Haze", min: 0, max: 8, step: 0.01 },
       { key: "fog", label: "Fog", min: 0, max: 3, step: 0.01 },
-      { key: "fogHeight", label: "Fog height", min: 0.02, max: 1.5, step: 0.01, unit: " km" },
+      { key: "fogHeight", label: "Fog height", min: 0.03, max: 0.5, step: 0.01, unit: " km" },
     ],
   },
   {
@@ -102,7 +102,7 @@ export const SLIDER_GROUPS: readonly SliderGroup[] = [
 
 const NEUTRAL_ADJUSTMENTS = {
   relief: 1, erosion: 1, water: 0, snow: 1, greenery: 1, forest: 1, flowers: 1,
-  ripples: 0.3, haze: 1, fogHeight: 0.35, cloudHeight: 0, contrast: 0.12, saturation: 1.05, warmth: 0, bloom: 1, grain: 0.3, vignette: 0.35,
+  ripples: 0.3, haze: 1, fogHeight: 0.15, cloudHeight: 0, contrast: 0.12, saturation: 1.05, warmth: 0, bloom: 1, grain: 0.3, vignette: 0.35,
 } as const;
 
 const DEFAULT_SEED = 7;

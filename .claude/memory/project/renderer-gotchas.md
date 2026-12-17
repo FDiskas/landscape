@@ -30,4 +30,6 @@ updated: 2026-12-17
 - To test where banding comes from, set the cloud light `tau` to a constant and compare.
 - Rock texture uses world-space 3D noise; planar xz noise stretches into "wood grain" on cliffs.
 - Rock ledges and bed tones share `bedCoordinate`, so the shading follows the geometry.
+- Valley fog is a marched layer (`traceFog`, one call site in `renderView`), not part of `airBetween`. The user wants it low, thin and patchy like low cloud: banks under a lumpy lid at `fogFloor + fogHeight` (lake level + ≤0.5 km), lifted `FOG_LIFT_KM` off the ground. A uniform analytic slab filling the valley was rejected.
+- Birds (`src/app/birds.ts`) are drawn only when their wingspan is ≥ ~1% of the image height (`SPAN_SHARE`); smaller ones read as dirt specks (user feedback). The flock spawns 50–120 m ahead and flies off at a slant, so it stays in view.
 - PowerShell `WriteAllLines` writes CRLF and breaks later multi-line text patches. Write with `WriteAllText` and LF.

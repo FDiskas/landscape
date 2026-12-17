@@ -28,14 +28,22 @@ interface Bird {
 const FLOCK_SIZE = 9;
 /** Cruising speed (km/s): a raven or chough, about 12 m/s. */
 const CRUISE = 0.012;
-const SPAWN_AHEAD_KM: readonly [number, number] = [0.12, 0.35];
-const SPAWN_SPREAD_KM = 0.05;
+const SPAWN_AHEAD_KM: readonly [number, number] = [0.05, 0.12];
+const SPAWN_SPREAD_KM = 0.025;
+const SPAWN_ACROSS_KM = 0.04;
 /** Height (km) above the ground the flock keeps, and the least clearance before it climbs. */
 const FLIGHT_HEIGHT_KM = 0.08;
 const MIN_CLEARANCE_KM = 0.05;
 /** The flock is sent back into view once it is this far (km) from the eye or out of sight this long (s). */
-const LOST_DISTANCE_KM = 1.6;
-const LOST_SECONDS = 6;
+const LOST_DISTANCE_KM = 0.25;
+const LOST_SECONDS = 2;
+/** The flock leaves at this angle (radians) off the view direction, so it stays in view a while. */
+const DEPARTURE: readonly [number, number] = [0.4, 1.1];
+/**
+ * A bird smaller than this share of the image height reads as a speck of dirt,
+ * not a bird, so it is not drawn; it fades in up to the second share.
+ */
+const SPAN_SHARE: readonly [number, number] = [0.011, 0.02];
 const SEPARATION_KM = 0.012;
 /** Steepest climb or descent, as a share of the speed. */
 const MAX_RISE = 0.3;
@@ -115,21 +123,21 @@ export class BirdFlock {
   private isLost(dt: number, view: BirdView): boolean {
     if (this.birds.length === 0) return true;
     const eye = view.basis.eye;
-    const visible = this.birds.some((bird) => this.project(view, bird.position) !== null);
+    const visible = this.birds.some((bird) => this.sizeFade(view, bird) > 0);
     this.outOfSight = visible ? 0 : this.outOfSight + dt;
     const nearest = Math.min(...this.birds.map((bird) => length(sub(bird.position, eye))));
     return nearest > LOST_DISTANCE_KM || this.outOfSight > LOST_SECONDS;
   }
 
-  /** Starts the flock ahead of the camera, crossing the view. */
+  /** Starts the flock ahead of the camera, flying off at a slant. */
   private spawn(view: BirdView): void {
     const { eye, forward, right } = view.basis;
     const level = normalize([forward[0], 0, forward[2]]);
-    const [x, , z] = add(add(eye, scale(level, between(...SPAWN_AHEAD_KM))), scale(right, between(-0.15, 0.15)));
+    const [x, , z] = add(add(eye, scale(level, between(...SPAWN_AHEAD_KM))), scale(right, between(-SPAWN_ACROSS_KM, SPAWN_ACROSS_KM)));
     const height = Math.max(view.groundHeight(x, z) + FLIGHT_HEIGHT_KM * between(0.7, 1.4), eye[1] + between(-0.02, 0.06));
     const centre: Vec3 = [x, height, z];
-    const across = Math.random() < 0.5 ? 1 : -1;
-    this.heading = Math.atan2(right[0] * across, right[2] * across) + between(-0.6, 0.6);
+    const side = Math.random() < 0.5 ? 1 : -1;
+    this.heading = Math.atan2(level[0], level[2]) + side * between(...DEPARTURE);
     const velocity: Vec3 = [Math.sin(this.heading) * CRUISE, 0, Math.cos(this.heading) * CRUISE];
     this.birds = Array.from({ length: FLOCK_SIZE }, () => ({
       position: add(centre, [between(-1, 1) * SPAWN_SPREAD_KM, between(-0.3, 0.3) * SPAWN_SPREAD_KM, between(-1, 1) * SPAWN_SPREAD_KM]),
@@ -138,7 +146,7 @@ export class BirdFlock {
       flapRate: between(3, 4.5),
       flapping: Math.random() < 0.6,
       bout: between(0.3, 2.5),
-      span: between(0.0009, 0.0013),
+      span: between(0.0011, 0.0015),
     }));
     this.outOfSight = 0;
   }
@@ -156,6 +164,15 @@ export class BirdFlock {
     return { x: (0.5 + x / 2) * view.width, y: (0.5 - y / 2) * view.height, depth };
   }
 
+  /** How much a bird shows by its size on the image: 0 when too small to read as a bird or out of view, up to 1. */
+  private sizeFade(view: BirdView, bird: Bird): number {
+    const body = this.project(view, bird.position);
+    if (!body) return 0;
+    const share = bird.span / (2 * body.depth * view.basis.tanHalfFov);
+    const [least, full] = SPAN_SHARE;
+    return Math.max(0, Math.min(1, (share - least) / (full - least)));
+  }
+
   /** Whether the terrain stands between the eye and a point. */
   private hidden(view: BirdView, point: Vec3): boolean {
     const eye = view.basis.eye;
@@ -169,9 +186,10 @@ export class BirdFlock {
 
   private drawBird(context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, view: BirdView, bird: Bird): void {
     const body = this.project(view, bird.position);
-    if (!body || this.hidden(view, bird.position)) return;
+    const size = this.sizeFade(view, bird);
+    if (!body || size <= 0 || this.hidden(view, bird.position)) return;
     const distance = length(sub(bird.position, view.basis.eye));
-    const alpha = Math.exp(-distance * HAZE_PER_KM * view.haze);
+    const alpha = size * Math.exp(-distance * HAZE_PER_KM * view.haze);
     if (alpha < 0.03) return;
     // Wings span across the flight direction; a beat lifts and drops the tips, a glide holds them in a shallow V.
     const across = normalize([bird.velocity[2], 0, -bird.velocity[0]]);

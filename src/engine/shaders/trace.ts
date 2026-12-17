@@ -90,8 +90,14 @@ const vec3 RAYLEIGH=vec3(.011,.023,.05);
 const float MIE=.03;
 const float RAYLEIGH_FALLOFF=.36, MIE_FALLOFF=.85;
 const float CLOUD_EXTINCTION=75.;
-// Extinction per km of valley fog at density 1 on the valley floor: about 500 m of sight.
-const float FOG_EXTINCTION=6.;
+// Valley fog: extinction per km inside a bank at density 1 (about 300 m of sight), the
+// banks' and wisps' noise scales (km), how far (km) the banks float over the ground or
+// the lake, and the march: its steps and how far (km) it reaches.
+const float FOG_EXTINCTION=10.;
+const float FOG_BANK_KM=1.4, FOG_WISP_KM=.3;
+const float FOG_LIFT_KM=.025;
+const int FOG_STEPS=28;
+const float FOG_FAR=40.;
 const float CLOUD_FAR=70.;
 // Weather map, cloud body, billow and wisp scales (km).
 const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
@@ -1127,42 +1133,14 @@ struct AirLayer{vec3 transmit;vec3 glow;};
  * all colours, mostly forward, and stay in the valleys. Distant ranges turn
  * blue first, then pale, and the haze brightens toward the sun.
  */
-float fogTop(){return fogFloor+fogHeight;}
-/** Height (km) over which the fog thins out above its top. */
-float fogFade(){return max(.03,fogHeight*.25);}
-
-/** Fog density at a height: full up to the fog top, as under an inversion, then fading out. */
-float fogDensity(float y){return exp(-max(y-fogTop(),0.)/fogFade());}
-
-/** Integral of fogDensity over height. */
-float fogColumn(float y){
-  float top=fogTop(),fade=fogFade();
-  return y<=top?y:top+fade*(1.-exp(-(y-top)/fade));
-}
-
-/** Optical depth of valley fog along a ray: it fills the valleys up to fogHeight (km) above the floor. */
-float fogDepth(vec3 ro,vec3 rd,float t){
-  if(fog<=0.)return 0.;
-  float path=abs(rd.y)>1e-4?(fogColumn(ro.y+rd.y*t)-fogColumn(ro.y))/rd.y:t*fogDensity(ro.y);
-  return FOG_EXTINCTION*fog*path;
-}
-
-/** Light of the fog: pale sky light from all round, brighter toward the sun. */
-vec3 fogLight(vec3 rd,vec3 air){
-  float sunUp=smoothstep(-.06,.04,sunDir.y);
-  vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
-  return mix(grey,air,.35)*1.05+sunColor*hg(dot(rd,sunDir),.6)*.05*sunUp;
-}
-
 AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
-  float tauF=fogDepth(ro,rd,t);
-  vec3 transmit=exp(-tauR-tauM-tauF);
+  vec3 transmit=exp(-tauR-tauM);
   float sunUp=smoothstep(-.06,.04,sunDir.y);
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   vec3 aerosol=mix(air,grey,.45)*.9+sunColor*hg(dot(rd,sunDir),.76)*.035*sunUp;
-  vec3 scatter=(air*tauR+aerosol*tauM+fogLight(rd,air)*tauF)/max(tauR+tauM+tauF,vec3(1e-6));
+  vec3 scatter=(air*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 
@@ -1171,10 +1149,10 @@ vec3 aerialPerspective(vec3 color,vec3 ro,vec3 rd,float t,vec3 air){
   return color*a.transmit+a.glow;
 }
 
-/** Cloud light (premultiplied, transmittance in a) seen through the air in front of it. */
-vec3 hazedClouds(vec4 cloud,vec3 ro,vec3 rd,float depth,vec3 air){
+/** Light of a volume (premultiplied, transmittance in a), such as cloud or fog, seen through the air in front of it. */
+vec3 hazedVolume(vec4 volume,vec3 ro,vec3 rd,float depth,vec3 air){
   AirLayer a=airBetween(ro,rd,depth,air);
-  return cloud.rgb*a.transmit+a.glow*(1.-cloud.a);
+  return volume.rgb*a.transmit+a.glow*(1.-volume.a);
 }
 
 // ---------------------------------------------------------------- clouds
@@ -1299,6 +1277,75 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
   }
   if(weight>0.)depth=weightedT/weight;
   return vec4(light,transmittance);
+}
+
+// ---------------------------------------------------------------- valley fog
+/**
+ * Fog density at a point. The fog lies in banks under an inversion lid, a
+ * little over the ground and the lake: trees and shores show beneath it, its
+ * top is lumpy and it tears into wisps, like low cloud.
+ */
+float fogDensity(vec3 p,float footprint){
+  float h=(p.y-fogFloor)/fogHeight;
+  if(h<=0.||h>=1.3)return 0.;
+  vec2 drift=cloudShift*.3;
+  vec4 bank=planarNoise(p.xz+drift,FOG_BANK_KM,.63,footprint);
+  float top=.55+.75*bank.g;
+  float lid=1.-smoothstep(top*.5,top,h);
+  if(lid<=0.)return 0.;
+  float ground=max(baseHeight(p.xz),waterLevel);
+  float lift=FOG_LIFT_KM*(.4+1.2*bank.b);
+  float under=smoothstep(lift*.4,lift*1.4,p.y-ground);
+  vec4 wisp=ditheredNoise(vec3(p.x+drift.x,p.y*2.,p.z+drift.y),FOG_WISP_KM,footprint);
+  float coverage=sat(.25+.25*fog);
+  float body=bank.r*.6+(wisp.g*.6+wisp.b*.4)*.4;
+  return sat(remap(body*lid*under,1.-coverage,1.,0.,1.))*(.5+.5*fog);
+}
+
+/** Light of the fog: pale sky light from all round, brighter toward the sun. */
+vec3 fogLight(vec3 rd,vec3 air){
+  float sunUp=smoothstep(-.06,.04,sunDir.y);
+  vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
+  return mix(grey,air,.35)*1.05+sunColor*hg(dot(rd,sunDir),.6)*.05*sunUp;
+}
+
+/**
+ * Valley fog in front of the eye up to tEnd: light (premultiplied) and
+ * transmittance, and its mean depth (km). Steps grow with the square of
+ * the distance, so near wisps keep their shape and far banks are still met.
+ */
+vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
+  depth=tEnd;
+  if(fog<=0.)return vec4(0,0,0,1);
+  float ceiling=fogFloor+fogHeight*1.3;
+  float t0=0.,t1=min(tEnd,FOG_FAR);
+  if(abs(rd.y)>1e-5){
+    float a=(fogFloor-ro.y)/rd.y,b=(ceiling-ro.y)/rd.y;
+    t0=max(min(a,b),0.);t1=min(t1,max(a,b));
+  }else if(ro.y<=fogFloor||ro.y>=ceiling)return vec4(0,0,0,1);
+  if(t1<=t0)return vec4(0,0,0,1);
+  vec3 light=fogLight(rd,air);
+  float start=fract(lightJitter*7.13+.29);
+  float transmittance=1.,weight=0.,weightedT=0.;
+  vec3 gathered=vec3(0);
+  for(int i=0;i<FOG_STEPS;i++){
+    float u0=(float(i)+start)/float(FOG_STEPS),u1=(float(i)+1.+start)/float(FOG_STEPS);
+    float t=mix(t0,t1,u0*u0);
+    float ds=(t1-t0)*(u1*u1-u0*u0);
+    vec3 p=ro+rd*t;
+    float d=fogDensity(p,max(t*pixelAngle,ds*.05));
+    if(d<=.001)continue;
+    // The top of a bank is lit; deeper in, it greys toward its shaded base.
+    float lit=.65+.35*sat((p.y-fogFloor)/fogHeight);
+    float stepT=exp(-d*FOG_EXTINCTION*ds);
+    float absorbed=transmittance*(1.-stepT);
+    gathered+=light*lit*absorbed;
+    weight+=absorbed;weightedT+=absorbed*t;
+    transmittance*=stepT;
+    if(transmittance<.01)break;
+  }
+  if(weight>0.)depth=weightedT/weight;
+  return vec4(gathered,transmittance);
 }
 
 float cloudShadow(vec3 p){
@@ -1734,7 +1781,7 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   }
   float depth;
   vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,depth);
-  return color*cloud.a+hazedClouds(cloud,p,r,depth,air);
+  return color*cloud.a+hazedVolume(cloud,p,r,depth,air);
 }
 
 vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
@@ -1795,19 +1842,20 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     tEnd=tWater;
   }else{
     open=1.;
-    // The sky's own colour holds the haze, but not the fog: a ray through the fog veils it.
-    float veil=1.-exp(-fogDepth(ro,rd,MAX_DIST));
-    color=mix(color,fogLight(rd,air),veil);
-    open=1.-veil;
   }
   float depth;
   vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
+  color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);
+  // The fog lies low, in front of the clouds.
+  float fogDepthKm;
+  vec4 mist=traceFog(ro,rd,tEnd,air,fogDepthKm);
+  color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
+  float clear=open*cloud.a*mist.a;
 #ifndef FOLIAGE_VOLUME
-  return vec4(color*cloud.a+hazedClouds(cloud,ro,rd,depth,air),open*cloud.a);
+  return vec4(color,clear);
 #else
-  vec3 behind=color*cloud.a+hazedClouds(cloud,ro,rd,depth,air);
-  // Clouds are far beyond the modelled trees, so the foliage lies in front of them.
-  return vec4(foliage+behind*leaves.transmittance,open*cloud.a*leaves.transmittance);
+  // The modelled trees are near, so their foliage lies in front of the fog and the clouds.
+  return vec4(foliage+color*leaves.transmittance,clear*leaves.transmittance);
 #endif
 }
 
