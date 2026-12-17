@@ -165,6 +165,11 @@ export class LandscapeRenderer {
     return new LandscapeRenderer(gl);
   }
 
+  /** True once every shader program has linked; draw only then. Throws if a program failed to build. */
+  get ready(): boolean {
+    return Object.values(this.programs).every((program: ShaderProgram) => program.isReady());
+  }
+
   get maxImageSize(): number {
     const gl = this.gl;
     return Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);

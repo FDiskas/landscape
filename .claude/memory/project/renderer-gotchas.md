@@ -23,6 +23,8 @@ updated: 2026-12-17
 - GLSL ES `%` on negative ints is undefined: use `wrapCell`. `smooth` is a reserved word.
 - Erosion must fade near `baseLevel` (`SHORE_FADE_KM`), or valleys plane into flat shelves at the water level.
 - Tree density is sampled at the shading point: trees shrink with `presence` (no hard cut), and the march and the shading must use the same inputs (`groundSample` height, baked normal `.y`). A hit counts as a crown by its height above `groundDetail`, not above the bare heightfield.
+- A plant gap is a surface only with a material (`isPlantSurface`: `plant.y` > 0). `plantBounds` cones and the `clearance` that `vegetation()` returns above the crowns are lower bounds for stepping. Used as a surface they hit an invisible ceiling (floating discs and twigs in the sky); used in the soft shadow they cast long shadows of trees that are not there.
+- Ruled out for those artifacts: per-sample slope in tree presence (trunk normal gave identical renders) and the march running out of steps.
 - Cloud noise mip must follow the pixel footprint, not the march step, or the edge detail blurs away.
 - Any stepped march (clouds, light march, grass slices) needs a per-sample random offset that spans a whole step. Use a hash (`hashCell` of pixel and sample), not the interleaved-gradient `jitter`, when the result is noisy, or the leftover noise prints as horizontal stripes.
 - To test where banding comes from, set the cloud light `tau` to a constant and compare.

@@ -19,6 +19,8 @@ export interface ViewportListener {
   onSunDrag(angles: SunAngles): void;
   onCameraChange(camera: CameraState): void;
   onConverge(samples: number, total: number): void;
+  /** The renderer cannot draw, for example because a shader failed to build. */
+  onError(message: string): void;
 }
 
 export interface StillRequest {
@@ -136,6 +138,7 @@ export class ViewportController {
   }
 
   private async renderStillNow(request: StillRequest): Promise<ImageData> {
+    while (!this.renderer.ready) await nextFrame();
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     const { width, height, samples } = request;
     const frame: Frame = {
@@ -196,7 +199,7 @@ export class ViewportController {
     this.animation = requestAnimationFrame(this.tick);
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
     this.lastTick = now;
-    if (this.busy) return;
+    if (this.busy || !this.rendererReady()) return;
     this.flyWithKeys(dt);
     const moving = this.isInteracting(now);
     const budget = moving ? MOTION_PIXEL_BUDGET : IDLE_PIXEL_BUDGET;
@@ -212,6 +215,17 @@ export class ViewportController {
     this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
     this.listener.onConverge(target.samples, total);
   };
+
+  /** False while shaders still build in the background; a failed build stops the loop and reports it. */
+  private rendererReady(): boolean {
+    try {
+      return this.renderer.ready;
+    } catch (problem) {
+      cancelAnimationFrame(this.animation);
+      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
+      return false;
+    }
+  }
 
   private ensureTarget(width: number, height: number, moving: boolean): AccumulationTarget {
     const key = JSON.stringify([this.settings, this.cameraState, width, height, moving]);

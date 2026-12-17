@@ -43,6 +43,7 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
           setRefinement((previous) => (previous?.samples === samples && previous.total === total ? previous : { samples, total }));
           if (samples >= total && total > 1) setSettled(true);
         },
+        onError: setError,
       });
       setController(created);
     } catch (problem) {

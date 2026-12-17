@@ -1,11 +1,14 @@
-export type UniformValue = number | readonly number[];
+type UniformValue = number | readonly number[];
 export type UniformValues = Readonly<Record<string, UniformValue>>;
 
 export interface ShaderProgram {
+  /** True once the program has linked. Never waits for the link; throws if it failed. */
+  isReady(): boolean;
+  /** Waits for the link if it is still running, then binds the program with these values. */
   use(values: UniformValues): void;
 }
 
-export const GLSL_HEADER = "#version 300 es\n";
+const GLSL_HEADER = "#version 300 es\n";
 
 const FULLSCREEN_VERTEX = `${GLSL_HEADER}
 void main(){
@@ -30,36 +33,31 @@ function uniformSetters(gl: WebGL2RenderingContext): ReadonlyMap<number, Uniform
   ]);
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, source: string, name: string): WebGLShader {
+interface Uniform {
+  readonly name: string;
+  readonly location: WebGLUniformLocation;
+  readonly set: UniformSetter;
+}
+
+/** Starts compiling a shader; its status is read only when the program link fails. */
+function startShader(gl: WebGL2RenderingContext, type: number, source: string, name: string): WebGLShader {
   const shader = gl.createShader(type);
   if (!shader) throw new Error(`Cannot create the ${name} shader.`);
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    throw new Error(`${name} shader: ${gl.getShaderInfoLog(shader) ?? "unknown error"}`);
-  }
   return shader;
 }
 
-/**
- * Compiles a full-screen fragment program. Every active uniform must be
- * present in the values passed to `use`, so a missing input fails loudly.
- */
-export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string, name: string): ShaderProgram {
-  const program = gl.createProgram();
-  const vertex = compileShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VERTEX, name);
-  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, GLSL_HEADER + fragmentSource, name);
-  gl.attachShader(program, vertex);
-  gl.attachShader(program, fragment);
-  gl.linkProgram(program);
-  gl.deleteShader(vertex);
-  gl.deleteShader(fragment);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(`${name} program: ${gl.getProgramInfoLog(program) ?? "unknown error"}`);
-  }
+/** The first compile error of the shaders, else the link error. */
+function buildError(gl: WebGL2RenderingContext, program: WebGLProgram, shaders: readonly WebGLShader[], name: string): Error {
+  const broken = shaders.find((shader) => !gl.getShaderParameter(shader, gl.COMPILE_STATUS));
+  if (broken) return new Error(`${name} shader: ${gl.getShaderInfoLog(broken) ?? "unknown error"}`);
+  return new Error(`${name} program: ${gl.getProgramInfoLog(program) ?? "unknown error"}`);
+}
 
+function activeUniforms(gl: WebGL2RenderingContext, program: WebGLProgram): Uniform[] {
   const setters = uniformSetters(gl);
-  const uniforms: { name: string; location: WebGLUniformLocation; set: UniformSetter }[] = [];
+  const uniforms: Uniform[] = [];
   const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) as number;
   for (let index = 0; index < count; index++) {
     const info = gl.getActiveUniform(program, index);
@@ -68,11 +66,45 @@ export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string
     if (!info || !location || !set) continue;
     uniforms.push({ name: info.name.replace(/\[0\]$/, ""), location, set });
   }
+  return uniforms;
+}
+
+/**
+ * Compiles a full-screen fragment program. With KHR_parallel_shader_compile
+ * the link runs in the background: a large shader takes many seconds on
+ * Windows (ANGLE/D3D), and reading the link status earlier blocks the page.
+ * Every active uniform must be present in the values passed to `use`, so a
+ * missing input fails loudly.
+ */
+export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string, name: string): ShaderProgram {
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  const program = gl.createProgram();
+  const shaders = [
+    startShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VERTEX, name),
+    startShader(gl, gl.FRAGMENT_SHADER, GLSL_HEADER + fragmentSource, name),
+  ];
+  for (const shader of shaders) gl.attachShader(program, shader);
+  gl.linkProgram(program);
+
+  let uniforms: Uniform[] | null = null;
+  const linked = (): Uniform[] => {
+    if (uniforms) return uniforms;
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw buildError(gl, program, shaders, name);
+    for (const shader of shaders) gl.deleteShader(shader);
+    uniforms = activeUniforms(gl, program);
+    return uniforms;
+  };
 
   return {
+    isReady() {
+      if (!uniforms && parallel && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) return false;
+      linked();
+      return true;
+    },
     use(values) {
+      const active = linked();
       gl.useProgram(program);
-      for (const { name: uniformName, location, set } of uniforms) {
+      for (const { name: uniformName, location, set } of active) {
         const value = values[uniformName];
         if (value === undefined) throw new Error(`${name} program: missing uniform ${uniformName}`);
         set(location, value);
@@ -85,7 +117,7 @@ export function drawFullscreenTriangle(gl: WebGL2RenderingContext): void {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-export interface TextureOptions {
+interface TextureOptions {
   readonly internalFormat: number;
   readonly width: number;
   readonly height: number;
@@ -93,7 +125,7 @@ export interface TextureOptions {
   readonly mipmaps?: boolean;
 }
 
-export function mipLevelCount(width: number, height: number): number {
+function mipLevelCount(width: number, height: number): number {
   return 1 + Math.floor(Math.log2(Math.max(width, height)));
 }
 

@@ -30,9 +30,21 @@ const float MAX_DIST=110.;
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
 const vec2 CUBIC_RANGE=vec2(5.,9.);
-const float TREE_CELL=.0105, TREE_HEIGHT=.021;
-// Close-up trees read as cones, so the foreground stays an open meadow (km).
-const vec2 TREE_CLEARING=vec2(.08,.3);
+const float TREE_CELL=.0105, TREE_HEIGHT=.021, TALLEST_TREE=TREE_HEIGHT*1.4;
+// Trees nearer than this (km) are solid models with a trunk and branch tiers; further out,
+// a crown height over the ground. Each tree switches at its own distance, so there is no seam.
+const vec2 TREE_MODEL_RANGE=vec2(.28,.5);
+// No tree stands this close to the camera (km), so the view never starts inside a crown.
+const float TREE_CLEARING=.012;
+// Share of spruce that stand dead and silver, as after bark beetle.
+const float SNAG_SHARE=.03;
+// Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
+const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
+// Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
+const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
+const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6.;
+const int MODEL_SHADOW_STEPS=14;
+const float MODEL_SHADOW_REACH=.06, MODEL_SHADOW_SHARPNESS=10.;
 const float LEAF_CLUMP_KM=.03;
 const int CANOPY_SHADOW_STEPS=6;
 const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
@@ -112,50 +124,83 @@ vec3 groundNormal(vec2 xz,float t,float fp,vec3 baked){
   return normalize(mix(filtered,baked,smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t)));
 }
 
-float forestDensity(vec2 xz,float ground,float upness){
+/**
+ * Share of ground under forest. Slack (km) loosens every edge, so that a
+ * point can tell whether any tree within reach of it might stand.
+ */
+float forestCover(vec2 xz,float ground,float upness,float slack){
   if(forest<=0.)return 0.;
-  float above=smoothstep(waterLevel+.004,waterLevel+.018,ground);
-  float under=1.-smoothstep(treeLine-.14,treeLine,ground);
-  float level=smoothstep(.78,.92,upness);
+  float above=smoothstep(waterLevel+.004,waterLevel+.018,ground+slack);
+  float under=1.-smoothstep(treeLine-.14,treeLine,ground-slack);
+  float level=smoothstep(.78,.92,upness+slack*8.);
   float patches=planarNoise(xz,4.2,.27,0.).g*.75+planarNoise(xz,1.1,.61,0.).r*.25;
-  float threshold=1.-forest*.42;
-  float clearing=smoothstep(TREE_CLEARING.x,TREE_CLEARING.y,length(xz-eye.xz));
-  return smoothstep(threshold-.06,threshold+.06,patches)*above*under*level*clearing;
+  float threshold=1.-forest*.42-slack*8.;
+  return smoothstep(threshold-.06,threshold+.06,patches)*above*under*level;
 }
+float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
 vec3 treeHash(vec2 cell){return hashCell(ivec3(ivec2(cell)+ivec2(1<<20),3),71u);}
+vec2 trunkPosition(vec2 cell,vec3 r){return (cell+.2+.6*r.xy)*TREE_CELL;}
+
+/** Randoms of a tree beyond its size: model switch (x), clearing (y), dead snag and crown shape (z). */
+vec3 treeTraits(vec2 cell){return hashCell(ivec3(ivec2(cell)+ivec2(1<<20),5),173u);}
+
+bool clearedForCamera(vec2 trunk,vec3 traits){return distance(trunk,eye.xz)<TREE_CLEARING*(.6+.8*traits.y);}
+
+/** Whether a tree standing at foot is drawn as a 3D model rather than as crown height. */
+bool drawnAsModel(vec3 foot,vec3 traits){
+  return traits.x>=smoothstep(TREE_MODEL_RANGE.x,TREE_MODEL_RANGE.y,distance(foot,eye));
+}
+
+const float SPRUCE=0., BROADLEAF=1., LARCH=2.;
 
 /** Broadleaf share of the woods: valley floors are deciduous, slopes are conifer. */
 float broadleafShare(float ground){
   return .4*(1.-smoothstep(waterLevel+.04,waterLevel+.3,ground));
 }
 
-/** Crown height above ground (x), broadleaf weight (y) and a per-tree random (z) of the tallest crown. */
-vec3 treeCanopy(vec2 xz,float density,float broadleaf){
+/** Species from a per-tree random: broadleaf low down, larch among the spruce and commonest toward the tree line. */
+float treeSpecies(float pick,float ground){
+  float broadleaf=broadleafShare(ground);
+  if(pick<broadleaf)return BROADLEAF;
+  float larch=.25+.3*smoothstep(treeLine-.45,treeLine-.05,ground);
+  return pick<broadleaf+(1.-broadleaf)*larch?LARCH:SPRUCE;
+}
+
+bool deadSnag(float species,vec3 traits){return species==SPRUCE&&traits.z<SNAG_SHARE;}
+
+/**
+ * Crown height above ground (x), species (y) and a per-tree random (z) of the
+ * tallest crown drawn as height. Site is the ground point under the sample.
+ */
+vec3 treeCanopy(vec3 site,float density){
   if(density<.02)return vec3(0);
-  vec2 g=xz/TREE_CELL;
-  vec2 i=floor(g),f=g-i;
+  vec2 i=floor(site.xz/TREE_CELL);
   vec3 top=vec3(0);
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-    vec2 o=vec2(x,y);
-    vec3 r=treeHash(i+o);
+    vec2 cell=i+vec2(x,y);
+    vec3 r=treeHash(cell);
     // Density is sampled at the shading point, not the trunk: a hard cut would
     // slice crowns along its contours, so trees shrink smoothly instead.
     float presence=sat((density-r.z)*6.);
     if(presence<=0.)continue;
-    vec2 d=(o+.2+.6*r.xy-f)*TREE_CELL;
+    vec2 trunk=trunkPosition(cell,r);
+    vec2 d=trunk-site.xz;
     float height=TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence);
-    float leafy=step(r.y,broadleaf);
-    float radius=height*mix(.24,.46,leafy);
+    float species=treeSpecies(r.y,site.y);
+    float leafy=species==BROADLEAF?1.:0.;
+    float radius=height*(species==BROADLEAF?.46:species==LARCH?.25:.21);
     float q=length(d)/radius;
     if(q>=1.)continue;
-    // Spruce outline: branch tips reach out unevenly around the trunk, with gaps between whorls.
+    vec3 traits=treeTraits(cell);
+    if(deadSnag(species,traits)||clearedForCamera(trunk,traits)||drawnAsModel(vec3(trunk.x,site.y,trunk.y),traits))continue;
+    // Conifer outline: branch tips reach out unevenly around the trunk, with gaps between whorls.
     float tips=sin(atan(d.y,d.x)*7.+r.x*40.)*q*.16;
     float whorls=(.5+.5*sin(q*26.+r.y*9.))*q*.06;
     float conifer=max(pow(1.-q,1.05)*(1.+tips)-whorls,0.);
     float dome=(1.-q*q*sqrt(q))*mix(.7,.85,r.x);
     float crown=height*mix(conifer,dome,leafy);
-    if(crown>top.x)top=vec3(crown,leafy,r.z);
+    if(crown>top.x)top=vec3(crown,species,r.z);
   }
   return top;
 }
@@ -258,18 +303,370 @@ float groundDetail(vec2 xz,float ground,float upness,float t){
 }
 
 float detailHeight(vec2 xz,float ground,vec3 nBase,float t){
-  float canopy=treeCanopy(xz,forestDensity(xz,ground,nBase.y),broadleafShare(ground)).x;
+  float canopy=treeCanopy(vec3(xz.x,ground,xz.y),forestDensity(xz,ground,nBase.y)).x;
   if(canopy>0.)canopy*=1.+(planarNoise(xz,LEAF_CLUMP_KM,.5,0.).r-.5)*.25;
   return (groundDetail(xz,ground,nBase.y,t)+canopy)*detailFade(t);
 }
 
-float terrainHeight(vec2 xz,float t){
-  float h=groundHeight(xz,t);
-  if(detailFade(t)<=0.)return h;
-  return h+detailHeight(xz,h,bakedNormal(surfaceAt(xz)),t);
+// ---------------------------------------------------------------- vegetation models
+/** A tree or shrub in its own frame: metres from its foot, its height (m), randoms, and the world point (km). */
+struct Plant{vec3 local;float height;vec3 seed;vec3 world;};
+
+/** The ground under a point: height (km) and baked normal. */
+struct Plot{float ground;vec3 normal;};
+
+Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceAt(xz)));}
+/** Ground height (km) at a plant's foot, set a little into the soil so it never floats on the smoother rendered ground. */
+float rootHeight(vec2 at){return baseHeight(at)-.0005;}
+float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}
+
+/** How a conifer grows (m): branch droop per metre of reach, crown base, width, whorl spacing, foliage fill at trunk and tips, tuft depth. */
+struct ConiferForm{float droop;float base;float width;float spacing;vec2 fill;float tufts;};
+
+/** Subalpine spruce: a narrow spire of dense whorls whose branches hang like skirts. */
+ConiferForm spruceForm(Plant tree){
+  float h=tree.height;
+  return ConiferForm(SPRUCE_DROOP,h*mix(.04,.25,tree.seed.y),h*mix(.13,.18,tree.seed.z),mix(.75,1.2,tree.seed.x),vec2(.92,.5),.45);
+}
+/** Larch: a looser, feathery cone of lifting branches, the trunk showing through. */
+ConiferForm larchForm(Plant tree){
+  float h=tree.height;
+  return ConiferForm(LARCH_DROOP,h*mix(.15,.35,tree.seed.y),h*mix(.16,.21,tree.seed.z),mix(1.,1.6,tree.seed.x),vec2(.65,.28),.75);
 }
 
-float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed){
+/**
+ * Position along the stack of whorls (tier index plus fraction). Branches
+ * droop with reach, and whorls are unevenly spaced up the trunk.
+ */
+float whorlCoordinate(Plant tree,ConiferForm form){
+  vec3 q=tree.local;
+  float along=(q.y+form.droop*length(q.xz)-form.base)/form.spacing;
+  return along+.22*sin(q.y*.9+tree.seed.z*40.)+.12*sin(q.y*2.3+tree.seed.x*17.);
+}
+
+/** Distance (m) to one whorl's branches (x) and how deep the point lies among them (y: 0 at the tips, 1 at the trunk). */
+vec2 whorl(Plant tree,ConiferForm form,float tier){
+  if(tier<0.)return vec2(1e3,0);
+  vec3 q=tree.local;
+  float radial=length(q.xz);
+  float along=whorlCoordinate(tree,form);
+  float attach=form.base+(tier+1.)*form.spacing;
+  float rise=sat((tree.height-attach)/(tree.height-form.base));
+  vec3 w=hashCell(ivec3(int(tier),ivec2(tree.seed.xz*65536.)),59u);
+  // Five to seven branches per whorl, each tier turned and sized on its own,
+  // and each branch its own length: some broken short, a few reaching out.
+  float branches=5.+floor(w.z*3.);
+  float sector=(atan(q.z,q.x)/TAU+.5)*branches+w.x;
+  float lobe=pow(.5+.5*cos(sector*TAU),.6);
+  float limb=hashCell(ivec3(int(tier),int(mod(floor(sector+.5),branches)),int(tree.seed.x*65536.)),67u).x;
+  float limbLength=mix(.55,1.15,limb)*(limb<.12?.5:1.);
+  float reach=form.width*pow(rise,.9)*(.8+.3*w.y)*(.6+.4*lobe)*limbLength+.2;
+  float within=sat(radial/reach);
+  float fill=mix(form.fill.x,form.fill.y,within);
+  // The uneven spacing steepens the tiers, so the plate distance is scaled down to stay safe.
+  float plate=(abs(along-tier-.5)-fill*.5)*form.spacing*.6;
+  return vec2(max(plate,(radial-reach)*.8),1.-within);
+}
+
+/** A conifer: distance (m), material, depth in the crown and tone. Each sample tests its own whorl and the nearest one. */
+vec4 conifer(Plant tree,ConiferForm form,float material){
+  vec3 q=tree.local;
+  float radial=length(q.xz);
+  float along=whorlCoordinate(tree,form);
+  float tier=floor(along);
+  float neighbour=along-tier<.5?-1.:1.;
+  vec2 crown=vec2(1e3,0);
+  for(int k=0;k<2;k++){
+    vec2 branches=whorl(tree,form,tier+float(k)*neighbour);
+    if(branches.x<crown.x)crown=branches;
+  }
+  crown.x=max(crown.x,q.y-tree.height);
+  if(crown.x<1.){
+    // Needle tufts with sky between them at the rim.
+    vec4 n=volumeNoise(tree.world,.003,footprintAt(tree.world));
+    crown.x+=(.5-(n.g*.6+n.b*.4))*form.tufts*2.;
+  }
+  float bark=(.06+tree.height*.008)*(1.-.7*sat(q.y/tree.height));
+  float trunk=max(radial-bark,q.y-tree.height*.92);
+  return crown.x<trunk?vec4(crown.x,material,crown.y,tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
+}
+
+/** A dead spruce: a silver trunk with a broken top and the stubs of its branches. */
+vec4 snag(Plant tree){
+  vec3 q=tree.local;
+  float h=tree.height*mix(.6,.9,tree.seed.y);
+  float radial=length(q.xz);
+  float bark=(.05+tree.height*.007)*(1.-.6*sat(q.y/h));
+  float trunk=max(radial-bark,q.y-h);
+  float along=(q.y+.3*radial)/.7;
+  float tier=floor(along);
+  vec3 w=hashCell(ivec3(int(tier),ivec2(tree.seed.xz*65536.)),61u);
+  float spikes=pow(.5+.5*cos(5.*atan(q.z,q.x)+w.x*TAU),6.);
+  float reach=mix(1.6,.3,sat(q.y/h))*spikes*w.y;
+  float stub=max(max(abs(along-tier-.5)*.7-.035,radial-reach)*.7,q.y-h);
+  return vec4(min(trunk,stub),MAT_DEADWOOD,0,tree.seed.y);
+}
+
+/** A broadleaf tree: a dome of leaf clumps over a bare lower trunk. */
+vec4 broadleaf(Plant tree){
+  vec3 q=tree.local;
+  float h=tree.height;
+  float base=h*mix(.3,.45,tree.seed.y);
+  float width=h*mix(.24,.32,tree.seed.z);
+  vec3 radii=vec3(width,(h-base)*.5,width);
+  vec3 centre=vec3(0,h-radii.y,0);
+  float shell=length((q-centre)/radii);
+  float crown=(shell-1.)*min(width,radii.y);
+  if(crown<width*.5){
+    vec4 n=volumeNoise(tree.world,.008,footprintAt(tree.world));
+    crown+=(.55-(n.g*.65+n.b*.35))*width*.45;
+  }
+  float bark=(.07+h*.008)*(1.-.5*sat(q.y/h));
+  float trunk=max(length(q.xz)-bark,q.y-centre.y);
+  return crown<trunk?vec4(crown,MAT_LEAVES,sat(1.-shell),tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
+}
+
+/** A shrub (dwarf pine, alder, juniper): a lumpy cushion sunk into the turf. */
+vec4 shrub(Plant bush){
+  float size=bush.height;
+  vec3 radii=size*vec3(1.,mix(.4,.75,bush.seed.x),mix(.7,1.2,bush.seed.y));
+  float shell=length((bush.local-vec3(0,radii.y*.25,0))/radii);
+  float d=(shell-1.)*min(radii.y,radii.z*.9);
+  if(d<.6){
+    vec4 n=volumeNoise(bush.world,.0024,footprintAt(bush.world));
+    d+=(.5-(n.g*.6+n.b*.4))*size*.5;
+  }
+  return vec4(d,MAT_SHRUB,sat(1.-shell),bush.seed.z);
+}
+
+/** Shrub cover: thickets along forest edges, a belt of dwarf pine at the tree line, a few bushes in pasture. */
+float shrubDensity(vec2 xz,float ground,float upness){
+  float woods=forestDensity(xz,ground,upness);
+  float edge=sat(woods*4.)*(1.-smoothstep(.4,.8,woods));
+  float krummholz=smoothstep(treeLine-.14,treeLine-.04,ground)*(1.-smoothstep(treeLine+.06,treeLine+.18,ground));
+  float scatter=smoothstep(.45,.8,planarNoise(xz,.32,.91,0.).g);
+  float level=smoothstep(.7,.85,upness);
+  float dry=smoothstep(waterLevel+.003,waterLevel+.012,ground);
+  float bare=1.-smoothstep(snowLine-.1,snowLine,ground);
+  return sat(edge*.55+krummholz*scatter*.9+scatter*.1)*level*dry*bare*sat(forest*1.5);
+}
+
+/** Share of shrubs drawn as a tint of the ground rather than modelled, at a distance from the eye. */
+float shrubsAsTint(float fromEye){return smoothstep(SHRUB_RANGE*.6,SHRUB_RANGE,fromEye);}
+
+vec4 nearestTree(vec3 p,Plot plot,vec4 best){
+  vec2 i=floor(p.xz/TREE_CELL);
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec2 cell=i+vec2(x,y);
+    vec3 r=treeHash(cell);
+    vec2 trunk=trunkPosition(cell,r);
+    if(distance(p.xz,trunk)-TALLEST_TREE*.36-.002>=best.x)continue;
+    vec3 traits=treeTraits(cell);
+    vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
+    if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
+    float presence=sat((forestDensity(trunk,foot.y,plot.normal.y)-r.z)*6.);
+    if(presence<=0.)continue;
+    vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),7),211u);
+    Plant tree=Plant((p-foot)*1000.,TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence)*1000.,seed,p);
+    float species=treeSpecies(r.y,foot.y);
+    vec4 hit;
+    if(species==BROADLEAF)hit=broadleaf(tree);
+    else if(deadSnag(species,traits))hit=snag(tree);
+    else{
+      // GLSL ES has no ?: for structs.
+      ConiferForm form=spruceForm(tree);
+      if(species==LARCH)form=larchForm(tree);
+      hit=conifer(tree,form,species==LARCH?MAT_LARCH:MAT_NEEDLES);
+    }
+    hit.x*=.001;
+    if(hit.x<best.x)best=hit;
+  }
+  return best;
+}
+
+vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
+  vec2 i=floor(p.xz/SHRUB_CELL);
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec2 cell=i+vec2(x,y);
+    vec3 r=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),11),251u);
+    vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
+    if(distance(p.xz,centre)-SHRUB_SIZE*1.6>=best.x)continue;
+    if(fract(r.z*31.7)<shrubsAsTint(distance(centre,eye.xz)))continue;
+    float foot=rootHeight(centre);
+    if(r.z>=shrubDensity(centre,foot,plot.normal.y))continue;
+    vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),13),263u);
+    Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,SHRUB_SIZE*(.45+.9*r.x)*1000.,seed,p);
+    vec4 hit=shrub(bush);
+    hit.x*=.001;
+    if(hit.x<best.x)best=hit;
+  }
+  return best;
+}
+
+/** Nearest modelled tree or shrub: distance (km), material, depth inside its crown (0 at the rim) and tone. */
+vec4 vegetation(vec3 p,Plot plot){
+  float above=p.y-plot.ground;
+  // Trees uphill stand higher than the ground under the point.
+  float slope=length(plot.normal.xz)/plot.normal.y;
+  float clearance=above-TALLEST_TREE-TALLEST_TREE*.4*slope-.002;
+  if(clearance>0.)return vec4(clearance,0,0,0);
+  vec4 best=vec4(1e3,0,0,0);
+  float fromEye=distance(p,eye);
+  if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)best=nearestTree(p,plot,best);
+  if(above<SHRUB_SIZE*1.6&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
+  return best;
+}
+
+/**
+ * Distance (km) to upright cylinders that hold every modelled tree and shrub
+ * near the point: a cheap lower bound of the distance to the plants. Sizes
+ * use densities loosened to the point, so the cylinders are never too small.
+ */
+float plantBounds(vec3 p,Plot plot){
+  float bound=1e3;
+  float fromEye=distance(p,eye);
+  float woods=fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.?forestCover(p.xz,plot.ground,plot.normal.y,.012):0.;
+  if(woods>0.){
+    vec2 i=floor(p.xz/TREE_CELL);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+      vec2 cell=i+vec2(x,y);
+      vec3 r=treeHash(cell);
+      float presence=sat((woods-r.z)*6.);
+      if(presence<=0.)continue;
+      vec2 trunk=trunkPosition(cell,r);
+      vec3 traits=treeTraits(cell);
+      vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
+      if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
+      float height=TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence);
+      float radial=distance(p.xz,trunk),rise=p.y-foot.y;
+      float species=treeSpecies(r.y,foot.y);
+      // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
+      float girth=species==BROADLEAF?height*.42+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06));
+      bound=min(bound,max((radial-girth)*.95,rise-height*1.08-.001));
+    }
+  }
+  if(fromEye<SHRUB_RANGE+SHRUB_CELL*2.){
+    float density=shrubDensity(p.xz,plot.ground,plot.normal.y)+.15;
+    vec2 i=floor(p.xz/SHRUB_CELL);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+      vec2 cell=i+vec2(x,y);
+      vec3 r=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),11),251u);
+      if(r.z>=density)continue;
+      vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
+      float size=SHRUB_SIZE*(.45+.9*r.x)*1.3;
+      bound=min(bound,max(distance(p.xz,centre)-size,p.y-rootHeight(centre)-size));
+    }
+  }
+  return bound;
+}
+
+/** Plants closer than this (km) to their bounds are measured exactly. */
+const float PLANT_BOUND_MARGIN=.0005;
+const int HIT_BISECTIONS=6;
+
+/** A margin (km) wider than any bound: the plants are always measured exactly. */
+const float ALWAYS_EXACT=1e3;
+
+/** Whether a point at distance t (km) from the eye can show modelled plants. */
+bool amongPlantModels(float t){return t<=TREE_MODEL_RANGE.y+TREE_CELL*3.;}
+
+/**
+ * Gaps (km) from a point: above the ground with its relief and far crowns
+ * (soil), to the nearest modelled plant (plant: distance, material, depth in
+ * its crown, tone; exact within exactWithin of the plant bounds, else 1e3)
+ * and to those bounds (bound).
+ */
+struct SceneGaps{float soil;vec4 plant;float bound;};
+
+SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
+  float ground=groundHeight(p.xz,t);
+  SceneGaps gaps=SceneGaps(p.y-ground,vec4(1e3,0,0,0),1e3);
+  if(detailFade(t)<=0.)return gaps;
+  Plot plot=Plot(ground,bakedNormal(surfaceAt(p.xz)));
+  gaps.soil-=detailHeight(p.xz,ground,plot.normal,t);
+  if(!amongPlantModels(t))return gaps;
+  gaps.bound=plantBounds(p,plot);
+  if(gaps.bound<=exactWithin)gaps.plant=vegetation(p,plot);
+  return gaps;
+}
+
+/**
+ * Whether a plant gap measures a real plant (it has a material). Above the
+ * crowns, vegetation() returns only the clearance to the tallest tree: a
+ * lower bound for stepping, never a surface to hit or to cast shade.
+ */
+bool isPlantSurface(vec4 plant){return plant.y>0.;}
+
+/** Gap (km) to a plant surface that a ray can hit; 1e3 where only a bound is known. */
+float plantSurface(SceneGaps gaps){return isPlantSurface(gaps.plant)?gaps.plant.x:1e3;}
+
+// ---------------------------------------------------------------- plant probes
+/**
+ * The modelled plants at a camera hit, for shading: whether the hit is on a
+ * plant, the plant there, its normal, and the sun light left after the plants
+ * (while probing: the darkest soft-shadow ratio so far, and how far toward
+ * the sun the shadow march has got).
+ */
+struct PlantProbe{bool struck;vec4 hit;vec3 normal;float shade;float sunReach;};
+
+const int NORMAL_TAPS=4;
+/** Probe steps after a hit: the hit itself, the normal taps, then the shadow march. */
+const int PLANT_PROBES=1+NORMAL_TAPS+MODEL_SHADOW_STEPS;
+
+PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),1.,.0006);}
+
+/** Plants nearer than this (km) to the shadow march darken it, so within it they are measured exactly. */
+float shadowExactWithin(PlantProbe probe){return max(PLANT_BOUND_MARGIN,probe.sunReach/MODEL_SHADOW_SHARPNESS);}
+
+bool isNormalTap(int step){return step>=1&&step<=NORMAL_TAPS;}
+bool isShadowStep(int step){return step>NORMAL_TAPS;}
+/** Corners of a tetrahedron, for central differences in four taps. */
+vec3 tetraCorner(int i){return vec3((i+3)>>1&1,i>>1&1,i&1)*2.-1.;}
+
+/**
+ * Where a probe step samples: the hit, a normal tap around it, or a point of
+ * the shadow march, which starts a little way out so a surface facing the sun
+ * does not shade itself.
+ */
+vec3 probePoint(PlantProbe probe,int step,vec3 hit){
+  if(isNormalTap(step))return hit+tetraCorner(step-1)*max(.00004,footprintAt(hit)*.5);
+  if(isShadowStep(step))return hit+sunDir*probe.sunReach;
+  return hit;
+}
+
+/** Adds the gaps measured at a probe step; false once the shadow march is done. */
+bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
+  if(step==0){
+    probe.hit=gaps.plant;
+    probe.struck=plantSurface(gaps)<gaps.soil;
+  }else if(isNormalTap(step)){
+    probe.normal+=tetraCorner(step-1)*gaps.plant.x;
+  }else{
+    // Only a measured plant (a material) darkens. A bound is just a lower limit, and its cones
+    // also stand where the density leaves no tree: their shade would be of trees that are not there.
+    bool measured=isPlantSurface(gaps.plant);
+    if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*gaps.plant.x/probe.sunReach);
+    if(probe.shade<.01||probe.sunReach>MODEL_SHADOW_REACH)return false;
+    probe.sunReach+=clamp(measured?gaps.plant.x:gaps.bound,.0003,.005);
+  }
+  return true;
+}
+
+void finishProbe(inout PlantProbe probe){
+  // Equal taps cancel out; normalize(0) is NaN, which prints as a white speck.
+  if(probe.struck)probe.normal=dot(probe.normal,probe.normal)>0.?normalize(probe.normal):vec3(0,1,0);
+  probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade)):1.;
+}
+
+// ---------------------------------------------------------------- march
+/**
+ * Distance to the terrain along a ray, or -1. A detailed march includes the
+ * relief and plants; near hits also probe the plants for shading (plants).
+ * D3D inlines every call, so the scene is sampled at one place only: the same
+ * loop marches, bisects a bracketed hit, then probes the plants.
+ */
+float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out PlantProbe plants){
+  plants=noPlants();
   float top=maxHeight+TREE_HEIGHT*1.6+.01;
   float t=0.;
   if(ro.y>top){
@@ -278,24 +675,61 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed){
   }
   if(rd.y>0.)tMax=min(tMax,(top-ro.y)/rd.y);
   float previous=t;
-  for(int i=0;i<720;i++){
-    if(i>=maxSteps||t>tMax)break;
-    vec3 p=ro+rd*t;
-    float gap=p.y-(detailed?terrainHeight(p.xz,t):baseHeight(p.xz));
-    if(gap<.00022*t+.00003){
-      float lo=previous,hi=t;
-      for(int j=0;j<6;j++){
-        float mid=.5*(lo+hi);
-        vec3 q=ro+rd*mid;
-        float g=q.y-(detailed?terrainHeight(q.xz,mid):baseHeight(q.xz));
-        if(g<0.)hi=mid;else lo=mid;
+  float lo=0.,hi=0.;
+  int bisections=0;
+  // Probe step after the hit at hi; -1 while marching.
+  int probe=-1;
+  for(int i=0;i<720+HIT_BISECTIONS+PLANT_PROBES;i++){
+    bool probing=probe>=0;
+    if(!probing&&bisections==0){
+      if(t>tMax)return -1.;
+      // Out of steps: the ray ends where it got to.
+      if(i>=maxSteps){
+        if(!detailed||!amongPlantModels(t))return t;
+        hi=t;probe=0;probing=true;
       }
-      return hi;
+    }
+    if(probing){
+      if(probe>=PLANT_PROBES||(isShadowStep(probe)&&sunDir.y<=0.))break;
+      if(isNormalTap(probe)&&!plants.struck){probe++;continue;}
+    }
+    float s=bisections>0?.5*(lo+hi):probing?hi:t;
+    vec3 p=probing?probePoint(plants,probe,ro+rd*hi):ro+rd*s;
+    SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),vec4(1e3,0,0,0),1e3);
+    if(detailed){
+      // The hit and its normal taps measure the plants exactly, as their surface
+      // must be continuous; the march and the shadow trust the bounds when far.
+      bool shadowStep=probing&&isShadowStep(probe);
+      float exactWithin=!probing?PLANT_BOUND_MARGIN:shadowStep?shadowExactWithin(plants):ALWAYS_EXACT;
+      gaps=sceneGaps(p,shadowStep?0.:s,exactWithin);
+    }
+    if(probing){
+      if(!addProbeSample(plants,probe,gaps))break;
+      probe++;
+      continue;
+    }
+    float gap=min(gaps.soil,plantSurface(gaps));
+    if(bisections>0){
+      if(gap<0.)hi=s;else lo=s;
+      if(--bisections>0)continue;
+      if(!detailed||!amongPlantModels(hi))return hi;
+      probe=0;
+      continue;
+    }
+    if(gap<.00022*t+.00003){
+      lo=previous;hi=t;bisections=HIT_BISECTIONS;
+      continue;
     }
     previous=t;
-    t+=max(gap*.42,.0004+t*.0016);
+    // The heightfield and the plant bounds allow long strides; inside the bounds,
+    // plants are true distances, crossed in safe steps down to a pixel.
+    float stride=.0004+t*.0016;
+    float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(gaps.plant.x*.7,.00003+t*pixelAngle);
+    t+=min(max(gaps.soil*.42,stride),near);
   }
-  return t<tMax?t:-1.;
+  if(probe<0)return t<tMax?t:-1.;
+  finishProbe(plants);
+  return hi;
 }
 
 vec3 terrainNormal(vec2 xz,float t,vec3 nBase,float ground){
@@ -547,6 +981,31 @@ vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
   return rock*mix(1.,.75,drainage);
 }
 
+/**
+ * Lichen and moss that resolve only up close: pale grey-green crusts and
+ * yellow-green map lichen in sharp-edged rosettes, orange crusts on the tops,
+ * and moss on damp, upward faces below the tree line. Far away the rock keeps
+ * its tone.
+ */
+vec3 weatheredRock(vec3 rock,vec3 p,vec3 n,float drainage){
+  float fp=footprintAt(p);
+  float resolved=1.-smoothstep(.0004,.004,fp);
+  if(resolved<=0.)return rock;
+  vec4 crust=volumeNoise(p,.0018,fp);
+  vec4 spread=volumeNoise(p,.011,fp);
+  float colonised=smoothstep(.35,.6,spread.g);
+  float pale=smoothstep(.62,.68,crust.b)*colonised;
+  float map=smoothstep(.7,.74,crust.a)*(1.-pale)*smoothstep(.3,.5,spread.b);
+  float orange=smoothstep(.76,.8,crust.g)*smoothstep(.55,.85,n.y)*(1.-pale);
+  float damp=sat(drainage*1.5+.2)*(1.-smoothstep(treeLine-.1,treeLine+.15,p.y));
+  float moss=smoothstep(.5,.62,spread.r+n.y*.25-.1)*smoothstep(.35,.8,n.y)*damp;
+  vec3 weathered=mix(rock,vec3(.34,.35,.3)*(.85+.3*crust.r),pale*.85);
+  weathered=mix(weathered,vec3(.3,.33,.09),map*.8);
+  weathered=mix(weathered,vec3(.42,.19,.04),orange*.75);
+  weathered=mix(weathered,vec3(.04,.065,.018)*(.7+.6*crust.g),moss);
+  return mix(rock,weathered,resolved);
+}
+
 /** Worley relief, from coarse to the pixel; returns the bent normal and a cavity term in w. */
 vec4 noiseBump(vec3 p,vec3 n,float fp,float tile,float amp){
   vec3 slope=vec3(0);
@@ -573,16 +1032,73 @@ vec4 rockBump(vec3 p,vec3 n,float fp){return noiseBump(p*vec3(1,.4,1),n,fp,.25,.
 // Foliage clumps a few metres across, deep enough to self-shade.
 vec4 foliageBump(vec3 p,vec3 n,float fp){return noiseBump(p,n,fp,.022,.35);}
 
-/** Sun light left after neighbouring crowns: a short march toward the sun through the canopy. */
-float canopyShadow(vec3 p,float density,float broadleaf){
+/** Sun light left after neighbouring crowns drawn as height: a short march toward the sun through the canopy. */
+float canopyShadow(vec3 p,float density){
   if(sunDir.y<=0.)return 1.;
   float lit=1.;
   for(int i=1;i<=CANOPY_SHADOW_STEPS;i++){
     vec3 q=p+sunDir*(float(i)*CANOPY_SHADOW_STEP);
-    float top=groundHeight(q.xz,0.)+treeCanopy(q.xz,density,broadleaf).x;
+    float ground=groundHeight(q.xz,0.);
+    float top=ground+treeCanopy(vec3(q.x,ground,q.z),density).x;
     lit=min(lit,sat((q.y-top)/CANOPY_SHADOW_SOFTNESS+.5));
   }
   return lit;
+}
+
+/** Foliage colour of a species: near-black spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
+vec3 foliageColour(float species,float tone){
+  if(species==LARCH){
+    float autumn=1.-smoothstep(.4,.85,greenery);
+    return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
+  }
+  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
+  return vec3(.012,.021,.014)*(.75+.5*tone);
+}
+
+/** Albedo of a modelled plant by material and its own tone. */
+vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
+  float material=hit.y,tone=hit.w;
+  if(material==MAT_BARK||material==MAT_DEADWOOD){
+    float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
+    vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.1,.075,.055);
+    return bark*(.6+.6*furrows);
+  }
+  // Sprays of needles and leaves a hand or two across.
+  float spray=.75+.5*volumeNoise(p,.0011,fp).b;
+  if(material==MAT_SHRUB){
+    // Dark dwarf pine, brighter green alder, bluish juniper.
+    vec3 bush=tone<.5?vec3(.018,.032,.014):tone<.8?vec3(.035,.055,.018):vec3(.03,.04,.032);
+    return bush*spray;
+  }
+  float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
+  return foliageColour(species,tone)*spray;
+}
+
+/**
+ * A modelled tree or shrub. Needles face every way, so the sun wraps around
+ * the crown; deep inside it only sky light from the gaps arrives, and larch
+ * and leaves glow when the sun is behind them.
+ */
+vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
+  vec4 hit=plants.hit;
+  vec3 n=plants.normal;
+  vec3 albedo=plantAlbedo(hit,p,footprintAt(p));
+  bool wood=hit.y==MAT_BARK||hit.y==MAT_DEADWOOD;
+  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p)*plants.shade;
+  float lowness=1.-sat((p.y-plot.ground)/TREE_HEIGHT);
+  float woods=forestDensity(p.xz,plot.ground,plot.normal.y);
+  float occlusion=surfaceAt(p.xz).z*mix(1.,.3,hit.z)*mix(1.,.5,woods*lowness);
+  float wrap=wood?0.:.2;
+  float ndl=sat((dot(n,sunDir)+wrap)/(1.+wrap));
+  vec3 light=sunColor*ndl*sunVis
+    +skyLight*occlusion*(.62+.6*n.y)
+    +bounce*occlusion*(.6-.4*n.y);
+  vec3 color=albedo*light;
+  if(!wood){
+    float through=hit.y==MAT_NEEDLES?.15:hit.y==MAT_SHRUB?.25:.6;
+    color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*through*(1.-.5*hit.z);
+  }
+  return color;
 }
 
 /**
@@ -648,7 +1164,10 @@ vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward){
   return vec3(0);
 }
 
-vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
+/** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
+vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants){
+  if(plants.struck)return shadeVegetation(p,rd,plotAt(p.xz,footprintDistance),plants);
+  float plantShade=plants.shade;
   vec2 xz=p.xz;
   vec4 s=surfaceAt(xz);
   vec3 baked=bakedNormal(s);
@@ -660,7 +1179,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
   float fade=detailed?detailFade(footprintDistance):0.;
   // Same inputs as the march, so crowns are shaded where they were hit.
   float woods=forestDensity(xz,ground,baked.y);
-  vec3 crown=fade>0.?treeCanopy(xz,woods,broadleafShare(ground)):vec3(0);
+  vec3 crown=fade>0.?treeCanopy(vec3(xz.x,ground,xz.y),woods):vec3(0);
   float canopy=crown.x*fade;
   vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
   vec4 broad=planarNoise(xz,1.9,.43,fp);
@@ -694,6 +1213,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
   // The riser of each bed is shaded by the overhang of the one above.
   rock*=mix(.72,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
+  if(detailed)rock=weatheredRock(rock,p,n,drainage);
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*volumeNoise(p,.003,fp).g);
 
   vec3 albedo=mix(rock,gravel,scree);
@@ -723,6 +1243,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
   }else{
     swardShade=meanShade;
   }
+  // Under trees the turf gives way to needle litter and moss.
+  float understorey=sat(woods*1.6);
+  vec3 litter=mix(vec3(.06,.045,.03),vec3(.045,.065,.02),smoothstep(.4,.7,fine.g));
+  grass=mix(grass,litter,understorey*.85);
+  // Shrubs too far to model darken the turf instead.
+  float scrub=detailed?shrubDensity(xz,ground,baked.y)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
+  grass=mix(grass,vec3(.022,.036,.015),scrub);
   albedo=mix(albedo,grass,grassCover);
   albedo=mix(albedo,vec3(.34,.31,.25),sand);
   albedo*=mix(.55,1.,smoothstep(0.,.0015,rel));
@@ -731,13 +1258,12 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
   float ledge=1.-smoothstep(.0,.3,beds.x);
   snowCover*=mix(1.,smoothstep(.42,.7,n.y+ledge*.18),rockiness);
 
-  vec3 needles=vec3(.018,.034,.016)*(.75+.5*fine.g);
-  vec3 leaves=vec3(.026,.046,.018)*(.8+.4*fine.b);
+  vec3 needles=foliageColour(SPRUCE,fine.g);
   // Height above the bare ground: a hit well above it is a crown, even at the crown's thin rim.
   float lift=canopy>0.?p.y-ground-groundDetail(xz,ground,baked.y,footprintDistance)*fade:0.;
   float tree=step(.0004,canopy)*smoothstep(.0001,.0006,lift);
   // Each tree gets its own shade and a touch of yellow or blue.
-  vec3 foliage=mix(needles,leaves,crown.y)*(.7+.6*crown.z);
+  vec3 foliage=foliageColour(crown.y,crown.z)*(.85+.3*fine.b);
   foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
   float within=sat(lift/max(canopy,.001));
   float clumps=1.;
@@ -755,7 +1281,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed){
 
   float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cloudShadow(p);
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
-  if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods,broadleafShare(ground));
+  if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
+  sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);
   vec3 light=sunColor*ndl*sunVis
     +skyLight*occlusion*(.62+.6*n.y)
@@ -789,10 +1316,11 @@ vec3 waterNormal(vec2 xz,float t){
 vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   vec3 air;
   vec3 color=skyRadiance(r,dot(r,sunDir),air);
-  float tHit=traceTerrain(p+r*.001,r,MAX_DIST,quality==2?220:130,false);
+  PlantProbe plants;
+  float tHit=traceTerrain(p+r*.001,r,MAX_DIST,quality==2?220:130,false,plants);
   float tEnd=MAX_DIST;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(p+r*tHit,r,travelled+tHit,false),p,r,tHit,air);
+    color=aerialPerspective(shadeTerrain(p+r*tHit,r,travelled+tHit,false,plants),p,r,tHit,air);
     tEnd=tHit;
   }
   float depth;
@@ -840,11 +1368,12 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   vec3 color=skyRadiance(rd,dot(rd,sunDir),air);
   float tWater=rd.y<0.?(waterLevel-ro.y)/rd.y:1e9;
   int steps=quality==0?220:quality==1?360:560;
-  float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true);
+  PlantProbe plants;
+  float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
   float tEnd=MAX_DIST;
   float open=0.;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(ro+rd*tHit,rd,tHit,true),ro,rd,tHit,air);
+    color=aerialPerspective(shadeTerrain(ro+rd*tHit,rd,tHit,true,plants),ro,rd,tHit,air);
     tEnd=tHit;
   }else if(tWater<MAX_DIST){
     // The lake sits under the same air as its shores, so it fades with them.
