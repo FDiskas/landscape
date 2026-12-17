@@ -146,6 +146,8 @@ export interface LightingRig {
   readonly cirrus: number;
   readonly stars: number;
   readonly exposure: number;
+  /** Film look of the preset: tint of the shadows and of the highlights (1 = neutral), and extra mid-tone contrast. */
+  readonly grade: { readonly shadows: Vec3; readonly highlights: Vec3; readonly punch: number };
 }
 
 export const LIGHTING = {
@@ -154,48 +156,56 @@ export const LIGHTING = {
     zenith: [0.049, 0.135, 0.38], horizon: [1.35, 0.77, 0.62], below: [0.167, 0.137, 0.29],
     direct: [3.45, 1.49, 0.93], sky: [0.5, 0.45, 0.75], bounce: [0.21, 0.147, 0.24],
     mist: 1.1, halo: 0.67, clouds: 0.3, fog: 0.8, cirrus: 0.55, stars: 0, exposure: 0.1,
+    grade: { shadows: [0.94, 0.96, 1.08], highlights: [1.06, 1.0, 0.94], punch: -0.02 },
   },
   morning: {
     name: "Clear morning", bearing: 105, elevation: 24,
     zenith: [0.006, 0.062, 0.215], horizon: [0.52, 0.89, 1.32], below: [0.076, 0.22, 0.47],
     direct: [2.68, 2.53, 2.32], sky: [0.3, 0.48, 0.8], bounce: [0.13, 0.16, 0.2],
     mist: 0.7, halo: 0.32, clouds: 0.42, fog: 0.5, cirrus: 0.3, stars: 0, exposure: -0.1,
+    grade: { shadows: [0.96, 0.99, 1.05], highlights: [1.03, 1.01, 0.97], punch: 0.04 },
   },
   noon: {
     name: "High summer", bearing: 165, elevation: 55,
     zenith: [0.01, 0.07, 0.25], horizon: [0.6, 0.95, 1.35], below: [0.1, 0.25, 0.5],
     direct: [3, 2.9, 2.75], sky: [0.33, 0.52, 0.88], bounce: [0.15, 0.17, 0.2],
     mist: 0.6, halo: 0.25, clouds: 0.5, fog: 0, cirrus: 0.2, stars: 0, exposure: -0.3,
+    grade: { shadows: [0.97, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.02 },
   },
   golden: {
     name: "Golden hour", bearing: 60, elevation: 7,
     zenith: [0.009, 0.061, 0.185], horizon: [0.96, 0.69, 0.49], below: [0.047, 0.121, 0.248],
     direct: [4.84, 2.27, 0.89], sky: [0.3, 0.46, 0.8], bounce: [0.15, 0.115, 0.1],
     mist: 1.04, halo: 0.92, clouds: 0.45, fog: 0, cirrus: 0.45, stars: 0, exposure: 0,
+    grade: { shadows: [0.9, 0.96, 1.1], highlights: [1.1, 1.0, 0.86], punch: 0.06 },
   },
   sunset: {
     name: "Afterglow", bearing: -25, elevation: 2,
     zenith: [0.012, 0.015, 0.056], horizon: [1.17, 0.228, 0.071], below: [0.061, 0.024, 0.064],
     direct: [5.85, 1.04, 0.25], sky: [0.255, 0.153, 0.34], bounce: [0.112, 0.039, 0.056],
     mist: 1.15, halo: 1.14, clouds: 0.4, fog: 0, cirrus: 0.6, stars: 0, exposure: 0.2,
+    grade: { shadows: [0.92, 0.94, 1.12], highlights: [1.1, 0.98, 0.88], punch: 0.05 },
   },
   bluehour: {
     name: "Blue hour", bearing: -20, elevation: -4,
     zenith: [0.01, 0.025, 0.09], horizon: [0.3, 0.22, 0.32], below: [0.04, 0.05, 0.11],
     direct: [0.6, 0.3, 0.25], sky: [0.16, 0.2, 0.4], bounce: [0.04, 0.04, 0.07],
     mist: 0.9, halo: 0.6, clouds: 0.3, fog: 0, cirrus: 0.4, stars: 0.25, exposure: 0.7,
+    grade: { shadows: [0.94, 0.98, 1.1], highlights: [1.04, 0.98, 1.0], punch: 0 },
   },
   storm: {
     name: "Storm light", bearing: 40, elevation: 9,
     zenith: [0.01, 0.025, 0.041], horizon: [0.257, 0.334, 0.34], below: [0.022, 0.051, 0.077],
     direct: [1.71, 1.64, 1.29], sky: [0.11, 0.19, 0.26], bounce: [0.056, 0.076, 0.1],
     mist: 1.32, halo: 0.745, clouds: 0.85, fog: 0, cirrus: 0, stars: 0, exposure: 0.35,
+    grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.08 },
   },
   night: {
     name: "Moonlight", bearing: 150, elevation: 18,
     zenith: [0.002, 0.004, 0.016], horizon: [0.037, 0.08, 0.16], below: [0.003, 0.009, 0.034],
     direct: [0.292, 0.51, 0.84], sky: [0.047, 0.093, 0.2], bounce: [0.011, 0.021, 0.041],
     mist: 0.78, halo: 0.52, clouds: 0.25, fog: 0, cirrus: 0.2, stars: 1, exposure: 1.4,
+    grade: { shadows: [0.92, 0.98, 1.12], highlights: [0.98, 1.0, 1.04], punch: 0 },
   },
 } as const satisfies Record<string, LightingRig>;
 

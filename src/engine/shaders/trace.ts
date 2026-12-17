@@ -32,6 +32,17 @@ uniform int quality;
 out vec4 frag;
 
 const float MAX_DIST=110.;
+// The Earth is round: ground a distance d (km) away sits d*d/(2R) below the eye's horizontal plane,
+// so far ranges sink behind the horizon instead of standing as a flat strip above it.
+const float EARTH_RADIUS=6371.;
+float earthDrop(float d){return d*d*(.5/EARTH_RADIUS);}
+/** Distance to the water sphere along a ray, or 1e9 when the ray clears the horizon. */
+float waterDistance(vec3 ro,vec3 rd){
+  float h=ro.y-waterLevel;
+  float disc=rd.y*rd.y-2.*h/EARTH_RADIUS;
+  if(rd.y>=0.||disc<0.)return 1e9;
+  return EARTH_RADIUS*(-rd.y-sqrt(disc));
+}
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
 const vec2 CUBIC_RANGE=vec2(5.,9.);
@@ -100,7 +111,7 @@ const float FOG_LAYERS=7.;
 const float FOG_CEILING=1.2;
 const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
-const float CLOUD_FAR=70.;
+const float CLOUD_FAR=MAX_DIST;
 // Weather map, cloud body, billow and wisp scales (km).
 const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
 // Cloud march: steps grow with distance (km) and stretch across empty air.
@@ -1015,6 +1026,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
 #else
     SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),noPlantSample(1e3),1e3);
 #endif
+    float sink=earthDrop(probing?hi:s);
     if(detailed){
       // The hit and its normal taps measure the plants exactly, as their surface
       // must be continuous; the march and the shadow trust the bounds when far.
@@ -1022,6 +1034,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
       float exactWithin=!probing?PLANT_BOUND_MARGIN:shadowStep?shadowExactWithin(plants):ALWAYS_EXACT;
       gaps=sceneGaps(p,shadowStep?0.:s,exactWithin);
     }
+    gaps.soil+=sink;
     if(probing){
       if(!addProbeSample(plants,probe,gaps))break;
       probe++;
@@ -1130,19 +1143,51 @@ float airPath(vec3 ro,vec3 rd,float t,float falloff){
 /** Transmittance and in-scattered light of the air between the eye and a point. */
 struct AirLayer{vec3 transmit;vec3 glow;};
 
+// Samples along a view ray that test whether the air there is in the sun or in a mountain's shadow.
+const int AIR_STEPS=6;
+
+/**
+ * Share of the air along a ray that the sun reaches. Each sample looks toward the sun over
+ * the heightfield, as the fog does, so that valleys in the lee of a range hold dark air and
+ * the air between sunlit peaks glows: ridges separate into layers by their light, and
+ * shafts stand out of the peaks. Samples are weighted by the aerosol density they see.
+ */
+float airSunShare(vec3 ro,vec3 rd,float t){
+  if(sunDir.y<=.0)return 1.;
+  float lit=0.,total=0.;
+  for(int i=0;i<AIR_STEPS;i++){
+    float f=(float(i)+fract(lightJitter+float(i)*.618))/float(AIR_STEPS);
+    // Nearer samples are denser in the sum, since the air there is thicker in effect.
+    float s=t*f*f;
+    vec3 p=ro+rd*s;
+    float weight=exp(-max(p.y,0.)*MIE_FALLOFF)*f*exp(-s*.035);
+    float vis=1.;
+    for(int j=0;j<3;j++){
+      vec3 q=p+sunDir*(j==0?.3:j==1?1.3:4.5);
+      vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
+    }
+    lit+=weight*vis;total+=weight;
+  }
+  return total>1e-5?lit/total:1.;
+}
+
 /**
  * Molecules scatter blue most and thin out slowly with height; aerosols scatter
  * all colours, mostly forward, and stay in the valleys. Distant ranges turn
- * blue first, then pale, and the haze brightens toward the sun.
+ * blue first, then pale, and the haze brightens toward the sun where the sun reaches it.
  */
 AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
   vec3 transmit=exp(-tauR-tauM);
   float sunUp=smoothstep(-.06,.04,sunDir.y);
+  float share=airSunShare(ro,rd,t);
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
-  vec3 aerosol=mix(air,grey,.45)*.9+sunColor*hg(dot(rd,sunDir),.76)*.035*sunUp;
-  vec3 scatter=(air*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
+  // In shadow only skylight scatters: the air is dimmer, and bluer, than in the beam.
+  vec3 shade=mix(vec3(.62,.72,.95),vec3(1),share);
+  vec3 aerosol=mix(air,grey,.45)*.9*mix(vec3(.55,.62,.8),vec3(1),share)
+    +sunColor*(hg(dot(rd,sunDir),.76)*.05+.006)*sunUp*share;
+  vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 
@@ -1222,16 +1267,32 @@ float sunOpticalDepth(vec3 p,float jitter){
   return depth*CLOUD_EXTINCTION;
 }
 
+/**
+ * Where a ray lies at a height (km) above the round Earth: the roots of
+ * ro.y + rd.y*t + t*t/(2R) = level, nearer first. False when the ray never reaches it.
+ */
+bool curvedLevel(vec3 ro,vec3 rd,float level,out vec2 roots){
+  float k=.5/EARTH_RADIUS;
+  float c=ro.y-level;
+  float disc=rd.y*rd.y-4.*k*c;
+  roots=vec2(0);
+  if(disc<0.)return false;
+  float q=-.5*(rd.y+(rd.y>=0.?1.:-1.)*sqrt(disc));
+  roots=abs(q)<1e-9?vec2(0):vec2(q/k,c/q);
+  roots=vec2(min(roots.x,roots.y),max(roots.x,roots.y));
+  return true;
+}
+
 vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out float depth){
   depth=tEnd;
   if(cloudCoverage<=.001)return vec4(0,0,0,1);
-  float t0,t1;
-  if(abs(rd.y)<1e-5){
-    if(ro.y<=cloudBase||ro.y>=cloudTop)return vec4(0,0,0,1);
-    t0=0.;t1=CLOUD_FAR;
-  }else{
-    float a=(cloudBase-ro.y)/rd.y,b=(cloudTop-ro.y)/rd.y;
-    t0=max(min(a,b),0.);t1=max(a,b);
+  // The layer is a shell around the Earth, so far off it sinks toward the horizon.
+  vec2 top,base;
+  if(!curvedLevel(ro,rd,cloudTop,top))return vec4(0,0,0,1);
+  float t0=max(top.x,0.),t1=top.y;
+  if(curvedLevel(ro,rd,cloudBase,base)){
+    // Under the base the ray is out of the layer between its two crossings: start after the far one.
+    if(base.x<=t0)t0=max(t0,base.y);
   }
   t1=min(t1,min(tEnd,CLOUD_FAR));
   if(t1<=t0)return vec4(0,0,0,1);
@@ -1249,6 +1310,7 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
     if(t>=t1)break;
     float ds=cloudStep(t,stepScale);
     vec3 p=ro+rd*t;
+    p.y+=earthDrop(t);
     vec3 q=cloudSpace(p);
     // Filter by the pixel, not the step: jittered steps average out across samples.
     float fp=max(t*pixelAngle,ds*.03);
@@ -1256,7 +1318,9 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
     if(body.x<=0.){t+=ds*CLOUD_EMPTY_STRIDE;continue;}
     float d=cloudDetail(q,body,fp);
     if(d>.002){
-      float sigma=d*CLOUD_EXTINCTION;
+      // Cloud lost in the haze is not drawn: far banks thin out to the haze colour of the horizon.
+      float seen=exp(-(RAYLEIGH.g*airPath(ro,rd,t,RAYLEIGH_FALLOFF)+MIE*airPath(ro,rd,t,MIE_FALLOFF))*haze);
+      float sigma=d*CLOUD_EXTINCTION*smoothstep(.04,.45,seen);
       // A hashed start, not the screen-space jitter: that one is correlated between
       // rows, and the light march is noisy enough at low sun to print it as stripes.
       float tau=sunOpticalDepth(p,fract(lightJitter+float(i)*.618))*.75;
@@ -1804,18 +1868,34 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
   sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);
+  // Snow is translucent: light wraps past the terminator, so it softens instead of cutting off.
+  float snowSeen=snowCover*(1.-tree)*(1.-distantWoods*.7);
+  float wrapped=sat((dot(n,sunDir)+.4)/1.4);
+  float diffuse=mix(ndl,wrapped,snowSeen);
   // With the sun low the sky is bright all round and the lit horizon fills the shade, warmer on the sunward side.
   float lowSun=1.-smoothstep(.04,.45,sunDir.y);
   vec3 sunward=normalize(vec3(sunDir.x,0.,sunDir.z)+vec3(1e-4,0.,0.));
   float facing=sat(dot(n,sunward)*.5+.5);
-  vec3 light=sunColor*ndl*sunVis
+  // The sky is not one colour: slopes facing up see the zenith, vertical ones the bright horizon,
+  // so a slope in shade keeps a pale fill instead of going dark. Steep faces also catch light
+  // thrown back from sunlit ground below.
+  float sideways=1.-n.y*n.y;
+  vec3 light=sunColor*diffuse*sunVis
     +skyLight*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
     +bounce*occlusion*(.6-.4*n.y)
-    +horizon*occlusion*lowSun*(.05+.12*facing)*(1.-.5*n.y);
+    +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
+    +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
   vec3 color=albedo*light+albedo*sunColor*backlit*(grassCover*.35+tree*.25)*(1.-snowCover);
+  // Light that enters snow and scatters out: red is absorbed first, so it comes back blue-white,
+  // and it fills the shade side of drifts and the rims of sunlit peaks.
+  float scatterIn=sat(dot(n,sunDir)*.5+.55);
+  color+=albedo*snowSeen*(sunColor*vec3(.3,.58,1.)*sunVis*.16*scatterIn*(1.-.5*ndl)
+    +skyLight*vec3(.55,.85,1.)*occlusion*.12);
   vec3 hv=normalize(sunDir-rd);
-  color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18;
+  // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
+  float glint=smoothstep(.55,.9,volumeNoise(p,.0035,fp).g);
+  color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
   return color;
 }
 
@@ -1891,7 +1971,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
   vec3 color=skyRadiance(rd,dot(rd,sunDir),air);
-  float tWater=rd.y<0.?(waterLevel-ro.y)/rd.y:1e9;
+  float tWater=waterDistance(ro,rd);
   int steps=quality==0?220:quality==1?360:560;
   PlantProbe plants;
   float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
@@ -1902,16 +1982,22 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #endif
   float tEnd=MAX_DIST;
   float open=0.;
+  // How much of the air between the eye and what is seen veils it: all of it for ground and water,
+  // and for the sky only near the horizon, where the view crosses the whole depth of the haze.
+  float veil=1.;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(ro+rd*tHit,rd,tHit,true,plants),ro,rd,tHit,air);
+    color=shadeTerrain(ro+rd*tHit,rd,tHit,true,plants);
     tEnd=tHit;
   }else if(tWater<MAX_DIST){
     // The lake sits under the same air as its shores, so it fades with them.
-    color=aerialPerspective(shadeWater(ro+rd*tWater,rd,tWater,jitter),ro,rd,tWater,air);
+    color=shadeWater(ro+rd*tWater,rd,tWater,jitter);
     tEnd=tWater;
   }else{
     open=1.;
+    veil=1.-smoothstep(.0,.12,rd.y);
   }
+  // One call site for the air, so that the sky's horizon is the colour of the water's far haze.
+  if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
   float depth;
   vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
   color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);

@@ -304,7 +304,9 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     grade: {
       // The slider holds the preset's exposure; a sun moved off the preset's height adds its own compensation.
       exposure: settings.exposure + rig.exposure - preset.exposure,
-      contrast: settings.contrast,
+      contrast: settings.contrast + preset.grade.punch,
+      shadowTint: preset.grade.shadows,
+      highlightTint: preset.grade.highlights,
       saturation: settings.saturation,
       warmth: settings.warmth,
       bloom: settings.bloom,
