@@ -24,7 +24,7 @@ Needs a browser with WebGL2 and the `EXT_color_buffer_float` and `OES_texture_fl
 | Move the sun | Drag in **Sun** mode, or right-drag |
 | New landscape | Dice button or `N` (new seed) |
 | Fine-tune | **Adjust**: relief, erosion, water level, forest, flowers, snow, clouds, haze, film look, camera |
-| Save | **Save JPG**: pick resolution and quality; the frame on screen shows the crop |
+| Save | Camera button in the top bar (or `P`): pick resolution and quality; the frame on screen shows the crop |
 | Other keys | `H` hide UI · `F` fullscreen · `P` save panel · `R` reset view · `Esc` close panels |
 
 The whole view is stored in the URL hash, so you can bookmark or share a scene.

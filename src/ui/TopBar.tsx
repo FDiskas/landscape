@@ -34,9 +34,9 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
       </div>
       <nav className="glass segmented modes" aria-label="Interaction mode">
         {MODES.map(({ id, label, hint, icon: Icon }) => (
-          <button key={id} type="button" title={hint} className={mode === id ? "active" : ""} onClick={() => onMode(id)}>
+          <button key={id} type="button" title={hint} aria-label={label} className={mode === id ? "active" : ""} onClick={() => onMode(id)}>
             <Icon />
-            {label}
+            <span className="mode-label">{label}</span>
           </button>
         ))}
       </nav>
@@ -61,7 +61,7 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
           <button type="button" className="icon-button" title="Share a link" aria-label="Share a link" onClick={onShare}>
             <ShareIcon />
           </button>
-          <button type="button" className="icon-button" title="Fullscreen (F)" aria-label="Fullscreen" onClick={onFullscreen}>
+          <button type="button" className="icon-button fullscreen-button" title="Fullscreen (F)" aria-label="Fullscreen" onClick={onFullscreen}>
             <ExpandIcon />
           </button>
           <button type="button" className="icon-button" title="Hide controls (H)" aria-label="Hide controls" onClick={onHide}>

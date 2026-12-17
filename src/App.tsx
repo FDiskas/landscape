@@ -13,7 +13,7 @@ import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/cata
 import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
 import { ExportPanel } from "./ui/ExportPanel";
-import { DiceIcon, DownloadIcon, SlidersIcon } from "./ui/icons";
+import { DiceIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
 import { ShareDialog } from "./ui/ShareDialog";
 import { TopBar } from "./ui/TopBar";
@@ -207,27 +207,27 @@ export function App() {
               }}
             />
             <span className="divider" />
-            <label className="seed">
-              <span className="picker-label">Seed</span>
-              <input
-                type="number"
-                min={0}
-                max={99999}
-                value={settings.seed}
-                onChange={(event) => changeSeed(Number(event.target.value) || 0)}
-              />
-            </label>
-            <button type="button" className="icon-button" title="New seed (N)" aria-label="New seed" onClick={() => changeSeed(randomSeed())}>
-              <DiceIcon />
-            </button>
+            <div className="seed-group">
+              <label className="seed">
+                <span className="picker-label">Seed</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={99999}
+                  value={settings.seed}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => changeSeed(Number(event.target.value) || 0)}
+                />
+              </label>
+              <button type="button" className="icon-button" title="New seed (N)" aria-label="New seed" onClick={() => changeSeed(randomSeed())}>
+                <DiceIcon />
+              </button>
+            </div>
             <span className="divider" />
-            <button type="button" className={`dock-button${panel === "adjust" ? " active" : ""}`} onClick={() => togglePanel("adjust")}>
+            <button type="button" className={`dock-button${panel === "adjust" ? " active" : ""}`} aria-expanded={panel === "adjust"} onClick={() => togglePanel("adjust")}>
               <SlidersIcon />
               Adjust
-            </button>
-            <button type="button" className={`dock-button accent${panel === "export" ? " active" : ""}`} onClick={() => togglePanel("export")}>
-              <DownloadIcon />
-              Save JPG
             </button>
           </div>
         </footer>

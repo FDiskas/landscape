@@ -363,6 +363,12 @@ button {
   transform: rotate(180deg);
 }
 
+.seed-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .seed {
   display: flex;
   flex-direction: column;
@@ -398,17 +404,6 @@ button {
 .dock-button:hover,
 .dock-button.active {
   background: var(--hover);
-}
-
-.dock-button.accent {
-  color: var(--active-text);
-  background: var(--accent);
-  font-weight: 600;
-}
-
-.dock-button.accent:hover,
-.dock-button.accent.active {
-  background: #ffe0b0;
 }
 
 /* ---------------------------------------------------------------- popovers */
@@ -861,15 +856,50 @@ button {
     display: none;
   }
 
+  .modes {
+    justify-self: start;
+  }
+
   .dock-area {
     left: 10px;
     right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
     transform: none;
   }
 
   .dock {
-    max-width: 100%;
-    overflow-x: auto;
+    align-self: stretch;
+    padding: 6px;
+  }
+
+  .picker {
+    position: static;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .picker-button {
+    width: 100%;
+    gap: 10px;
+  }
+
+  .picker-text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .picker-value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .picker-button .thumb {
+    width: 52px;
+  }
+
+  .dock-button {
+    flex: 1;
+    justify-content: center;
   }
 
   .gallery-popover {
@@ -877,7 +907,9 @@ button {
   }
 
   .picker-popover {
-    width: calc(100vw - 24px);
+    left: 0;
+    right: 0;
+    width: auto;
     grid-template-columns: 1fr;
   }
 
@@ -913,7 +945,91 @@ button {
 }
 
 /* Fingers need a taller grab area than a cursor. */
+/* Phone: the top bar drops the brand and fullscreen (unsupported on iPhone) so the rest fits. */
+@media (max-width: 640px) {
+  .topbar {
+    grid-template-columns: auto 1fr;
+  }
+
+  .brand,
+  .fullscreen-button {
+    display: none;
+  }
+
+  .modes button {
+    padding-inline: 12px;
+  }
+}
+
+@media (max-width: 400px) {
+  .mode-label {
+    display: none;
+  }
+}
+
+/* Narrow screens: two rows. Pickers on top, seed and Adjust below, each a full-size tap target. */
+@media (max-width: 860px) {
+  .dock {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .dock .divider {
+    display: none;
+  }
+
+  .picker {
+    flex-basis: calc(50% - 3px);
+    max-width: calc(50% - 3px);
+  }
+
+  .picker-button .chevron {
+    display: none;
+  }
+
+  .seed-group {
+    flex: 1 1 0;
+    justify-content: space-between;
+    height: 44px;
+    padding-right: 4px;
+    border-radius: 13px;
+    background: var(--hover);
+  }
+
+  .seed {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .seed input {
+    width: 100%;
+  }
+
+  .dock-button {
+    height: 44px;
+    background: var(--hover);
+  }
+
+  .dock-button.active {
+    background: var(--active);
+    color: var(--active-text);
+  }
+
+  .adjust-panel {
+    --dock-clearance: 150px;
+  }
+}
+
 @media (pointer: coarse) {
+  .seed input {
+    font-size: 16px;
+  }
+
+  .icon-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
   .slider input {
     height: 30px;
   }
