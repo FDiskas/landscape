@@ -5,6 +5,7 @@ import {
   fovForAspect,
   type CameraState,
 } from "../engine/camera";
+import { GpuAllocationError } from "../engine/gl";
 import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
 import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { BirdView } from "./birds";
@@ -45,6 +46,9 @@ const PLAY_HISTORY = 16;
 const SETTLE_MS = 200;
 const MAX_DEVICE_PIXEL_RATIO = 2;
 const EXPORT_TILE = 512;
+/** A still the GPU cannot hold is retried at this share of each side, down to the smallest long edge. */
+const STILL_SHRINK = 0.85;
+const STILL_SMALLEST_EDGE = 640;
 const TARGET_FRAME_MS = 50;
 const SUN_DRAG_BEARING = 0.25;
 const SUN_DRAG_ELEVATION = 0.15;
@@ -52,6 +56,18 @@ const SUN_ELEVATION_RANGE = [-8, 75] as const;
 const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+
+/** No still of a useful size fits in the device's graphics memory. */
+export class StillMemoryError extends Error {
+  constructor(cause: GpuAllocationError) {
+    super(
+      "This device ran out of graphics memory while preparing the picture, even at a small size. " +
+        "Close other tabs and apps, then try Draft quality at \u201cThis screen\u201d. " +
+        `(Technical detail: ${cause.message})`,
+    );
+    this.name = "StillMemoryError";
+  }
+}
 
 function exportTiles(width: number, height: number): Region[] {
   const tiles: Region[] = [];
@@ -181,38 +197,74 @@ export class ViewportController {
     const scene = resolveScene(request.settings);
     while (!this.renderer.isReady(scene)) await nextFrame();
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-    const { width, height, samples } = request;
+    this.busy = true;
+    try {
+      this.releasePreviewTarget();
+      const target = this.allocateStillTarget(request.width, request.height);
+      try {
+        return await this.accumulateStill(target, scene, request);
+      } finally {
+        this.renderer.disposeTarget(target);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async accumulateStill(target: AccumulationTarget, scene: ResolvedScene, request: StillRequest): Promise<ImageData> {
+    const { width, height } = target;
+    const { samples } = request;
     const frame: Frame = {
       scene,
       camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
       time: this.clock,
     };
-    this.busy = true;
-    const target = this.renderer.createTarget(width, height);
-    try {
-      const tiles = exportTiles(width, height);
-      const total = tiles.length * samples;
-      let done = 0;
-      let perFrame = 1;
-      for (let sample = 0; sample < samples; sample++) {
-        for (let index = 0; index < tiles.length; ) {
-          const started = performance.now();
-          const end = Math.min(tiles.length, index + perFrame);
-          for (; index < end; index++) this.renderer.accumulate(target, frame, QUALITY.final, tiles[index]);
-          done += perFrame;
-          request.onProgress?.(Math.min(1, done / total));
-          await nextFrame();
-          if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-          const elapsed = performance.now() - started;
-          perFrame = elapsed < TARGET_FRAME_MS ? perFrame + 1 : Math.max(1, perFrame - 1);
-        }
-        this.renderer.completeSample(target);
+    const tiles = exportTiles(width, height);
+    const total = tiles.length * samples;
+    let done = 0;
+    let perFrame = 1;
+    for (let sample = 0; sample < samples; sample++) {
+      for (let index = 0; index < tiles.length; ) {
+        const started = performance.now();
+        const end = Math.min(tiles.length, index + perFrame);
+        for (; index < end; index++) this.renderer.accumulate(target, frame, QUALITY.final, tiles[index]);
+        done += perFrame;
+        request.onProgress?.(Math.min(1, done / total));
+        await nextFrame();
+        if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        const elapsed = performance.now() - started;
+        perFrame = elapsed < TARGET_FRAME_MS ? perFrame + 1 : Math.max(1, perFrame - 1);
       }
-      const image = this.renderer.readImage(target, frame);
-      return request.decorate ? decorated(image, (context) => request.decorate?.(context, this.viewOf(frame, width, height))) : image;
-    } finally {
-      this.renderer.disposeTarget(target);
-      this.busy = false;
+      this.renderer.completeSample(target);
+    }
+    const image = this.renderer.readImage(target, frame);
+    return request.decorate ? decorated(image, (context) => request.decorate?.(context, this.viewOf(frame, width, height))) : image;
+  }
+
+  /** Frees the preview's textures so a large still has the whole GPU budget; the next frame makes a new one. */
+  private releasePreviewTarget(): void {
+    if (this.target) this.renderer.disposeTarget(this.target);
+    this.target = null;
+    this.targetKey = "";
+  }
+
+  /**
+   * Reserves the textures of a still. When the GPU cannot hold them, tries again
+   * a little smaller, so the render finishes at the largest size this device
+   * allows. The returned target's size says which size that was.
+   */
+  private allocateStillTarget(requestedWidth: number, requestedHeight: number): AccumulationTarget {
+    let width = requestedWidth;
+    let height = requestedHeight;
+    for (;;) {
+      try {
+        return this.renderer.createStillTarget(width, height);
+      } catch (problem) {
+        if (!(problem instanceof GpuAllocationError)) throw problem;
+        const smaller = { width: Math.floor(width * STILL_SHRINK), height: Math.floor(height * STILL_SHRINK) };
+        if (Math.max(smaller.width, smaller.height) < STILL_SMALLEST_EDGE) throw new StillMemoryError(problem);
+        ({ width, height } = smaller);
+      }
     }
   }
 

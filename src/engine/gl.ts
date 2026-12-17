@@ -117,6 +117,21 @@ export function drawFullscreenTriangle(gl: WebGL2RenderingContext): void {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
+/** The GPU refused to allocate or attach a render target, in practice because it ran out of memory. */
+export class GpuAllocationError extends Error {
+  constructor(
+    readonly framebufferStatus: number,
+    readonly glError: number,
+  ) {
+    super(`The GPU could not set up a render target (framebuffer status 0x${framebufferStatus.toString(16)}, GL error 0x${glError.toString(16)}).`);
+    this.name = "GpuAllocationError";
+  }
+}
+
+function discardPendingErrors(gl: WebGL2RenderingContext): void {
+  while (gl.getError() !== gl.NO_ERROR);
+}
+
 interface TextureOptions {
   readonly internalFormat: number;
   readonly width: number;
@@ -134,7 +149,13 @@ export function createTexture2D(gl: WebGL2RenderingContext, options: TextureOpti
   const wrap = options.repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
   const levels = options.mipmaps ? mipLevelCount(options.width, options.height) : 1;
   gl.bindTexture(gl.TEXTURE_2D, texture);
+  discardPendingErrors(gl);
   gl.texStorage2D(gl.TEXTURE_2D, levels, options.internalFormat, options.width, options.height);
+  const allocationError = gl.getError();
+  if (allocationError === gl.OUT_OF_MEMORY) {
+    gl.deleteTexture(texture);
+    throw new GpuAllocationError(0, allocationError);
+  }
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, options.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
@@ -148,7 +169,10 @@ export function createFramebuffer(gl: WebGL2RenderingContext, texture: WebGLText
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
   const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error("This GPU cannot render to a float texture.");
+  if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    gl.deleteFramebuffer(framebuffer);
+    throw new GpuAllocationError(status, gl.getError());
+  }
   return framebuffer;
 }
 

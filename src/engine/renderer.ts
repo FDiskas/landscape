@@ -6,6 +6,7 @@ import {
   createProgram,
   createTexture2D,
   drawFullscreenTriangle,
+  GpuAllocationError,
   type ShaderProgram,
   type UniformValues,
 } from "./gl";
@@ -39,6 +40,8 @@ export interface AccumulationTarget {
   readonly height: number;
   readonly textures: readonly [WebGLTexture, WebGLTexture];
   readonly framebuffers: readonly [WebGLFramebuffer, WebGLFramebuffer];
+  /** Reserved up front by `createStillTarget`, so a long render cannot fail at its last step. */
+  readonly readback?: RenderTexture;
   samples: number;
 }
 
@@ -253,20 +256,74 @@ export class LandscapeRenderer {
 
   createTarget(width: number, height: number): AccumulationTarget {
     const gl = this.gl;
-    const make = () => createTexture2D(gl, { internalFormat: gl.RGBA16F, width, height, mipmaps: true });
-    const textures = [make(), make()] as const;
-    return {
-      width,
-      height,
-      textures,
-      framebuffers: [createFramebuffer(gl, textures[0]), createFramebuffer(gl, textures[1])],
-      samples: 0,
-    };
+    const textures: WebGLTexture[] = [];
+    try {
+      for (let index = 0; index < 2; index++) {
+        textures.push(createTexture2D(gl, { internalFormat: gl.RGBA16F, width, height, mipmaps: true }));
+      }
+      const [first, second] = textures as [WebGLTexture, WebGLTexture];
+      return {
+        width,
+        height,
+        textures: [first, second],
+        framebuffers: [createFramebuffer(gl, first), createFramebuffer(gl, second)],
+        samples: 0,
+      };
+    } catch (problem) {
+      for (const texture of textures) gl.deleteTexture(texture);
+      throw problem;
+    }
+  }
+
+  /**
+   * A target for a still: the accumulation pair plus the RGBA8 readback, each
+   * cleared once so the GPU commits its memory now. Throws `GpuAllocationError`
+   * when the device cannot hold them.
+   */
+  createStillTarget(width: number, height: number): AccumulationTarget {
+    const gl = this.gl;
+    const target = this.createTarget(width, height);
+    let still = target;
+    try {
+      const texture = createTexture2D(gl, { internalFormat: gl.RGBA8, width, height });
+      const readback = { texture, framebuffer: this.framebufferOrDispose(texture) };
+      still = { ...target, readback };
+      this.commitMemory([...target.framebuffers, readback.framebuffer]);
+      return still;
+    } catch (problem) {
+      this.disposeTarget(still);
+      throw problem;
+    }
+  }
+
+  private framebufferOrDispose(texture: WebGLTexture): WebGLFramebuffer {
+    try {
+      return createFramebuffer(this.gl, texture);
+    } catch (problem) {
+      this.gl.deleteTexture(texture);
+      throw problem;
+    }
+  }
+
+  /** Some GPUs reserve texture memory lazily. Drawing to every target makes a shortfall show now. */
+  private commitMemory(framebuffers: readonly WebGLFramebuffer[]): void {
+    const gl = this.gl;
+    for (const framebuffer of framebuffers) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (gl.getError() === gl.OUT_OF_MEMORY) throw new GpuAllocationError(0, gl.OUT_OF_MEMORY);
   }
 
   disposeTarget(target: AccumulationTarget): void {
     for (const texture of target.textures) this.gl.deleteTexture(texture);
     for (const framebuffer of target.framebuffers) this.gl.deleteFramebuffer(framebuffer);
+    if (target.readback) {
+      this.gl.deleteTexture(target.readback.texture);
+      this.gl.deleteFramebuffer(target.readback.framebuffer);
+    }
   }
 
   /** Adds one jittered sample. With regions, call once per region, then `completeSample`. */
@@ -333,13 +390,12 @@ export class LandscapeRenderer {
     drawFullscreenTriangle(gl);
   }
 
-  /** Resolves into an RGBA8 texture and reads it back top row first. */
+  /** Resolves into the target's RGBA8 readback (see `createStillTarget`) and reads it back top row first. */
   readImage(target: AccumulationTarget, frame: Frame): ImageData {
     const gl = this.gl;
-    const { width, height } = target;
-    const texture = createTexture2D(gl, { internalFormat: gl.RGBA8, width, height });
-    const framebuffer = createFramebuffer(gl, texture);
-    this.resolve(target, frame, { framebuffer, width, height });
+    const { width, height, readback } = target;
+    if (!readback) throw new Error("readImage needs a target made by createStillTarget.");
+    this.resolve(target, frame, { framebuffer: readback.framebuffer, width, height });
     const pixels = new Uint8ClampedArray(width * height * 4);
     const row = width * 4;
     const chunkRows = Math.max(1, Math.floor((16 * 1024 * 1024) / row));
@@ -352,8 +408,6 @@ export class LandscapeRenderer {
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(framebuffer);
-    gl.deleteTexture(texture);
     return new ImageData(pixels, width, height);
   }
 

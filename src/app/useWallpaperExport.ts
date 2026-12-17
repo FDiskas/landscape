@@ -21,9 +21,9 @@ export interface ExportJob {
 
 const DEFAULT_QUALITY_INDEX = 1;
 
-function fileName(settings: SceneSettings, option: ResolutionOption): string {
+function fileName(settings: SceneSettings, size: { readonly width: number; readonly height: number }): string {
   const place = LANDSCAPES[settings.landscape].name.toLowerCase().replace(/\s+/g, "-");
-  return `landscape-${place}-${settings.lighting}-${settings.seed}-${option.width}x${option.height}.jpg`;
+  return `landscape-${place}-${settings.lighting}-${settings.seed}-${size.width}x${size.height}.jpg`;
 }
 
 /** What a wallpaper shows: the scene, the view and what is drawn over the render. */
@@ -59,7 +59,7 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
         decorate,
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
-      downloadBlob(await encodeJpeg(image), fileName(settings, target));
+      downloadBlob(await encodeJpeg(image), fileName(settings, image));
     } catch (problem) {
       if (!abort.signal.aborted) setError(problem instanceof Error ? problem.message : String(problem));
     } finally {
