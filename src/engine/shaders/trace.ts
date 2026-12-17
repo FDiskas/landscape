@@ -14,10 +14,11 @@ const TRACE = /* glsl */ `
 ${COMMON}
 ${ACCUMULATION_CODEC}
 ${CUBIC_SAMPLE}
-uniform sampler2D heightTex, surfaceTex, shadowTex, history;
+uniform sampler2D heightTex, surfaceTex, shadowTex, history, blueNoiseTex;
 uniform sampler3D noiseTex;
 uniform vec2 resolution, subpixel;
 uniform float sequence, blend;
+uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform float tanHalfFov;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
@@ -2602,6 +2603,23 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #endif
 }
 
+/**
+ * A pixel's blue-noise threshold in [0,1): neighbours get unrelated values with no clumps, so the error of a
+ * jittered read shows as fine grain instead of blotches. The 128 px table repeats, but each tile is mirrored,
+ * transposed and shifted by its own hash, so no tile pattern shows. "shift" picks an independent copy for a
+ * different decision at the same pixel.
+ */
+float blueNoise(ivec2 pixel,ivec2 shift){
+  ivec2 p=pixel+shift;
+  vec3 r=hashCell(ivec3(p>>7,5),41u);
+  ivec2 q=p&127;
+  if(r.x>.5)q.x=127-q.x;
+  if(r.y>.5)q.y=127-q.y;
+  if(r.z>.5)q=q.yx;
+  q=(q+ivec2(fract(r.xy*7.13)*128.))&127;
+  return (texelFetch(blueNoiseTex,q,0).r*255.+.5)/256.;
+}
+
 void main(){
   pixelAngle=2.*tanHalfFov/resolution.y;
   vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
@@ -2609,7 +2627,10 @@ void main(){
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);
-  voxelDither=noise-.5;
+  // The cloud noise is read at a point shifted by this much, a different shift in every sample, so the
+  // trilinear texels of the volume average out. Blue noise keeps neighbouring pixels from drawing alike.
+  ivec2 pixel=ivec2(gl_FragCoord.xy);
+  voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
   lightJitter=fract(noise.x*13.7+noise.y);
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));

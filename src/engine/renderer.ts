@@ -23,6 +23,7 @@ import {
   EROSION_SEED,
   EROSION_STEP,
 } from "./shaders/bake";
+import { BLUE_NOISE_BASE64, BLUE_NOISE_SIZE } from "./shaders/blueNoiseTable";
 import { FINISH } from "./shaders/finish";
 import { traceShader } from "./shaders/trace";
 
@@ -55,7 +56,7 @@ export interface Frame {
 
 const UNIT = {
   height: 0, surface: 1, shadow: 2, noise: 3, history: 4, image: 5,
-  bakeSource: 6, bakeEroded: 7, bakeOriginal: 8,
+  bakeSource: 6, bakeEroded: 7, bakeOriginal: 8, blueNoise: 9,
 } as const;
 const TILE_KM = 48;
 const HEIGHTMAP_SIZE = 2048;
@@ -134,6 +135,7 @@ export class LandscapeRenderer {
   private readonly tracePrograms = new Map<CrownModel, ShaderProgram>();
   private readonly terrain: TerrainTextures;
   private readonly noiseVolume: WebGLTexture;
+  private readonly blueNoiseTable: WebGLTexture;
   private readonly heightProbe = new Float32Array(PROBE_SIZE * PROBE_SIZE * 4);
   private terrainKey = "";
   private shadowKey = "";
@@ -158,6 +160,7 @@ export class LandscapeRenderer {
     };
     this.terrain = this.createTerrainTextures();
     this.noiseVolume = this.bakeNoiseVolume();
+    this.blueNoiseTable = this.uploadBlueNoiseTable();
   }
 
   static create(canvas: HTMLCanvasElement): LandscapeRenderer {
@@ -348,6 +351,8 @@ export class LandscapeRenderer {
       surfaceTex: UNIT.surface,
       shadowTex: UNIT.shadow,
       noiseTex: UNIT.noise,
+      blueNoiseTex: UNIT.blueNoise,
+      blueSequence: [(sample * 0.8191725134) % 1, (sample * 0.6710436067) % 1, (sample * 0.5497004779) % 1],
       history: UNIT.history,
       accumQuantized: this.accumQuantized,
       resolution: [target.width, target.height],
@@ -460,6 +465,7 @@ export class LandscapeRenderer {
     bindTexture(gl, UNIT.surface, gl.TEXTURE_2D, this.terrain.surface);
     bindTexture(gl, UNIT.shadow, gl.TEXTURE_2D, this.terrain.shadow);
     bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
+    bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
   }
 
   private createTerrainTextures(): TerrainTextures {
@@ -607,6 +613,15 @@ export class LandscapeRenderer {
         texSize: [size, size],
       }),
     );
+  }
+
+  /** The blue-noise sampling table (see `generate-blue-noise.ts`), one byte per texel, read with texelFetch. */
+  private uploadBlueNoiseTable(): WebGLTexture {
+    const gl = this.gl;
+    const thresholds = Uint8Array.from(atob(BLUE_NOISE_BASE64), (character) => character.charCodeAt(0));
+    const texture = createTexture2D(gl, { internalFormat: gl.R8, width: BLUE_NOISE_SIZE, height: BLUE_NOISE_SIZE, repeat: true });
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BLUE_NOISE_SIZE, BLUE_NOISE_SIZE, gl.RED, gl.UNSIGNED_BYTE, thresholds);
+    return texture;
   }
 
   private bakeNoiseVolume(): WebGLTexture {

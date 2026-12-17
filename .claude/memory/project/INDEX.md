@@ -2,3 +2,4 @@
 - [volumetric-foliage-trial](volumetric-foliage-trial.md) — Solid/Volume crowns setting via #ifdef FOLIAGE_VOLUME; volume slower; directive-in-comment gotcha; bake to 3D texture for a gain. tags: trees, foliage, volume, crowns
 - [renderer-gotchas](renderer-gotchas.md) — keep water surface shading, share one haze model; erosion/tree/cloud/grass/rock pitfalls; marched valley fog; bird size rule; banding causes; dev server :3000; headless Chrome test; Cloud Lab credit. tags: webgl, glsl, erosion, clouds, testing
 - [export-gpu-memory](export-gpu-memory.md) — phone export error was GPU memory, not float format; still targets reserved up front and shrunk; headless test recipe. tags: export, phone, framebuffer, memory
+- [blue-noise-sampling](blue-noise-sampling.md) — 128x128 blue-noise table, used only for cloud voxel dither; rejected placements (water tilt, jitter, light, sub-pixel); f16 bias at high spp; A/B method. tags: noise, sampling, clouds, water, test
