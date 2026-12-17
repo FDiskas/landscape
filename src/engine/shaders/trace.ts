@@ -1796,12 +1796,16 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
   float d=foliageDistance(view);
   vec3 p=ro+rd*d;
   float ground=groundHeight(p.xz,d);
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p)*plants.shade;
+  // Same sky as the solid crowns and the ground: under cloud the whole overcast dome is the light, not the
+  // clear zenith's skylight alone, which left volume crowns near-black against the lit slopes behind them.
+  float cover=cloudShadow(p);
+  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cover*plants.shade;
+  vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);
   float occlusion=surfaceAt(p.xz).z*mix(1.,.6,lowness);
   float mu=dot(rd,sunDir);
   vec3 light=sunColor*sunVis*(view.reflects*(.8-.4*mu)+view.glows*pow(sat(mu),3.))
-    +view.skyLit*occlusion*(skyLight*.9+bounce*.35);
+    +view.skyLit*occlusion*(sky*1.1+bounce*.4);
   AirLayer a=airBetween(ro,rd,d,air);
   return light*a.transmit+a.glow*(1.-view.transmittance);
 }
@@ -2439,13 +2443,21 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #ifdef FOLIAGE_VOLUME
   FoliageView leaves=plants.view;
   vec3 foliage=foliageSeen(leaves)?foliageLight(ro,rd,plants,air):vec3(0);
-  if(leaves.transmittance<=0.)return vec4(foliage,0);
+  // Fully hidden behind foliage: nothing behind it is shaded, but the fog in front of it still is.
+  bool hidden=leaves.transmittance<=0.;
 #endif
   float tEnd=MAX_DIST;
   float open=0.;
   // How much of the air between the eye and what is seen veils it: all of it for ground and water,
   // and for the sky only near the horizon, where the view crosses the whole depth of the haze.
   float veil=1.;
+#ifdef FOLIAGE_VOLUME
+  if(hidden){
+    color=vec3(0);
+    tEnd=foliageDistance(leaves);
+    veil=0.;
+  }else
+#endif
   if(tHit>0.){
     color=shadeTerrain(ro+rd*tHit,rd,tHit,true,plants);
     tEnd=tHit;
@@ -2460,7 +2472,12 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   // One call site for the air, so that the sky's horizon is the colour of the water's far haze.
   if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
   float depth;
-  vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
+  vec4 cloud=vec4(0,0,0,1);
+  depth=tEnd;
+#ifdef FOLIAGE_VOLUME
+  if(!hidden)
+#endif
+  cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
   color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);
   // Where cloud veils the sun, its light scatters in the cloud itself: a round glare that does not follow the cloud's
   // holes, so the sun reads as a disc behind thin cloud and not as a blob in the shape of the gap it shines through.
@@ -2471,14 +2488,21 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   }
   // The fog lies low, in front of the clouds.
   float fogDepthKm;
+#ifndef FOLIAGE_VOLUME
   vec4 mist=traceFog(ro,rd,tEnd,air,fogDepthKm);
   color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
   float clear=open*cloud.a*mist.a;
-#ifndef FOLIAGE_VOLUME
   return vec4(color,clear);
 #else
-  // The modelled trees are near, so their foliage lies in front of the fog and the clouds.
-  return vec4(foliage+color*leaves.transmittance,clear*leaves.transmittance);
+  // The modelled trees are near, in front of the clouds, but they stand in the valley fog like everything else:
+  // the fog in front of the crowns veils them too. One march, ended at the crowns where they are seen (what shows
+  // through their gaps is then veiled only that far, a small share of the pixel).
+  float fogEnd=foliageSeen(leaves)?min(tEnd,foliageDistance(leaves)):tEnd;
+  vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
+  vec3 behind=color*leaves.transmittance*mist.a;
+  vec3 veiled=(foliage*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air));
+  float clear=open*cloud.a*mist.a;
+  return vec4(veiled+behind,clear*leaves.transmittance);
 #endif
 }
 
