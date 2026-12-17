@@ -2094,7 +2094,8 @@ vec3 waterNormal(vec2 xz,float t){
   // swirls that a position-dependent rotation would cause. The surface also alternates between calm and gusty
   // patches a few hundred metres across.
   float gust=smoothstep(.25,.65,planarNoise(xz,.7,.93,fp*.4).g);
-  float strength=ripples*(.25+.75*exp(-t*.08))*mix(.6,1.3,gust);
+  // Far off, ripples this fine only alias into speckle: the surface calms toward the horizon.
+  float strength=ripples*(.25+.75*exp(-t*.08))*mix(.6,1.3,gust)*mix(1.,.5,smoothstep(.6,4.,t));
   vec2 slope=vec2(0);
   float tile=.11,amp=1.;
   for(int i=0;i<3;i++){
