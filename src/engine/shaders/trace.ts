@@ -1829,6 +1829,47 @@ vec3 grassBlades(vec3 p,vec3 rd,vec3 n,float sward,float density){
   return vec3(0);
 }
 
+// ---------------------------------------------------------------- hillside structure
+/** Share of a noise feature that a pixel footprint still resolves: all of it until a pixel spans a twentieth of the tile, none past a fifth. */
+float resolvedAt(float fp,float tile){return 1.-smoothstep(tile*.05,tile*.2,fp);}
+
+/** Slope (d height / d xz) of one octave of ground relief with the given tile (km) and strength, at the pixel's own scale. */
+vec2 reliefSlope(vec2 xz,float tile,float layer,float fp,float strength){
+  float e=max(tile/VOLUME_TEXELS,fp);
+  float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+  float h0=textureLod(noiseTex,vec3(xz/tile,layer),lod).g;
+  float hx=textureLod(noiseTex,vec3((xz+vec2(e,0))/tile,layer),lod).g;
+  float hz=textureLod(noiseTex,vec3((xz+vec2(0,e))/tile,layer),lod).g;
+  return vec2(hx-h0,hz-h0)/e*tile*strength*resolvedAt(fp,tile);
+}
+
+/** What the middle scale adds to a hillside: lushness (+) or dryness (-), exposed rock, cavity shade and relief slope. */
+struct Hillside{float lush;float rock;float cavity;vec2 slope;};
+
+/**
+ * The middle scale, 15 to 300 m, which neither the baked normals (23 m texels) nor the sward noise (6 m
+ * tussocks, gone by 400 m) reach, so that hills read as smooth painted forms. Form decides where things
+ * go (hollows and drains are lush, ribs and shoulders dry and stony); noise only breaks that up into
+ * patches. Each scale fades with the pixel footprint to its mean, so nothing shimmers or repeats.
+ */
+Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief){
+  vec4 broadPatch=planarNoise(xz,.55,.47,fp);
+  vec4 pocket=planarNoise(xz,.11,.65,fp);
+  float resolvedPockets=resolvedAt(fp,.11);
+  float hollow=sat(drainage*1.5-convex*.8);
+  float rib=sat(convex*1.1+(1.-upness)*1.2-.2);
+  // Flat meadow has no form to follow, and noise alone there reads as moss blobs: the noise terms keep a fraction.
+  float hilly=1.-smoothstep(.9,.985,upness);
+  float noisy=.25+.75*hilly;
+  Hillside h;
+  h.lush=(hollow-rib*.9)*.3+((broadPatch.g-.47)*.9+(pocket.g-.47)*.45*resolvedPockets)*noisy;
+  h.rock=sat(rib*.8+((broadPatch.b-.5)*.9+(pocket.g-.5)*.7*resolvedPockets)*noisy-.25);
+  h.cavity=(pocket.g-.47)*resolvedPockets*hilly;
+  h.slope=vec2(0);
+  if(relief)h.slope=(reliefSlope(xz,.45,.53,fp,.1)+reliefSlope(xz,.11,.59,fp,.08)+reliefSlope(xz,.028,.69,fp,.06))*(.2+.8*hilly);
+  return h;
+}
+
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
 vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants){
   if(plants.struck)return shadeVegetation(p,rd,plotAt(p.xz,footprintDistance),plants);
@@ -1850,9 +1891,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec4 broad=planarNoise(xz,1.9,.43,fp);
   vec4 fine=planarNoise(xz,.21,.77,fp);
   float rel=ground-waterLevel;
+  // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
+  Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed);
+  float aboveWater=smoothstep(0.,.004,rel);
+  n=normalize(vec3(n.x-hill.slope.x*n.y*aboveWater,n.y,n.z-hill.slope.y*n.y*aboveWater));
 
   // Grass holds on gentle and concave ground, broken by rock where the slope steepens.
-  float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08;
+  float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1;
   float grassCover=smoothstep(.76,.86,nBase.y+patchy+drainage*.14-convex*.18)*smoothstep(0.,.003,rel);
   // Scree collects in hollows below steep faces.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
@@ -1888,8 +1933,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 albedo=mix(rock,gravel,scree);
   float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
   Sward sward=swardField(xz,fp,drainage,broad);
+  sward.green=sat(sward.green+hill.lush);
   vec3 grass=grassAlbedo(sward,xz,fp,ground,alpine,broad,fine);
-  ao*=mix(1.,.6+.4*sward.density,grassCover);
+  ao*=mix(1.,(.6+.4*sward.density)*(1.+hill.cavity*.6),grassCover);
   // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
   if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
   float swardShade=1.;
