@@ -1954,7 +1954,7 @@ struct Hillside{float lush;float rock;float cavity;vec2 slope;};
  * go (hollows and drains are lush, ribs and shoulders dry and stony); noise only breaks that up into
  * patches. Each scale fades with the pixel footprint to its mean, so nothing shimmers or repeats.
  */
-Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief){
+Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief,vec2 fall){
   vec4 broadPatch=planarNoise(xz,.55,.47,fp);
   vec4 pocket=detailNoise(xz,.11,.65,fp);
   float resolvedPockets=resolvedAt(fp,.11);
@@ -1968,7 +1968,22 @@ Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool
   h.rock=sat(rib*.8+((broadPatch.b-.5)*.9+(pocket.g-.5)*.7*resolvedPockets)*noisy-.25);
   h.cavity=(pocket.g-.47)*resolvedPockets*hilly;
   h.slope=vec2(0);
-  if(relief)h.slope=(reliefSlope(xz,.45,.53,fp,.1)+reliefSlope(xz,.11,.59,fp,.08)+reliefSlope(xz,.028,.69,fp,.06))*(.2+.8*hilly);
+  if(relief){
+    h.slope=(reliefSlope(xz,.45,.53,fp,.1)+reliefSlope(xz,.11,.59,fp,.08)+reliefSlope(xz,.028,.69,fp,.06))*(.2+.8*hilly);
+    // Gullies and ribs that the 23 m texels cannot hold: ridged noise stretched along the fall line (about 4.5 times
+    // longer than wide), so water-cut channels run straight down a flank at every distance the pixel still resolves.
+    vec2 across=vec2(-fall.y,fall.x);
+    float tile=.085;
+    float e=max(tile/VOLUME_TEXELS*1.5,fp*.7);
+    vec2 g=vec2(dot(xz,across),dot(xz,fall)*.22);
+    float g0=1.-abs(detailNoise(g,tile,.73,fp).g*2.-1.);
+    float ga=1.-abs(detailNoise(g+vec2(e,0),tile,.73,fp).g*2.-1.);
+    float gl=1.-abs(detailNoise(g+vec2(0,e),tile,.73,fp).g*2.-1.);
+    vec2 d=vec2(ga-g0,gl-g0)/e*tile*.07;
+    float steep=sat((1.-upness)*5.)*(1.-sat((1.-upness-.55)*4.));
+    h.slope+=(across*d.x+fall*d.y*.22)*steep*resolvedAt(fp,tile);
+    h.cavity-=(g0-.5)*steep*.5*resolvedAt(fp,tile);
+  }
   return h;
 }
 
@@ -1999,7 +2014,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float bankRise=sqrt(max(1.-nBase.y*nBase.y,0.))/max(nBase.y,.2);
   float shoreRel=rel*SHORE_BANK/max(bankRise,.04);
   // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
-  Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed);
+  Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed,normalize(nBase.xz+vec2(1e-4)));
   float aboveWater=smoothstep(0.,.004,rel);
   n=normalize(vec3(n.x-hill.slope.x*n.y*aboveWater,n.y,n.z-hill.slope.y*n.y*aboveWater));
 
@@ -2137,7 +2152,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   ao*=mix(1.,woodsAo,distantWoods);
   albedo=mix(albedo,foliage*mix(.6,1.2,within)*clumps,tree);
   float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree);
-  albedo=mix(albedo,vec3(.8,.84,.9),snowCover*(1.-tree)*(1.-distantWoods*.7));
+  // Snow thins to a dirty edge: grit and meltwater darken it where the cover is thin, never a clean white cut-off.
+  float thin=1.-smoothstep(.35,.95,snowCover);
+  vec3 snowColour=mix(vec3(.8,.84,.9),mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
+  albedo=mix(albedo,snowColour,snowCover*(1.-tree)*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);
   float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cover;
