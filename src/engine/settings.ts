@@ -4,6 +4,7 @@ import {
   type CrownModel,
   type LandscapeId,
   type LightingId,
+  type LightingRig,
   type Vec3,
 } from "./catalog";
 import type { UniformValues } from "./gl";
@@ -100,6 +101,77 @@ export const SLIDER_GROUPS: readonly SliderGroup[] = [
   },
 ];
 
+
+// ---------------------------------------------------------------- the sun's path
+/**
+ * How the light changes as the sun climbs or sinks. The presets stand for moods
+ * (pastel dawn, storm); the sun's height decides how red its beam is, how deep the
+ * sky, how bright the exposure. Each preset keeps its own character: its colours are
+ * scaled by how the clear-sky ramp changes between the preset's sun height and the new one.
+ */
+type SkyKey = Pick<LightingRig, "zenith" | "horizon" | "below" | "direct" | "sky" | "bounce" | "mist" | "halo" | "cirrus" | "stars" | "exposure">;
+
+const scaled = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
+
+/** Late twilight, with the sun well below the horizon: the beam is gone and the sky nearly dark. */
+const TWILIGHT: SkyKey = {
+  zenith: scaled(LIGHTING.bluehour.zenith, 0.3), horizon: scaled(LIGHTING.bluehour.horizon, 0.28),
+  below: scaled(LIGHTING.bluehour.below, 0.35), direct: scaled(LIGHTING.bluehour.direct, 0.02),
+  sky: scaled(LIGHTING.bluehour.sky, 0.3), bounce: scaled(LIGHTING.bluehour.bounce, 0.35),
+  mist: 0.8, halo: 0.25, cirrus: 0.3, stars: 0.8, exposure: 1.3,
+};
+
+const SUN_RAMP: readonly { readonly elevation: number; readonly key: SkyKey }[] = [
+  { elevation: -10, key: TWILIGHT },
+  { elevation: -4, key: LIGHTING.bluehour },
+  { elevation: 2, key: LIGHTING.sunset },
+  { elevation: 7, key: LIGHTING.golden },
+  { elevation: 24, key: LIGHTING.morning },
+  { elevation: 55, key: LIGHTING.noon },
+];
+
+const COLOUR_KEYS = ["zenith", "horizon", "below", "direct", "sky", "bounce"] as const;
+const MIN_CHANNEL = 1e-4;
+
+function rampAt(elevation: number) {
+  const first = SUN_RAMP[0]!, last = SUN_RAMP[SUN_RAMP.length - 1]!;
+  const e = Math.min(last.elevation, Math.max(first.elevation, elevation));
+  let hi = SUN_RAMP.findIndex((step) => step.elevation >= e);
+  if (hi <= 0) hi = 1;
+  const a = SUN_RAMP[hi - 1]!, b = SUN_RAMP[hi]!;
+  const f0 = (e - a.elevation) / (b.elevation - a.elevation);
+  const f = f0 * f0 * (3 - 2 * f0);
+  const colour = (k: (typeof COLOUR_KEYS)[number]): Vec3 =>
+    [0, 1, 2].map((i) => Math.exp(Math.log(Math.max(a.key[k][i]!, MIN_CHANNEL)) * (1 - f) + Math.log(Math.max(b.key[k][i]!, MIN_CHANNEL)) * f)) as unknown as Vec3;
+  const lerp = (x: number, y: number) => x + (y - x) * f;
+  return {
+    zenith: colour("zenith"), horizon: colour("horizon"), below: colour("below"),
+    direct: colour("direct"), sky: colour("sky"), bounce: colour("bounce"),
+    mist: lerp(a.key.mist, b.key.mist), halo: lerp(a.key.halo, b.key.halo), cirrus: lerp(a.key.cirrus, b.key.cirrus),
+    stars: lerp(a.key.stars, b.key.stars), exposure: lerp(a.key.exposure, b.key.exposure),
+  };
+}
+
+/** The preset's light with the sun at another height. Moonlight stays as it is. */
+export function rigAtElevation(rig: LightingRig, elevation: number): LightingRig {
+  if (Math.abs(elevation - rig.elevation) < 1e-6 || rig.stars >= 1) return { ...rig, elevation };
+  const from = rampAt(rig.elevation), to = rampAt(elevation);
+  const colour = (k: (typeof COLOUR_KEYS)[number]): Vec3 =>
+    [0, 1, 2].map((i) => rig[k][i]! * (to[k][i]! / Math.max(from[k][i]!, MIN_CHANNEL))) as unknown as Vec3;
+  const ratio = (x: number, a: number, b: number) => x * (b / Math.max(a, 1e-3));
+  return {
+    ...rig,
+    elevation,
+    zenith: colour("zenith"), horizon: colour("horizon"), below: colour("below"),
+    direct: colour("direct"), sky: colour("sky"), bounce: colour("bounce"),
+    mist: ratio(rig.mist, from.mist, to.mist),
+    halo: ratio(rig.halo, from.halo, to.halo),
+    cirrus: ratio(rig.cirrus, from.cirrus, to.cirrus),
+    stars: Math.max(rig.stars, to.stars - from.stars),
+    exposure: rig.exposure + to.exposure - from.exposure,
+  };
+}
+
 const NEUTRAL_ADJUSTMENTS = {
   relief: 1, erosion: 1, water: 0, snow: 1, greenery: 1, forest: 1, flowers: 1,
   ripples: 0.3, haze: 1, fogHeight: 0.15, cloudHeight: 0, contrast: 0.12, saturation: 1.05, warmth: 0, bloom: 1, grain: 0.3, vignette: 0.35,
@@ -171,7 +243,8 @@ const BASIN_CENTER = [0, 0] as const;
 
 export function resolveScene(settings: SceneSettings): ResolvedScene {
   const land = LANDSCAPES[settings.landscape];
-  const rig = LIGHTING[settings.lighting];
+  const preset = LIGHTING[settings.lighting];
+  const rig = rigAtElevation(preset, settings.elevation);
   const reliefKm = land.shape.reliefKm * settings.relief;
   const peakKm = reliefKm * (1 + land.shape.ringHeight);
   const waterLevel = reliefKm * (land.waterFraction + settings.water * WATER_STEP);
@@ -229,8 +302,11 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       cloudCoverage: settings.clouds,
     },
     grade: {
-      exposure: settings.exposure,
-      contrast: settings.contrast,
+      // The slider holds the preset's exposure; a sun moved off the preset's height adds its own compensation.
+      exposure: settings.exposure + rig.exposure - preset.exposure,
+      contrast: settings.contrast + preset.grade.punch,
+      shadowTint: preset.grade.shadows,
+      highlightTint: preset.grade.highlights,
       saturation: settings.saturation,
       warmth: settings.warmth,
       bloom: settings.bloom,

@@ -426,25 +426,110 @@ button {
   gap: 4px;
 }
 
+/* ---------------------------------------------------------------- adjust panel */
+
 .adjust-panel {
-  width: min(980px, calc(100vw - 40px));
-  max-height: calc(100dvh - 220px);
+  --dock-clearance: 116px;
+  position: absolute;
+  padding: 14px 16px 16px;
   overflow: auto;
+  transition: opacity 0.2s ease, background 0.2s ease, backdrop-filter 0.2s ease, box-shadow 0.2s ease;
 }
 
-.panel-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 10px 22px;
+.adjust-panel .panel-head {
+  gap: 8px;
 }
 
-.slider-group h3 {
-  margin: 4px 0 8px;
+.adjust-panel .panel-actions {
+  gap: 2px;
+}
+
+.adjust-panel .text-button {
+  padding: 6px 7px;
+  white-space: nowrap;
+}
+
+/* Held slider: the panel drops away so the picture is what you judge. */
+.adjust-panel.dragging {
+  background: rgba(14, 17, 24, 0.18);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.adjust-panel.dragging .panel-head,
+.adjust-panel.dragging .adjust-tabs,
+.adjust-panel.dragging .slider:not(:has(input:active)),
+.adjust-panel.dragging .choice {
+  opacity: 0.18;
+  transition: opacity 0.2s ease;
+}
+
+.adjust-panel.dragging .slider:has(input:active) {
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+}
+
+.adjust-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.adjust-tabs button {
+  padding: 6px 11px;
+  border-radius: 9px;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-weight: 560;
+  transition: background 0.15s, color 0.15s;
+}
+
+.adjust-tabs button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.adjust-tabs button.active {
+  background: var(--active);
+  color: var(--active-text);
+}
+
+.choice {
+  margin-bottom: 9px;
+}
+
+.choice-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12.5px;
+}
+
+.choice .segmented {
+  padding: 2px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.choice .segmented button {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+
+/* Drawer on the right, one group at a time; a bottom sheet on narrow screens. */
+.adjust-panel {
+  top: 84px;
+  right: 20px;
+  width: 320px;
+  max-height: calc(100dvh - 84px - var(--dock-clearance));
+}
+
+.adjust-panel .adjust-tabs {
+  margin-bottom: 14px;
+}
+
+.adjust-panel .adjust-tabs button {
+  flex: 1;
+  padding: 6px 4px;
+  font-size: 12.5px;
 }
 
 .slider {
@@ -711,6 +796,49 @@ button {
   .picker-popover {
     width: calc(100vw - 24px);
     grid-template-columns: 1fr;
+  }
+
+  /* Bottom sheet: full width above the dock, sliders in two columns. */
+  .adjust-panel {
+    --dock-clearance: 104px;
+    top: auto;
+    right: 10px;
+    bottom: var(--dock-clearance);
+    left: 10px;
+    width: auto;
+    max-height: 46dvh;
+    padding: 12px 14px 14px;
+  }
+
+  .adjust-panel .adjust-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 18px;
+  }
+
+  .adjust-panel .choice {
+    grid-column: 1 / -1;
+  }
+
+  .adjust-panel .adjust-tabs {
+    margin-bottom: 8px;
+  }
+
+  .adjust-panel .adjust-tabs button {
+    padding: 8px 4px;
+  }
+}
+
+/* Fingers need a taller grab area than a cursor. */
+@media (pointer: coarse) {
+  .slider input {
+    height: 30px;
+  }
+
+  .slider input::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+    margin-top: -8px;
   }
 }
 

@@ -139,18 +139,19 @@ export function App() {
           onHide={() => setHidden(true)}
         />
 
+        {panel === "adjust" && (
+          <AdjustPanel
+            settings={settings}
+            camera={camera}
+            onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
+            onCrowns={(crowns) => setSettings({ ...settings, crowns })}
+            onCamera={updateCamera}
+            onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
+            onClose={() => setPanel(null)}
+          />
+        )}
+
         <footer className="dock-area">
-          {panel === "adjust" && (
-            <AdjustPanel
-              settings={settings}
-              camera={camera}
-              onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
-              onCrowns={(crowns) => setSettings({ ...settings, crowns })}
-              onCamera={updateCamera}
-              onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
-              onClose={() => setPanel(null)}
-            />
-          )}
           {panel === "export" && (
             <ExportPanel
               resolutions={exporter.resolutions}
