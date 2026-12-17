@@ -2221,6 +2221,13 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   float depth;
   vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
   color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);
+  // Where cloud veils the sun, its light scatters in the cloud itself: a round glare that does not follow the cloud's
+  // holes, so the sun reads as a disc behind thin cloud and not as a blob in the shape of the gap it shines through.
+  if(open>0.&&sunDir.y>-.02){
+    float aSun=max(0.,1.-dot(rd,sunDir));
+    float glare=exp(-aSun*7000.)+.22*exp(-aSun*650.);
+    color+=sunColor*glare*(1.-cloud.a)*.9*smoothstep(-.02,.03,sunDir.y);
+  }
   // The fog lies low, in front of the clouds.
   float fogDepthKm;
   vec4 mist=traceFog(ro,rd,tEnd,air,fogDepthKm);
