@@ -1304,11 +1304,13 @@ vec2 cloudBody(vec3 q,float footprint){
  * Cumulus after the Nubis model: billows carve rounded cauliflower lobes into
  * the upper cloud, and inverted billows tear the base into ragged wisps.
  */
-float cloudDetail(vec3 q,vec2 body,float footprint){
+float cloudDetail(vec3 q,vec2 body,float footprint,out float cavity){
   vec4 b=ditheredNoise(q+vec3(0,-body.y*.3,0),CLOUD_BILLOW_KM,footprint);
   float billow=b.g*.625+b.b*.25+b.a*.125;
   float upper=sat(body.y*5.);
   float carve=mix(billow*.4,1.-billow,upper);
+  // The billow field stands in for self-shadow: lobes catch light, the creases between them are shaded.
+  cavity=mix(.5,billow,upper);
   float d=sat(remap(body.x,carve*.6,1.,0.,1.));
   if(d<=0.)return 0.;
   vec4 w=ditheredNoise(q+(b.gba-.5)*.35,CLOUD_WISP_KM,footprint);
@@ -1390,7 +1392,8 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
     float fp=max(t*pixelAngle,ds*.03);
     vec2 body=cloudBody(q,fp);
     if(body.x<=0.){t+=ds*CLOUD_EMPTY_STRIDE;continue;}
-    float d=cloudDetail(q,body,fp);
+    float cavity;
+    float d=cloudDetail(q,body,fp,cavity);
     if(d>.002){
       // Cloud lost in the haze is not drawn: far banks thin out to the haze colour of the horizon.
       float seen=exp(-(RAYLEIGH.g*airPath(ro,rd,t,RAYLEIGH_FALLOFF)+MIE*airPath(ro,rd,t,MIE_FALLOFF))*haze);
@@ -1405,7 +1408,9 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,out flo
       // Sky light reaches the tops; the bases see mostly the darker ground.
       vec3 fill=skyLight*(.03+.08*h+(.14+.36*h)*open)+bounce*(.2+.16*(1.-h));
       float shoulder=mix(1.,.49*mix(.42,1.,open)+.06,backlit);
-      vec3 radiance=(sunColor*(phase*exp(-tau)+multiple)+fill)*shoulder;
+      // Lobes face the sun and the sky; the creases between them are shaded, most in the cloud's upper half.
+      float lobe=mix(1.,.45+1.1*cavity,smoothstep(.1,.45,h));
+      vec3 radiance=(sunColor*(phase*exp(-tau)+multiple)+fill)*shoulder*lobe;
       float stepT=exp(-sigma*ds);
       float absorbed=transmittance*(1.-stepT);
       light+=radiance*absorbed;
