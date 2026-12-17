@@ -1,0 +1,15 @@
+node_modules
+dist
+out
+coverage
+.git
+.gitignore
+.claude
+.fallow
+.env*
+*.md
+Dockerfile
+.dockerignore
+.DS_Store
+.idea
+*.tsbuildinfo
