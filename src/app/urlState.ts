@@ -1,0 +1,53 @@
+import { clampAltitude, clampPitch, defaultCamera, type CameraState } from "../engine/camera";
+import { LANDSCAPES, LIGHTING, type LandscapeId, type LightingId } from "../engine/catalog";
+import { clampSeed, defaultSettings, type SceneSettings } from "../engine/settings";
+
+export interface ViewState {
+  readonly settings: SceneSettings;
+  readonly camera: CameraState;
+}
+
+const CAMERA_KEYS = ["x", "z", "altitude", "yaw", "pitch", "fov"] as const;
+const PRECISION = 4;
+
+function isLandscape(value: string | null): value is LandscapeId {
+  return value !== null && Object.hasOwn(LANDSCAPES, value);
+}
+
+function isLighting(value: string | null): value is LightingId {
+  return value !== null && Object.hasOwn(LIGHTING, value);
+}
+
+function readNumbers<T extends object>(params: URLSearchParams, base: T, prefix: string): T {
+  const result: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(base)) {
+    const raw = params.get(prefix + key);
+    if (typeof value !== "number" || raw === null) continue;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) result[key] = parsed;
+  }
+  return result as T;
+}
+
+/** Restores a shared view from the location hash, falling back to defaults. */
+export function readViewState(hash: string): ViewState {
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const landscape = params.get("landscape");
+  const lighting = params.get("lighting");
+  const base = defaultSettings(isLandscape(landscape) ? landscape : undefined, isLighting(lighting) ? lighting : undefined);
+  const settings = readNumbers(params, base, "");
+  const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
+  return {
+    settings: { ...settings, seed: clampSeed(settings.seed) },
+    camera: { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) },
+  };
+}
+
+export function writeViewState({ settings, camera }: ViewState): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(settings)) {
+    params.set(key, typeof value === "number" ? String(Number(value.toFixed(PRECISION))) : String(value));
+  }
+  for (const key of CAMERA_KEYS) params.set(`c.${key}`, String(Number(camera[key].toFixed(PRECISION))));
+  return `#${params.toString()}`;
+}

@@ -1,0 +1,1 @@
+- [renderer-gotchas](renderer-gotchas.md) — GLSL/tree/camera pitfalls, headless screenshot readiness flag, Cloud Lab credit. tags: webgl, glsl, testing, attribution

@@ -1,0 +1,40 @@
+# Landscape Lab
+
+Procedural landscape wallpapers in the browser. Pick a place and a light, move the camera, and save a JPG up to 5K for your desktop or phone.
+
+Everything is rendered live on the GPU with WebGL2: a ray-marched heightfield with lakes, forests, flower meadows and snow, a volumetric cumulus layer with cloud shadows and reflections, and a film finish (ACES, bloom, light shafts, grain).
+
+## Run
+
+```bash
+bun install
+bun dev        # http://localhost:3000
+```
+
+Type check: `bunx tsc --noEmit -p .` · Production build: `bun run build`
+
+Needs a browser with WebGL2 and the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari).
+
+## Use
+
+| Action | How |
+| --- | --- |
+| Look around | Drag in **Look** mode |
+| Move | Mouse wheel, or `W A S D` / arrows, `Q` `E` for height, `Shift` for speed |
+| Move the sun | Drag in **Sun** mode, or right-drag |
+| New landscape | Dice button or `N` (new seed) |
+| Fine-tune | **Adjust**: relief, erosion, water level, forest, flowers, snow, clouds, haze, film look, camera |
+| Save | **Save JPG**: pick resolution and quality; the frame on screen shows the crop |
+| Other keys | `H` hide UI · `F` fullscreen · `P` save panel · `R` reset view · `Esc` close panels |
+
+The whole view is stored in the URL hash, so you can bookmark or share a scene.
+
+## Code map
+
+- `src/engine/` — renderer. `renderer.ts` runs the bakes and the progressive accumulation; `shaders/bake.ts` (terrain, surface, shadow, noise volume), `shaders/trace.ts` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
+- `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
+- `src/ui/` — React UI.
+
+## Credits
+
+The look and the UI follow [Cloud Lab](https://cloud-lab-lovis.vercel.app/) by Lovis Odin ([source](https://github.com/lovisdotio/cloud-lab), MIT License, © 2026 Lovis Odin). The cloud scattering model in `src/engine/shaders/trace.ts` (Henyey-Greenstein phase lobes and multiple-scattering orders), the lighting-rig structure in `src/engine/catalog.ts` and the sky gradient and halo formulas are adapted from that project.

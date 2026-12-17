@@ -1,0 +1,49 @@
+/** Precision, constants and integer hashing shared by every pass. */
+export const COMMON = /* glsl */ `
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+
+const float PI=3.14159265359;
+const float TAU=6.28318530718;
+
+float sat(float x){return clamp(x,0.,1.);}
+float remap(float x,float a,float b,float c,float d){return c+(x-a)*(d-c)/(b-a);}
+
+uvec3 pcg3d(uvec3 v){
+  v=v*1664525u+1013904223u;
+  v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y;
+  v^=v>>16u;
+  v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y;
+  return v;
+}
+vec3 hashCell(ivec3 cell,uint salt){
+  return vec3(pcg3d(uvec3(cell)^uvec3(salt,salt*747796405u,salt*2891336453u)))*(1./4294967295.);
+}
+// GLSL ES leaves % undefined for negative operands, so wrap through floor.
+ivec2 wrapCell(ivec2 cell,int period){return cell-period*ivec2(floor(vec2(cell)/float(period)));}
+ivec3 wrapCell(ivec3 cell,int period){return cell-period*ivec3(floor(vec3(cell)/float(period)));}
+`;
+
+/** Tileable gradient noise with analytic derivatives (value, d/dx, d/dy). */
+export const PERIODIC_NOISE = /* glsl */ `
+vec2 latticeGradient(ivec2 cell,int period,uint salt){
+  float angle=hashCell(ivec3(wrapCell(cell,period),17),salt).x*TAU;
+  return vec2(cos(angle),sin(angle));
+}
+vec3 gradientNoise(vec2 x,int period,uint salt){
+  vec2 i=floor(x),f=x-i;
+  ivec2 c=ivec2(i);
+  vec2 u=f*f*f*(f*(f*6.-15.)+10.);
+  vec2 du=30.*f*f*(f*(f-2.)+1.);
+  vec2 ga=latticeGradient(c,period,salt);
+  vec2 gb=latticeGradient(c+ivec2(1,0),period,salt);
+  vec2 gc=latticeGradient(c+ivec2(0,1),period,salt);
+  vec2 gd=latticeGradient(c+ivec2(1,1),period,salt);
+  float va=dot(ga,f),vb=dot(gb,f-vec2(1,0)),vc=dot(gc,f-vec2(0,1)),vd=dot(gd,f-vec2(1,1));
+  float k=va-vb-vc+vd;
+  return vec3(va+u.x*(vb-va)+u.y*(vc-va)+u.x*u.y*k,
+    ga+u.x*(gb-ga)+u.y*(gc-ga)+u.x*u.y*(ga-gb-gc+gd)+du*(u.yx*k+vec2(vb,vc)-va));
+}
+`;

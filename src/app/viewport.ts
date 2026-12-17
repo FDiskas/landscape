@@ -1,0 +1,336 @@
+import {
+  clampAltitude,
+  clampPitch,
+  DEG,
+  fovForAspect,
+  type CameraState,
+} from "../engine/camera";
+import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
+import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
+
+export type InteractionMode = "look" | "sun";
+
+export interface SunAngles {
+  readonly bearing: number;
+  readonly elevation: number;
+}
+
+export interface ViewportListener {
+  onSunDrag(angles: SunAngles): void;
+  onCameraChange(camera: CameraState): void;
+  onConverge(samples: number, total: number): void;
+}
+
+export interface StillRequest {
+  readonly settings: SceneSettings;
+  readonly camera: CameraState;
+  readonly width: number;
+  readonly height: number;
+  readonly samples: number;
+  readonly onProgress?: (fraction: number) => void;
+  readonly signal?: AbortSignal;
+}
+
+const PREVIEW_SAMPLES = 40;
+const IDLE_PIXEL_BUDGET = 2_400_000;
+const MOTION_PIXEL_BUDGET = 420_000;
+const SETTLE_MS = 200;
+const MAX_DEVICE_PIXEL_RATIO = 2;
+const EXPORT_TILE = 512;
+const TARGET_FRAME_MS = 50;
+const SUN_DRAG_BEARING = 0.25;
+const SUN_DRAG_ELEVATION = 0.15;
+const SUN_ELEVATION_RANGE = [-8, 75] as const;
+const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+
+function exportTiles(width: number, height: number): Region[] {
+  const tiles: Region[] = [];
+  for (let y = 0; y < height; y += EXPORT_TILE) {
+    for (let x = 0; x < width; x += EXPORT_TILE) {
+      tiles.push({ x, y, width: Math.min(EXPORT_TILE, width - x), height: Math.min(EXPORT_TILE, height - y) });
+    }
+  }
+  return tiles;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
+/**
+ * Connects the renderer to a canvas: sizing, pointer and keyboard camera
+ * control, progressive refinement while idle, and tiled still renders.
+ */
+export class ViewportController {
+  private readonly renderer: LandscapeRenderer;
+  private settings: SceneSettings;
+  private scene: ResolvedScene;
+  private cameraState: CameraState;
+  private mode: InteractionMode = "look";
+  private target: AccumulationTarget | null = null;
+  private targetKey = "";
+  private lastInteraction = 0;
+  private lastTick = 0;
+  private drag: { x: number; y: number; bearing: number; elevation: number } | null = null;
+  private readonly keys = new Set<string>();
+  private boost = false;
+  private busy = false;
+  private stillQueue: Promise<unknown> = Promise.resolve();
+  private animation = 0;
+  private readonly resizeObserver: ResizeObserver;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    settings: SceneSettings,
+    camera: CameraState,
+    private readonly listener: ViewportListener,
+  ) {
+    this.renderer = LandscapeRenderer.create(canvas);
+    this.settings = settings;
+    this.scene = resolveScene(settings);
+    this.cameraState = camera;
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas);
+    this.resize();
+    this.attachInput();
+    this.animation = requestAnimationFrame(this.tick);
+  }
+
+  get camera(): CameraState {
+    return this.cameraState;
+  }
+
+  get aspect(): number {
+    return this.canvas.width / Math.max(1, this.canvas.height);
+  }
+
+  get maxImageSize(): number {
+    return this.renderer.maxImageSize;
+  }
+
+  setSettings(settings: SceneSettings): void {
+    this.settings = settings;
+    this.scene = resolveScene(settings);
+    this.touch();
+  }
+
+  setMode(mode: InteractionMode): void {
+    this.mode = mode;
+  }
+
+  setCamera(camera: CameraState): void {
+    this.cameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
+    this.touch();
+  }
+
+  /**
+   * Renders a still in tiles across animation frames so the page stays
+   * responsive. Requests run one after another, never interleaved.
+   */
+  renderStill(request: StillRequest): Promise<ImageData> {
+    const result = this.stillQueue.then(() => this.renderStillNow(request));
+    this.stillQueue = result.catch(() => undefined);
+    return result;
+  }
+
+  private async renderStillNow(request: StillRequest): Promise<ImageData> {
+    if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+    const { width, height, samples } = request;
+    const frame: Frame = {
+      scene: resolveScene(request.settings),
+      camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
+    };
+    this.busy = true;
+    const target = this.renderer.createTarget(width, height);
+    try {
+      const tiles = exportTiles(width, height);
+      const total = tiles.length * samples;
+      let done = 0;
+      let perFrame = 1;
+      for (let sample = 0; sample < samples; sample++) {
+        for (let index = 0; index < tiles.length; ) {
+          const started = performance.now();
+          const end = Math.min(tiles.length, index + perFrame);
+          for (; index < end; index++) this.renderer.accumulate(target, frame, QUALITY.final, tiles[index]);
+          done += perFrame;
+          request.onProgress?.(Math.min(1, done / total));
+          await nextFrame();
+          if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+          const elapsed = performance.now() - started;
+          perFrame = elapsed < TARGET_FRAME_MS ? perFrame + 1 : Math.max(1, perFrame - 1);
+        }
+        this.renderer.completeSample(target);
+      }
+      return this.renderer.readImage(target, frame);
+    } finally {
+      this.renderer.disposeTarget(target);
+      this.busy = false;
+    }
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.animation);
+    this.resizeObserver.disconnect();
+    this.detachInput();
+    if (this.target) this.renderer.disposeTarget(this.target);
+  }
+
+  private touch(): void {
+    this.lastInteraction = performance.now();
+  }
+
+  private resize(): void {
+    const ratio = Math.min(devicePixelRatio, MAX_DEVICE_PIXEL_RATIO);
+    this.canvas.width = Math.max(1, Math.round(this.canvas.clientWidth * ratio));
+    this.canvas.height = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
+    this.targetKey = "";
+  }
+
+  private isInteracting(now: number): boolean {
+    return this.drag !== null || this.keys.size > 0 || now - this.lastInteraction < SETTLE_MS;
+  }
+
+  private readonly tick = (now: number): void => {
+    this.animation = requestAnimationFrame(this.tick);
+    const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
+    this.lastTick = now;
+    if (this.busy) return;
+    this.flyWithKeys(dt);
+    const moving = this.isInteracting(now);
+    const budget = moving ? MOTION_PIXEL_BUDGET : IDLE_PIXEL_BUDGET;
+    const pixels = this.canvas.width * this.canvas.height;
+    const scale = Math.min(1, Math.sqrt(budget / pixels));
+    const width = Math.max(1, Math.round(this.canvas.width * scale));
+    const height = Math.max(1, Math.round(this.canvas.height * scale));
+    const target = this.ensureTarget(width, height, moving);
+    const total = moving ? 1 : PREVIEW_SAMPLES;
+    if (target.samples >= total) return;
+    const frame: Frame = { scene: this.scene, camera: this.cameraState };
+    this.renderer.accumulate(target, frame, moving ? QUALITY.motion : QUALITY.preview);
+    this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+    this.listener.onConverge(target.samples, total);
+  };
+
+  private ensureTarget(width: number, height: number, moving: boolean): AccumulationTarget {
+    const key = JSON.stringify([this.settings, this.cameraState, width, height, moving]);
+    const sized = this.target && this.target.width === width && this.target.height === height;
+    if (!sized) {
+      if (this.target) this.renderer.disposeTarget(this.target);
+      this.target = this.renderer.createTarget(width, height);
+    } else if (key !== this.targetKey && this.target) {
+      this.target.samples = 0;
+    }
+    this.targetKey = key;
+    return this.target as AccumulationTarget;
+  }
+
+  private flyWithKeys(dt: number): void {
+    if (this.keys.size === 0) return;
+    const has = (...codes: string[]) => codes.some((code) => this.keys.has(code));
+    const forward = (has("KeyW", "ArrowUp") ? 1 : 0) - (has("KeyS", "ArrowDown") ? 1 : 0);
+    const strafe = (has("KeyD", "ArrowRight") ? 1 : 0) - (has("KeyA", "ArrowLeft") ? 1 : 0);
+    const climb = (has("KeyE") ? 1 : 0) - (has("KeyQ") ? 1 : 0);
+    const camera = this.cameraState;
+    const speed = (0.12 + camera.altitude * 1.5) * (this.boost ? 4 : 1) * dt;
+    const sin = Math.sin(camera.yaw);
+    const cos = Math.cos(camera.yaw);
+    this.setCamera({
+      ...camera,
+      x: camera.x + (sin * forward + cos * strafe) * speed,
+      z: camera.z + (cos * forward - sin * strafe) * speed,
+      altitude: camera.altitude * Math.exp(climb * dt * 1.4),
+    });
+    this.listener.onCameraChange(this.cameraState);
+  }
+
+  private readonly onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0 && event.button !== 2) return;
+    this.canvas.setPointerCapture(event.pointerId);
+    this.drag = { x: event.clientX, y: event.clientY, bearing: this.settings.bearing, elevation: this.settings.elevation };
+  };
+
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    if (!this.drag) return;
+    const dx = event.clientX - this.drag.x;
+    const dy = event.clientY - this.drag.y;
+    const sunDrag = this.mode === "sun" || (event.buttons & 2) !== 0;
+    if (sunDrag) {
+      const [low, high] = SUN_ELEVATION_RANGE;
+      const bearing = ((this.drag.bearing + dx * SUN_DRAG_BEARING + 540) % 360) - 180;
+      const elevation = Math.min(high, Math.max(low, this.drag.elevation - dy * SUN_DRAG_ELEVATION));
+      this.listener.onSunDrag({ bearing, elevation });
+      return;
+    }
+    const radiansPerPixel = (this.cameraState.fov * DEG) / Math.max(1, this.canvas.clientHeight);
+    this.drag = { ...this.drag, x: event.clientX, y: event.clientY };
+    this.setCamera({
+      ...this.cameraState,
+      yaw: this.cameraState.yaw - dx * radiansPerPixel,
+      pitch: this.cameraState.pitch + dy * radiansPerPixel,
+    });
+    this.listener.onCameraChange(this.cameraState);
+  };
+
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+    this.drag = null;
+    this.touch();
+  };
+
+  private readonly onWheel = (event: WheelEvent): void => {
+    event.preventDefault();
+    const camera = this.cameraState;
+    const distance = -event.deltaY * 0.0006 * (0.25 + camera.altitude * 2);
+    this.setCamera({
+      ...camera,
+      x: camera.x + Math.sin(camera.yaw) * distance,
+      z: camera.z + Math.cos(camera.yaw) * distance,
+    });
+    this.listener.onCameraChange(this.cameraState);
+  };
+
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    this.boost = event.shiftKey;
+    if (isTypingTarget(event.target) || !MOVE_KEYS.has(event.code)) return;
+    event.preventDefault();
+    this.keys.add(event.code);
+  };
+
+  private readonly onKeyUp = (event: KeyboardEvent): void => {
+    this.boost = event.shiftKey;
+    this.keys.delete(event.code);
+    this.touch();
+  };
+
+  private readonly onBlur = (): void => {
+    this.keys.clear();
+  };
+
+  private readonly onContextMenu = (event: Event): void => event.preventDefault();
+
+  private attachInput(): void {
+    this.canvas.addEventListener("pointerdown", this.onPointerDown);
+    this.canvas.addEventListener("pointermove", this.onPointerMove);
+    this.canvas.addEventListener("pointerup", this.onPointerUp);
+    this.canvas.addEventListener("pointercancel", this.onPointerUp);
+    this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
+    this.canvas.addEventListener("contextmenu", this.onContextMenu);
+    addEventListener("keydown", this.onKeyDown);
+    addEventListener("keyup", this.onKeyUp);
+    addEventListener("blur", this.onBlur);
+  }
+
+  private detachInput(): void {
+    this.canvas.removeEventListener("pointerdown", this.onPointerDown);
+    this.canvas.removeEventListener("pointermove", this.onPointerMove);
+    this.canvas.removeEventListener("pointerup", this.onPointerUp);
+    this.canvas.removeEventListener("pointercancel", this.onPointerUp);
+    this.canvas.removeEventListener("wheel", this.onWheel);
+    this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+    removeEventListener("keydown", this.onKeyDown);
+    removeEventListener("keyup", this.onKeyUp);
+    removeEventListener("blur", this.onBlur);
+  }
+}

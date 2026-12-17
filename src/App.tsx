@@ -1,0 +1,226 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useThumbnails } from "./app/useThumbnails";
+import { useViewport } from "./app/useViewport";
+import { useWallpaperExport } from "./app/useWallpaperExport";
+import { readViewState, writeViewState } from "./app/urlState";
+import type { InteractionMode } from "./app/viewport";
+import { defaultCamera, type CameraState } from "./engine/camera";
+import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
+import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
+import { AdjustPanel } from "./ui/AdjustPanel";
+import { ExportPanel } from "./ui/ExportPanel";
+import { DiceIcon, DownloadIcon, SlidersIcon } from "./ui/icons";
+import { PresetPicker } from "./ui/PresetPicker";
+import { TopBar } from "./ui/TopBar";
+import "./index.css";
+
+type Panel = "landscape" | "lighting" | "adjust" | "export" | null;
+
+const HASH_WRITE_DELAY_MS = 400;
+const LANDSCAPE_OPTIONS = LANDSCAPE_IDS.map((id) => ({ id, name: LANDSCAPES[id].name, caption: LANDSCAPES[id].caption }));
+const LIGHTING_OPTIONS = LIGHTING_IDS.map((id) => ({ id, name: LIGHTING[id].name }));
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+}
+
+function toggleFullscreen(): void {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen();
+}
+
+/** Crop guide: the largest rectangle of the export aspect that fits the view. */
+function CropFrame({ aspect }: { aspect: number }) {
+  const viewAspect = innerWidth / innerHeight;
+  const width = aspect >= viewAspect ? 100 : (aspect / viewAspect) * 100;
+  const height = aspect >= viewAspect ? (viewAspect / aspect) * 100 : 100;
+  return <div className="crop-frame" style={{ width: `${width}%`, height: `${height}%` }} />;
+}
+
+export function App() {
+  const initial = useMemo(() => readViewState(location.hash), []);
+  const [settings, setSettings] = useState<SceneSettings>(initial.settings);
+  const [camera, setCamera] = useState<CameraState>(initial.camera);
+  const [mode, setMode] = useState<InteractionMode>("look");
+  const [panel, setPanel] = useState<Panel>(null);
+  const [hidden, setHidden] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const { controller, error, refinement, settled } = useViewport(canvasRef, initial, {
+    onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
+    onCameraChange: setCamera,
+  });
+  const thumbnails = useThumbnails(controller, settled);
+  const exporter = useWallpaperExport(controller, settings, camera);
+
+  useEffect(() => controller?.setSettings(settings), [controller, settings]);
+  useEffect(() => controller?.setMode(mode), [controller, mode]);
+  useEffect(() => {
+    const timer = setTimeout(() => history.replaceState(null, "", writeViewState({ settings, camera })), HASH_WRITE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [settings, camera]);
+
+  function updateCamera(next: CameraState): void {
+    controller?.setCamera(next);
+    setCamera(controller?.camera ?? next);
+  }
+
+  function changeSeed(seed: number): void {
+    const framing = defaultCamera(settings.landscape, seed);
+    setSettings({ ...settings, seed });
+    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw });
+  }
+
+  function changeLandscape(landscape: SceneSettings["landscape"]): void {
+    setSettings({ ...settings, landscape });
+    updateCamera(defaultCamera(landscape, settings.seed));
+  }
+
+  function openExport(): void {
+    setHidden(false);
+    setPanel("export");
+  }
+
+  const togglePanel = (next: Exclude<Panel, null>) => setPanel((current) => (current === next ? null : next));
+
+  const shortcuts: Record<string, () => void> = {
+    KeyN: () => changeSeed(randomSeed()),
+    KeyH: () => setHidden((value) => !value),
+    KeyF: toggleFullscreen,
+    KeyP: openExport,
+    KeyR: () => updateCamera(defaultCamera(settings.landscape, settings.seed)),
+    Escape: () => (panel ? setPanel(null) : setHidden(false)),
+  };
+  const shortcutsRef = useRef(shortcuts);
+  shortcutsRef.current = shortcuts;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
+      shortcutsRef.current[event.code]?.();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
+
+  const refining = refinement && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+  const exportAspect = exporter.resolution.width / exporter.resolution.height;
+
+  return (
+    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={refinement ? refinement.samples >= refinement.total && refinement.total > 1 : false}>
+      <canvas ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
+      {refining !== null && <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />}
+      {!refinement && !error && <div className="status">Preparing the landscape…</div>}
+      {error && <div className="status error">{error}</div>}
+      {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
+
+      <div className="chrome">
+        <TopBar
+          mode={mode}
+          onMode={setMode}
+          onResetView={() => updateCamera(defaultCamera(settings.landscape, settings.seed))}
+          onSave={openExport}
+          onFullscreen={toggleFullscreen}
+          onHide={() => setHidden(true)}
+        />
+
+        <footer className="dock-area">
+          {panel === "adjust" && (
+            <AdjustPanel
+              settings={settings}
+              camera={camera}
+              onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
+              onCamera={updateCamera}
+              onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
+              onClose={() => setPanel(null)}
+            />
+          )}
+          {panel === "export" && (
+            <ExportPanel
+              resolutions={exporter.resolutions}
+              resolution={exporter.resolution}
+              qualities={exporter.qualityOptions}
+              quality={exporter.quality}
+              onResolution={exporter.setResolution}
+              onQuality={exporter.setQuality}
+              onSave={() => void exporter.save()}
+              onClose={() => setPanel(null)}
+            />
+          )}
+          <div className="glass dock">
+            <PresetPicker
+              label="Landscape"
+              options={LANDSCAPE_OPTIONS}
+              value={settings.landscape}
+              thumbnails={thumbnails.landscapes}
+              open={panel === "landscape"}
+              onToggle={() => togglePanel("landscape")}
+              onSelect={(id) => {
+                changeLandscape(id);
+                setPanel(null);
+              }}
+            />
+            <span className="divider" />
+            <PresetPicker
+              label="Lighting"
+              options={LIGHTING_OPTIONS}
+              value={settings.lighting}
+              thumbnails={thumbnails.lightings}
+              open={panel === "lighting"}
+              onToggle={() => togglePanel("lighting")}
+              onSelect={(id) => {
+                setSettings(withLighting(settings, id));
+                setPanel(null);
+              }}
+            />
+            <span className="divider" />
+            <label className="seed">
+              <span className="picker-label">Seed</span>
+              <input
+                type="number"
+                min={0}
+                max={99999}
+                value={settings.seed}
+                onChange={(event) => changeSeed(Number(event.target.value) || 0)}
+              />
+            </label>
+            <button type="button" className="icon-button" title="New seed (N)" aria-label="New seed" onClick={() => changeSeed(randomSeed())}>
+              <DiceIcon />
+            </button>
+            <span className="divider" />
+            <button type="button" className={`dock-button${panel === "adjust" ? " active" : ""}`} onClick={() => togglePanel("adjust")}>
+              <SlidersIcon />
+              Adjust
+            </button>
+            <button type="button" className={`dock-button accent${panel === "export" ? " active" : ""}`} onClick={() => togglePanel("export")}>
+              <DownloadIcon />
+              Save JPG
+            </button>
+          </div>
+        </footer>
+      </div>
+
+      {hidden && <div className="unhide-hint">Press H or double-click to show controls</div>}
+
+      {exporter.job && (
+        <div className="export-overlay">
+          <div className="glass export-card">
+            <span>Rendering {exporter.job.label}</span>
+            <div className="progress">
+              <div style={{ transform: `scaleX(${exporter.job.progress})` }} />
+            </div>
+            <div className="export-meta">
+              <span>{Math.round(exporter.job.progress * 100)}%</span>
+              <button type="button" className="text-button" onClick={exporter.job.cancel}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {exporter.error && (
+        <div className="export-overlay" onClick={exporter.clearError}>
+          <div className="glass export-card error">{exporter.error}</div>
+        </div>
+      )}
+    </main>
+  );
+}
