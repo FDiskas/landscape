@@ -1328,6 +1328,17 @@ vec3 hazedVolume(vec4 volume,vec3 ro,vec3 rd,float depth,vec3 air){
   return volume.rgb*a.transmit+a.glow*(1.-volume.a);
 }
 
+/**
+ * What shows through cloud of this transmittance. The march stops at 1 % and that residue times the sun's 40x
+ * disc would still glow through a dense deck, so the disc itself is taken out of the sky first, fully where the
+ * cloud is dense and only gradually where it thins.
+ */
+vec3 veiledBySky(vec3 sky,vec3 rd,float a){
+  float disk=smoothstep(.99996,.999985,dot(rd,sunDir));
+  vec3 beam=sunColor*40.*disk*(1.-smoothstep(.01,.25,a));
+  return max(sky-beam,vec3(0))*a;
+}
+
 // ---------------------------------------------------------------- clouds
 /** Cloud body before fine detail: density (x) and height within the layer (y). */
 vec2 cloudBody(vec3 q,float footprint){
@@ -2391,7 +2402,7 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   }
   float depth;
   vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,cone,depth);
-  return color*cloud.a+hazedVolume(cloud,p,r,depth,air);
+  return veiledBySky(color,r,cloud.a)+hazedVolume(cloud,p,r,depth,air);
 }
 
 float schlickWater(float cosTheta){return .02+.98*pow(1.-cosTheta,5.);}
@@ -2558,13 +2569,17 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   if(!hidden)
 #endif
   cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,pixelAngle,depth);
-  color=color*cloud.a+hazedVolume(cloud,ro,rd,depth,air);
+  color=veiledBySky(color,rd,cloud.a)+hazedVolume(cloud,ro,rd,depth,air);
   // Where cloud veils the sun, its light scatters in the cloud itself: a round glare that does not follow the cloud's
   // holes, so the sun reads as a disc behind thin cloud and not as a blob in the shape of the gap it shines through.
+  // The thicker the cloud, the less of the beam gets through and the more it spreads: under a dense deck the sun is
+  // a faint wide brightening, never a glowing orb.
   if(open>0.&&sunDir.y>-.02){
     float aSun=max(0.,1.-dot(rd,sunDir));
-    float glare=exp(-aSun*7000.)+.22*exp(-aSun*650.);
-    color+=sunColor*glare*(1.-cloud.a)*.9*smoothstep(-.02,.03,sunDir.y);
+    float tau=-log(max(cloud.a,.001));
+    float spread=1.+.7*tau;
+    float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
+    color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
   }
   // The fog lies low, in front of the clouds.
   float fogDepthKm;
