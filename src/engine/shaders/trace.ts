@@ -2114,6 +2114,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
 
 // One wind for the whole lake (the clouds' drift): waves run before it, crests across it.
 const vec2 WIND=vec2(.914,.406);
+// Rms slope of the water's finest roughness, always there however calm the surface looks.
+const float WATER_MICRO_SLOPE=.015;
 /**
  * Open water upwind of a point (km), from the heightfield: waves grow with the distance wind has run over water, so
  * a pond is ripples and a big lake or fjord is ripples on chop on swell. Taps thicken near the point, and each counts
@@ -2133,13 +2135,14 @@ float lakeFetch(vec2 xz){
 }
 
 /** Slope of the wind-driven waves: chop tens of metres long and swell a few hundred, crests across the wind. */
-vec2 waveSlope(vec2 xz,float t,float fetch,float gust){
+vec2 waveSlope(vec2 xz,float t,float fetch,float gust,out float resolved){
   // Wave height grows about with the square root of the fetch, and the sea is never all one height.
   float grown=sqrt(sat(fetch/4.));
   float fp=t*pixelAngle;
   vec2 across=vec2(-WIND.y,WIND.x);
   vec2 base=vec2(dot(xz,WIND),dot(xz,across));
   vec2 slope=vec2(0);
+  resolved=1.;
   for(int i=0;i<2;i++){
     float tile=i==0?.07:.38;
     float gain=i==0?1.5:1.0;
@@ -2147,6 +2150,7 @@ vec2 waveSlope(vec2 xz,float t,float fetch,float gust){
     vec2 q=base*vec2(1.,i==0?.5:.4);
     float e=tile/VOLUME_TEXELS;
     float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+    if(i==0)resolved=exp2(-lod);
     float layer=i==0?.33:.74;
     float h0=textureLod(noiseTex,vec3(q/tile,layer),lod).r;
     float hx=textureLod(noiseTex,vec3((q+vec2(e,0))/tile,layer),lod).r;
@@ -2158,7 +2162,7 @@ vec2 waveSlope(vec2 xz,float t,float fetch,float gust){
   return slope*grown*mix(.7,1.25,gust);
 }
 
-vec3 waterNormal(vec2 xz,float t){
+vec3 waterNormal(vec2 xz,float t,out float sigma){
   float fp=t*pixelAngle;
   // Wind is neither constant nor everywhere. Each ripple scale runs along its own direction, and slowly varying
   // weights decide which one dominates where, so the direction wanders across the lake without the phase
@@ -2167,6 +2171,8 @@ vec3 waterNormal(vec2 xz,float t){
   float gust=smoothstep(.25,.65,planarNoise(xz,.7,.93,fp*.4).g);
   // Far off, ripples this fine only alias into speckle: the surface calms toward the horizon.
   float strength=ripples*(.25+.75*exp(-t*.08))*mix(.6,1.3,gust)*mix(1.,.5,smoothstep(.6,4.,t));
+  float decay=(.25+.75*exp(-t*.08))*mix(1.,.5,smoothstep(.6,4.,t));
+  float resolvedRipple=0.;
   vec2 slope=vec2(0);
   float tile=.11,amp=1.;
   for(int i=0;i<3;i++){
@@ -2176,6 +2182,7 @@ vec3 waterNormal(vec2 xz,float t){
     vec2 q=turn*xz*vec2(1.,1.9);
     float e=tile/VOLUME_TEXELS;
     float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+    resolvedRipple+=exp2(-lod)/3.;
     float layer=.52+float(i)*.17;
     float h0=textureLod(noiseTex,vec3(q/tile,layer),lod).r;
     float hx=textureLod(noiseTex,vec3((q+vec2(e,0))/tile,layer),lod).r;
@@ -2198,8 +2205,18 @@ vec3 waterNormal(vec2 xz,float t){
     slope+=(vec2(hx-h0,hz-h0)*turn)*VOLUME_TEXELS*.045*.85;
   }
   float fetch=lakeFetch(xz);
-  vec2 sea=waveSlope(xz,t,fetch,gust)*mix(1.,.45,smoothstep(1.5,8.,t));
+  float resolvedWave;
+  float seaFade=mix(1.,.45,smoothstep(1.5,8.,t));
+  vec2 sea=waveSlope(xz,t,fetch,gust,resolvedWave)*seaFade;
   vec2 tilt=slope*strength+sea;
+  // What the normal no longer carries at this distance is not flat water: it is slopes too fine for the pixel (and
+  // the ripples and waves faded out above), so it goes into the roughness of the surface. Mean squares add. A calm
+  // patch keeps only a little of it, so it reflects sharper than a gusty one.
+  float rmsRipple=.054*ripples*mix(.6,1.3,gust);
+  float rmsWave=.056*sqrt(sat(fetch/4.))*mix(.7,1.25,gust);
+  float keptRipple=decay*resolvedRipple,keptWave=seaFade*resolvedWave;
+  float micro=WATER_MICRO_SLOPE+.05*ripples*mix(.4,1.3,gust);
+  sigma=sqrt(micro*micro+rmsRipple*rmsRipple*(1.-keptRipple*keptRipple)+rmsWave*rmsWave*(1.-keptWave*keptWave));
   return normalize(vec3(-tilt.x,1.,-tilt.y));
 }
 
@@ -2218,11 +2235,30 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   return color*cloud.a+hazedVolume(cloud,p,r,depth,air);
 }
 
+float schlickWater(float cosTheta){return .02+.98*pow(1.-cosTheta,5.);}
+
 vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
-  vec3 n=waterNormal(p.xz,t);
+  float sigma;
+  vec3 n=waterNormal(p.xz,t,sigma);
   float facing=max(dot(-rd,n),0.);
-  float fresnel=.02+.98*pow(1.-facing,5.);
-  vec3 r=reflect(rd,n);
+  // Fresnel over the slopes the normal does not resolve: Schlick averaged at the view angle tilted by +-sigma (weights
+  // 1:2:1, in the plane of the view). From above that lifts the reflection a little off 2%; at grazing, where Schlick
+  // runs to 1, it keeps rough water from mirroring completely.
+  float theta=acos(min(facing,1.)),lean2=1.2*sigma;
+  float fresnel=.25*schlickWater(cos(max(theta-lean2,0.)))+.5*schlickWater(facing)+.25*schlickWater(cos(min(theta+lean2,1.5707)));
+  // The reflection ray goes through a normal leaning by the unresolved slopes (Gaussian, more along the view than
+  // across it, since waves are steeper along the wind and the reflection of a tilt grows with the grazing angle):
+  // one tilt per accumulated sample, so the samples average to a blur that widens with the reflected distance.
+  float u1=max(jitter,.002),u2=fract(jitter*37.7+.37);
+  vec2 gauss=clamp(sqrt(-2.*log(u1))*vec2(cos(TAU*u2),sin(TAU*u2)),-2.5,2.5);
+  vec2 along=normalize(rd.xz+vec2(1e-4)),across=vec2(-along.y,along.x);
+  vec2 lean=.7*sigma*(gauss.x*along+.55*gauss.y*across);
+  lean*=min(1.,.09/max(length(lean),1e-4));
+  // A facet turned away from the eye is hidden behind the one in front of it (Smith masking): skip those tilts, or
+  // at grazing angles half the samples would fold below the horizon and the far water would speckle.
+  vec3 leaned=normalize(n+vec3(lean.x,0.,lean.y));
+  leaned=dot(-rd,leaned)>.12?leaned:n;
+  vec3 r=reflect(rd,leaned);
   r=normalize(vec3(r.x,abs(r.y)+.002,r.z));
   vec3 reflected=traceReflection(p,r,t,jitter);
 
@@ -2267,12 +2303,20 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   // glints of the wave faces that turn toward the sun, not one smooth patch.
   if(sunDir.y>0.){
     vec3 hv=normalize(sunDir-rd);
-    float alpha=.03+.1*ripples;
-    float a2=alpha*alpha;
-    float nh=max(dot(n,hv),0.),nl=max(dot(n,sunDir),0.),nv=max(facing,.02);
-    float d=a2/(PI*pow(nh*nh*(a2-1.)+1.,2.));
+    // Rougher along the view than across it, so the glitter path stretches toward the viewer; the roughness is the
+    // unresolved slope of the surface (waves finer than the pixel), not a fixed number.
+    float alpha=sqrt(.03*.03+2.*sigma*sigma+.01*ripples);
+    float ax=alpha*1.35,ay=alpha*.75;
+    vec3 aheadH=vec3(along.x,0.,along.y);
+    vec3 tangent=normalize(aheadH-n*dot(n,aheadH));
+    vec3 bitangent=cross(n,tangent);
+    float hn=max(dot(n,hv),0.),ht=dot(tangent,hv),hb=dot(bitangent,hv);
+    float nl=max(dot(n,sunDir),0.),nv=max(facing,.02);
+    float q=ht*ht/(ax*ax)+hb*hb/(ay*ay)+hn*hn;
+    float d=1./(PI*ax*ay*q*q);
+    float a2=ax*ay;
     float gl=2.*nl/(nl+sqrt(a2+(1.-a2)*nl*nl)),gv=2.*nv/(nv+sqrt(a2+(1.-a2)*nv*nv));
-    float f=.02+.98*pow(1.-max(dot(hv,sunDir),0.),5.);
+    float f=schlickWater(max(dot(hv,sunDir),0.));
     color+=sunColor*sunVis*d*gl*gv*f/(4.*nl*nv+.02)*nl;
   }
 
