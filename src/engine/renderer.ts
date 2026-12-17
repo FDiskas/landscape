@@ -530,6 +530,7 @@ export class LandscapeRenderer {
         sunDir: scene.sunDir,
         tileSize: TILE_KM,
         maxHeight: this.peakHeight,
+        waterLevel: scene.waterLevel,
         texSize: [size, size],
       }),
     );
