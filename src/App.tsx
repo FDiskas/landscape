@@ -24,6 +24,13 @@ type Panel = "landscape" | "lighting" | "adjust" | "export" | "gallery" | null;
 const LANDSCAPE_OPTIONS = LANDSCAPE_IDS.map((id) => ({ id, name: LANDSCAPES[id].name, caption: LANDSCAPES[id].caption }));
 const LIGHTING_OPTIONS = LIGHTING_IDS.map((id) => ({ id, name: LIGHTING[id].name }));
 
+/** A shared link or a reload keeps its view; a first visit opens the first gallery item. */
+function readOpeningView(hash: string): ViewState {
+  const [firstGalleryItem] = GALLERY;
+  const hasSavedView = hash.length > 1;
+  return hasSavedView || !firstGalleryItem ? readViewState(hash) : firstGalleryItem.view;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
@@ -42,7 +49,7 @@ function CropFrame({ aspect }: { aspect: number }) {
 }
 
 export function App() {
-  const initial = useMemo(() => readViewState(location.hash), []);
+  const initial = useMemo(() => readOpeningView(location.hash), []);
   const [settings, setSettings] = useState<SceneSettings>(initial.settings);
   const [camera, setCamera] = useState<CameraState>(initial.camera);
   const [mode, setMode] = useState<InteractionMode>("look");
