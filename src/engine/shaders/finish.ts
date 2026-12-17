@@ -1,4 +1,4 @@
-import { COMMON } from "./common";
+import { ACCUMULATION_CODEC, COMMON } from "./common";
 
 /**
  * Lens and grade: bloom from the HDR mip chain, screen-space light shafts
@@ -9,6 +9,7 @@ import { COMMON } from "./common";
  */
 export const FINISH = /* glsl */ `
 ${COMMON}
+${ACCUMULATION_CODEC}
 uniform sampler2D image;
 uniform vec2 resolution;
 uniform float sourceHeight;
@@ -56,13 +57,13 @@ void main(){
   vec2 uv=gl_FragCoord.xy/resolution;
   float lodBase=log2(max(sourceHeight/1080.,.25));
   vec4 source=textureLod(image,uv,0.);
-  vec3 hdr=source.rgb;
+  vec3 hdr=accumulated(source.rgb);
   // Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
   // luminance so that it keeps the colour of the light instead of shifting it.
-  vec3 glow=textureLod(image,uv,lodBase+2.).rgb*.3
-           +textureLod(image,uv,lodBase+4.).rgb*.28
-           +textureLod(image,uv,lodBase+6.).rgb*.24
-           +textureLod(image,uv,lodBase+8.).rgb*.18;
+  vec3 glow=accumulated(textureLod(image,uv,lodBase+2.).rgb)*.3
+           +accumulated(textureLod(image,uv,lodBase+4.).rgb)*.28
+           +accumulated(textureLod(image,uv,lodBase+6.).rgb)*.24
+           +accumulated(textureLod(image,uv,lodBase+8.).rgb)*.18;
   float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
   hdr+=(glow*max(glowLuma-1.2,0.)/max(glowLuma,1e-4)*.14+glow*.02)*bloom;
   float noise=dither(gl_FragCoord.xy);

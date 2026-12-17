@@ -740,6 +740,17 @@ button {
   background: #ffe0b0;
 }
 
+.primary-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  background: var(--accent);
+}
+
+.export-panel .text-button {
+  width: 100%;
+  margin-top: 8px;
+}
+
 /* ---------------------------------------------------------------- overlays */
 
 .refine-bar {

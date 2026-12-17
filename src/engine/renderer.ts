@@ -1,3 +1,4 @@
+import { accumulationInternalFormat, probeCapabilities, type GpuCapabilities } from "./capabilities";
 import { cameraBasis, projectDirection, type CameraBasis, type CameraState } from "./camera";
 import type { CrownModel } from "./catalog";
 import {
@@ -122,12 +123,6 @@ interface Programs {
   readonly finish: ShaderProgram;
 }
 
-function requireExtensions(gl: WebGL2RenderingContext): void {
-  for (const name of ["EXT_color_buffer_float", "OES_texture_float_linear"]) {
-    if (!gl.getExtension(name)) throw new Error(`This device's graphics chip cannot draw the high-precision images this app needs (missing ${name}). Try another browser or device, or turn on hardware acceleration.`);
-  }
-}
-
 /**
  * Owns the WebGL 2 context. Bakes terrain and noise into textures, adds
  * jittered samples to accumulation targets and resolves them through the lens
@@ -144,8 +139,10 @@ export class LandscapeRenderer {
   private shadowKey = "";
   private peakHeight = 1;
 
+  readonly capabilities: GpuCapabilities;
+
   private constructor(private readonly gl: WebGL2RenderingContext) {
-    requireExtensions(gl);
+    this.capabilities = probeCapabilities(gl);
     gl.disable(gl.DITHER);
     this.programs = {
       terrain: createProgram(gl, BAKE_TERRAIN, "Terrain"),
@@ -191,6 +188,10 @@ export class LandscapeRenderer {
     const program = createProgram(this.gl, traceShader(crowns), crowns === "volume" ? "Trace (volume crowns)" : "Trace");
     this.tracePrograms.set(crowns, program);
     return program;
+  }
+
+  private get accumQuantized(): number {
+    return this.capabilities.accumulation === "rgba8" ? 1 : 0;
   }
 
   get maxImageSize(): number {
@@ -259,7 +260,7 @@ export class LandscapeRenderer {
     const textures: WebGLTexture[] = [];
     try {
       for (let index = 0; index < 2; index++) {
-        textures.push(createTexture2D(gl, { internalFormat: gl.RGBA16F, width, height, mipmaps: true }));
+        textures.push(createTexture2D(gl, { internalFormat: accumulationInternalFormat(gl, this.capabilities.accumulation), width, height, mipmaps: true }));
       }
       const [first, second] = textures as [WebGLTexture, WebGLTexture];
       return {
@@ -282,6 +283,7 @@ export class LandscapeRenderer {
    */
   createStillTarget(width: number, height: number): AccumulationTarget {
     const gl = this.gl;
+    if (this.capabilities.simulateStillMemoryFailure) throw new GpuAllocationError(0, gl.OUT_OF_MEMORY);
     const target = this.createTarget(width, height);
     let still = target;
     try {
@@ -347,6 +349,7 @@ export class LandscapeRenderer {
       shadowTex: UNIT.shadow,
       noiseTex: UNIT.noise,
       history: UNIT.history,
+      accumQuantized: this.accumQuantized,
       resolution: [target.width, target.height],
       subpixel: [((sample * 0.754877666 + 0.5) % 1) - 0.5, ((sample * 0.56984029 + 0.5) % 1) - 0.5],
       sequence: (sample * 0.61803398875) % 1,
@@ -384,6 +387,7 @@ export class LandscapeRenderer {
       ...frame.scene.grade,
       ...this.sunShafts(frame, target.width / target.height),
       image: UNIT.image,
+      accumQuantized: this.accumQuantized,
       resolution: [output.width, output.height],
       sourceHeight: target.height,
     });
@@ -408,6 +412,19 @@ export class LandscapeRenderer {
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return new ImageData(pixels, width, height);
+  }
+
+  /** The picture now on the canvas, top row first. The canvas keeps its pixels (`preserveDrawingBuffer`). */
+  readCanvas(): ImageData {
+    const gl = this.gl;
+    const { width, height } = gl.canvas;
+    const row = width * 4;
+    const flipped = new Uint8Array(row * height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, flipped);
+    const pixels = new Uint8ClampedArray(row * height);
+    for (let y = 0; y < height; y++) pixels.set(flipped.subarray(y * row, (y + 1) * row), (height - 1 - y) * row);
     return new ImageData(pixels, width, height);
   }
 
@@ -449,7 +466,7 @@ export class LandscapeRenderer {
     const gl = this.gl;
     const size = HEIGHTMAP_SIZE;
     const height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true, mipmaps: true });
-    const surface = createTexture2D(gl, { internalFormat: gl.RGBA16F, width: size, height: size, repeat: true });
+    const surface = createTexture2D(gl, { internalFormat: this.capabilities.surfaceFormat, width: size, height: size, repeat: true });
     const shadow = createTexture2D(gl, { internalFormat: gl.R8, width: size, height: size, repeat: true });
     const probe = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: PROBE_SIZE, height: PROBE_SIZE });
     return {

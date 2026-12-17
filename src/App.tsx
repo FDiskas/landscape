@@ -97,6 +97,7 @@ export function App() {
   function openExport(): void {
     setHidden(false);
     setPanel("export");
+    exporter.checkSupport();
   }
 
   const togglePanel = (next: Exclude<Panel, null>) => setPanel((current) => (current === next ? null : next));
@@ -176,7 +177,9 @@ export function App() {
               onResolution={exporter.setResolution}
               onQuality={exporter.setQuality}
               notice={exporter.notice}
+              support={exporter.support}
               onSave={() => void exporter.save()}
+              onSaveScreenView={() => void exporter.saveScreenView()}
               onClose={() => setPanel(null)}
             />
           )}

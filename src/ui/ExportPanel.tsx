@@ -1,4 +1,5 @@
 import type { QualityOption, ResolutionOption } from "../app/exportImage";
+import type { StillSupport } from "../app/viewport";
 import { CloseIcon, DownloadIcon } from "./icons";
 
 export interface ExportPanelProps {
@@ -9,12 +10,16 @@ export interface ExportPanelProps {
   readonly onResolution: (option: ResolutionOption) => void;
   readonly onQuality: (option: QualityOption) => void;
   readonly notice: string | null;
+  readonly support: StillSupport | null;
   readonly onSave: () => void;
+  readonly onSaveScreenView: () => void;
   readonly onClose: () => void;
 }
 
 export function ExportPanel(props: ExportPanelProps) {
-  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, onSave, onClose } = props;
+  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, support, onSave, onSaveScreenView, onClose } = props;
+  const unavailable = support?.available === false ? support.reason : null;
+  const precisionNotice = support?.available ? support.precisionNotice : null;
   return (
     <div className="popover panel export-panel">
       <header className="panel-head">
@@ -56,15 +61,30 @@ export function ExportPanel(props: ExportPanelProps) {
         ))}
       </div>
       <p className="hint">The frame on screen shows the crop. Higher quality takes longer and gives smoother edges and clouds.</p>
+      {precisionNotice && (
+        <p className="hint" role="status">
+          {precisionNotice}
+        </p>
+      )}
       {notice && (
         <p className="hint" role="status">
           {notice}
         </p>
       )}
-      <button type="button" className="primary-button" onClick={onSave}>
+      {unavailable && (
+        <p className="hint" role="alert">
+          {unavailable}
+        </p>
+      )}
+      <button type="button" className="primary-button" onClick={onSave} disabled={unavailable !== null}>
         <DownloadIcon />
         Render and save JPG
       </button>
+      {unavailable && (
+        <button type="button" className="text-button" onClick={onSaveScreenView}>
+          Save the view on screen instead
+        </button>
+      )}
     </div>
   );
 }

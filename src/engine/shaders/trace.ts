@@ -1,5 +1,5 @@
 import type { CrownModel } from "../catalog";
-import { COMMON, CUBIC_SAMPLE } from "./common";
+import { ACCUMULATION_CODEC, COMMON, CUBIC_SAMPLE } from "./common";
 
 /**
  * Camera pass. Marches the baked heightfield (with near-field rock ledges,
@@ -12,6 +12,7 @@ import { COMMON, CUBIC_SAMPLE } from "./common";
  */
 const TRACE = /* glsl */ `
 ${COMMON}
+${ACCUMULATION_CODEC}
 ${CUBIC_SAMPLE}
 uniform sampler2D heightTex, surfaceTex, shadowTex, history;
 uniform sampler3D noiseTex;
@@ -2613,7 +2614,13 @@ void main(){
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
   vec4 previous=texelFetch(history,ivec2(gl_FragCoord.xy),0);
-  frag=mix(result,previous,blend);
+  previous.rgb=accumulated(previous.rgb);
+  vec4 average=mix(result,previous,blend);
+  if(accumQuantized>0.){
+    frag=vec4(packAccum(average.rgb,noise),floor(clamp(average.a,0.,1.)*255.+lightJitter)/255.);
+  }else{
+    frag=average;
+  }
 }
 `;
 

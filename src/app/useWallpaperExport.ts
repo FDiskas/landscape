@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { CameraState } from "../engine/camera";
+import { DEVICE_PROFILES, detectDeviceClass } from "../engine/capabilities";
 import { LANDSCAPES } from "../engine/catalog";
 import type { SceneSettings } from "../engine/settings";
 import {
@@ -11,7 +12,7 @@ import {
   type QualityOption,
   type ResolutionOption,
 } from "./exportImage";
-import type { StillRequest, ViewportController } from "./viewport";
+import type { StillRequest, StillSupport, ViewportController } from "./viewport";
 
 export interface ExportJob {
   readonly label: string;
@@ -19,7 +20,10 @@ export interface ExportJob {
   readonly cancel: () => void;
 }
 
-const DEFAULT_QUALITY_INDEX = 1;
+function defaultQuality(): QualityOption {
+  const id = DEVICE_PROFILES[detectDeviceClass()].stillQuality;
+  return (QUALITY_OPTIONS.find((option) => option.id === id) ?? QUALITY_OPTIONS[0]) as QualityOption;
+}
 
 function fileName(settings: SceneSettings, size: { readonly width: number; readonly height: number }): string {
   const place = LANDSCAPES[settings.landscape].name.toLowerCase().replace(/\s+/g, "-");
@@ -41,10 +45,11 @@ export interface WallpaperView {
 export function useWallpaperExport(controller: ViewportController | null, { settings, camera, decorate }: WallpaperView) {
   const resolutions = useMemo(resolutionOptions, []);
   const [resolution, setResolution] = useState<ResolutionOption>(resolutions[0] as ResolutionOption);
-  const [quality, setQuality] = useState<QualityOption>(QUALITY_OPTIONS[DEFAULT_QUALITY_INDEX] as QualityOption);
+  const [quality, setQuality] = useState<QualityOption>(defaultQuality);
   const [job, setJob] = useState<ExportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [support, setSupport] = useState<StillSupport | null>(null);
 
   async function save(): Promise<void> {
     if (!controller || job) return;
@@ -74,5 +79,21 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
     }
   }
 
-  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save };
+  /** Asks the device whether it can render a picture; call when the save panel opens. */
+  function checkSupport(): void {
+    setSupport(controller?.checkStillSupport() ?? null);
+  }
+
+  /** The fallback when no larger picture fits: the view on screen, at screen size. */
+  async function saveScreenView(): Promise<void> {
+    if (!controller) return;
+    try {
+      const image = controller.captureView(decorate);
+      downloadBlob(await encodeJpeg(image), fileName(settings, image));
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : String(problem));
+    }
+  }
+
+  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save, support, checkSupport, saveScreenView };
 }

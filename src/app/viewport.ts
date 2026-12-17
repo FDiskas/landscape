@@ -5,6 +5,7 @@ import {
   fovForAspect,
   type CameraState,
 } from "../engine/camera";
+import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass } from "../engine/capabilities";
 import { GpuAllocationError } from "../engine/gl";
 import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
 import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
@@ -45,7 +46,8 @@ const PLAY_PIXEL_BUDGET = 900_000;
 const PLAY_HISTORY = 16;
 const SETTLE_MS = 200;
 const MAX_DEVICE_PIXEL_RATIO = 2;
-const EXPORT_TILE = 512;
+/** The size of the trial still that shows whether the device can render pictures at all. */
+const TRIAL_STILL = { width: 640, height: 360 } as const;
 /** A still the GPU cannot hold is retried at this share of each side, down to the smallest long edge. */
 const STILL_SHRINK = 0.85;
 const STILL_SMALLEST_EDGE = 640;
@@ -69,11 +71,16 @@ export class StillMemoryError extends Error {
   }
 }
 
-function exportTiles(width: number, height: number): Region[] {
+/** Whether this device can render a still, found before the person presses Render. */
+export type StillSupport =
+  | { readonly available: true; readonly precisionNotice: string | null }
+  | { readonly available: false; readonly reason: string };
+
+function exportTiles(width: number, height: number, edge: number): Region[] {
   const tiles: Region[] = [];
-  for (let y = 0; y < height; y += EXPORT_TILE) {
-    for (let x = 0; x < width; x += EXPORT_TILE) {
-      tiles.push({ x, y, width: Math.min(EXPORT_TILE, width - x), height: Math.min(EXPORT_TILE, height - y) });
+  for (let y = 0; y < height; y += edge) {
+    for (let x = 0; x < width; x += edge) {
+      tiles.push({ x, y, width: Math.min(edge, width - x), height: Math.min(edge, height - y) });
     }
   }
   return tiles;
@@ -145,6 +152,36 @@ export class ViewportController {
 
   get maxImageSize(): number {
     return this.renderer.maxImageSize;
+  }
+
+  get deviceClass(): DeviceClass {
+    return this.renderer.capabilities.deviceClass;
+  }
+
+  /** Reserves a small still and frees it again: the device either can render pictures or says why not. */
+  checkStillSupport(): StillSupport {
+    if (this.busy) return { available: true, precisionNotice: this.precisionNotice };
+    try {
+      this.renderer.disposeTarget(this.renderer.createStillTarget(TRIAL_STILL.width, TRIAL_STILL.height));
+      return { available: true, precisionNotice: this.precisionNotice };
+    } catch (problem) {
+      if (!(problem instanceof GpuAllocationError)) throw problem;
+      return {
+        available: false,
+        reason: `This device cannot prepare a picture of any size right now: it ran out of graphics memory. Close other tabs and apps, then open this panel again. (Technical detail: ${problem.message})`,
+      };
+    }
+  }
+
+  private get precisionNotice(): string | null {
+    return this.renderer.capabilities.accumulation === "rgba8" ? REDUCED_PRECISION_NOTICE : null;
+  }
+
+  /** The view as drawn on screen, at screen size: what a person can still save when no larger picture fits. */
+  captureView(decorate?: StillRequest["decorate"]): ImageData {
+    const image = this.renderer.readCanvas();
+    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+    return decorate ? decorated(image, (context) => decorate(context, this.viewOf(frame, image.width, image.height))) : image;
   }
 
   setSettings(settings: SceneSettings): void {
@@ -219,7 +256,7 @@ export class ViewportController {
       camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
       time: this.clock,
     };
-    const tiles = exportTiles(width, height);
+    const tiles = exportTiles(width, height, DEVICE_PROFILES[this.deviceClass].exportTile);
     const total = tiles.length * samples;
     let done = 0;
     let perFrame = 1;

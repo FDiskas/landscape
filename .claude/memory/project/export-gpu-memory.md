@@ -6,7 +6,10 @@ updated: 2026-12-17
 ---
 
 ### Rule / Fact
-- The accumulation pair is RGBA16F with mipmaps; erosion uses RGBA32F/RG32F. `requireExtensions` (renderer.ts) already demands EXT_color_buffer_float and OES_texture_float_linear at startup, so a device that shows the live view can render RGBA16F. A float-format fallback chain (RGBA32F, RGBA16F, RGBA8) cannot be reached.
+- The accumulation pair was always RGBA16F with mipmaps; erosion and the height probe need RGBA32F/RG32F render targets. So a device that runs the app at all can render RGBA32F, and a float-format fallback for accumulation only matters when RGBA16F alone fails.
+- `src/engine/capabilities.ts` probes by drawing into a 16 px mipmapped texture (status, clear to 3.5, mip generation, read-back >= 3.15). Enable `OES_texture_float_linear` BEFORE probing: generateMipmap on RG32F fails without it and a strict probe then rejects a working GPU. Chain: RGBA16F, RGBA32F, RGBA8 (log-encoded fourth root, 0..64, stochastic rounding, in `ACCUMULATION_CODEC`). The surface bake follows the working half-float format. RGBA8 is reachable only through `?accum=u8` or a driver whose 16F and 32F both fail the probe.
+- Debug flags: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`. Mobile profile: 256 px tiles, save panel on Draft. The panel runs `checkStillSupport` (a 640x360 still) on open; failure disables Render and offers the on-screen view.
+- Measured on the Mac (Metal): f16 vs f32 are equal in frame time (41.5 vs 41.9 ms); f16 vs f32 exports 45 dB PSNR (mean abs diff 1/255, f32 +0.2% brighter); u8 37 dB, +0.2% brighter, slightly grainier, sun in frame untested.
 - The old error string came from `createFramebuffer` on ANY incomplete framebuffer. Real cause on phones: the export-size pair plus the readback were allocated while the preview target was still alive, and the RGBA8 readback only after the last sample.
 - Stills now go through `createStillTarget` (pair + readback, cleared to commit memory). `ViewportController` frees the preview target first and retries at 85% per side down to a 640 px long edge (`StillMemoryError` below that). Spp does not change memory, only time.
 

@@ -68,3 +68,16 @@ vec3 gradientNoise(vec2 x,int period,uint salt){
     ga+u.x*(gb-ga)+u.y*(gc-ga)+u.x*u.y*(ga-gb-gc+gd)+du*(u.yx*k+vec2(vb,vc)-va));
 }
 `;
+
+/**
+ * RGBA8 accumulation, for GPUs that cannot draw into float textures. Light is stored as its fourth
+ * root, so 256 steps cover 0 to 64 with an error of a few percent, and it is rounded at random
+ * (not to the nearest step) so the running average keeps converging instead of stalling.
+ */
+export const ACCUMULATION_CODEC = /* glsl */ `
+uniform float accumQuantized;
+const float ACCUM_RANGE=64.;
+vec3 packAccum(vec3 light,vec3 dither){return floor(pow(clamp(light/ACCUM_RANGE,0.,1.),vec3(.25))*255.+dither)/255.;}
+vec3 unpackAccum(vec3 stored){vec3 square=stored*stored;return square*square*ACCUM_RANGE;}
+vec3 accumulated(vec3 stored){return accumQuantized>0.?unpackAccum(stored):stored;}
+`;

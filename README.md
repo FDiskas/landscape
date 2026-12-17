@@ -13,7 +13,9 @@ bun dev        # http://localhost:3000
 
 Type check: `bunx tsc --noEmit -p .` · Production build: `bun run build`
 
-Needs a browser with WebGL2 and the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari).
+Needs a browser with WebGL2 and the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari). At start-up the renderer draws into each float format it relies on, because a listed extension does not prove the format works (`src/engine/capabilities.ts`). The running image average is half-float (RGBA16F); it falls back to RGBA32F, then to RGBA8 with a log-encoded, randomly rounded average (the save panel says when precision is reduced).
+
+Test switches in the page address: `?accum=f16|f32|u8` forces the accumulation format, `?device=mobile|desktop` forces the device class (mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
 
 ## Use
 
