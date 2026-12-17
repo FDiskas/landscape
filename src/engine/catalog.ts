@@ -42,6 +42,8 @@ export interface LandscapeDefinition {
   readonly lushness: number;
   /** Stream-power erosion rate; multiplies the Erosion slider. */
   readonly fluvial: number;
+  /** Tint of bare rock over a neutral grey: warm pale limestone above 1, dark schist below. */
+  readonly rock: Vec3;
   /** Absorption per km and in-scattering tint of the water body. */
   readonly waterAbsorb: Vec3;
   readonly waterScatter: Vec3;
@@ -58,7 +60,7 @@ export const LANDSCAPES = {
       erosion: 0.035, reliefKm: 2.2,
     },
     waterFraction: 0.1, snowFraction: 0.5, treeFraction: 0.33, forest: 0.9, flowers: 0.4, lushness: 1, fluvial: 0.0016,
-    waterAbsorb: [300, 45, 38], waterScatter: [0.01, 0.075, 0.08],
+    rock: [1, 0.96, 0.9], waterAbsorb: [300, 45, 38], waterScatter: [0.01, 0.075, 0.08],
     camera: { distance: 6.5, altitude: 0.45, pitch: -11, fov: 60 },
   },
   dolomites: {
@@ -70,7 +72,7 @@ export const LANDSCAPES = {
       erosion: 0.025, reliefKm: 1.9,
     },
     waterFraction: 0.13, snowFraction: 0.72, treeFraction: 0.28, forest: 1.1, flowers: 1, lushness: 1.2, fluvial: 0.001,
-    waterAbsorb: [320, 60, 40], waterScatter: [0.01, 0.06, 0.05],
+    rock: [1.4, 1.24, 1], waterAbsorb: [320, 60, 40], waterScatter: [0.01, 0.06, 0.05],
     camera: { distance: 3.2, altitude: 0.025, pitch: 5, fov: 58 },
   },
   highlands: {
@@ -82,7 +84,7 @@ export const LANDSCAPES = {
       erosion: 0.04, reliefKm: 1.05,
     },
     waterFraction: 0.07, snowFraction: 2, treeFraction: 0.3, forest: 0.25, flowers: 0.3, lushness: 0.9, fluvial: 0.0024,
-    waterAbsorb: [380, 140, 90], waterScatter: [0.012, 0.018, 0.016],
+    rock: [0.78, 0.76, 0.72], waterAbsorb: [380, 140, 90], waterScatter: [0.012, 0.018, 0.016],
     camera: { distance: 4.2, altitude: 0.04, pitch: 0, fov: 52 },
   },
   fjord: {
@@ -94,7 +96,7 @@ export const LANDSCAPES = {
       erosion: 0.06, reliefKm: 1.5,
     },
     waterFraction: 0.2, snowFraction: 0.68, treeFraction: 0.42, forest: 1, flowers: 0.1, lushness: 1.1, fluvial: 0.0016,
-    waterAbsorb: [420, 90, 55], waterScatter: [0.004, 0.03, 0.04],
+    rock: [0.85, 0.86, 0.88], waterAbsorb: [420, 90, 55], waterScatter: [0.004, 0.03, 0.04],
     camera: { distance: 10, altitude: 0.05, pitch: 2, fov: 52 },
   },
   meadows: {
@@ -106,7 +108,7 @@ export const LANDSCAPES = {
       erosion: 0.03, reliefKm: 0.65,
     },
     waterFraction: 0.12, snowFraction: 0.7, treeFraction: 0.55, forest: 0.9, flowers: 1.4, lushness: 1.6, fluvial: 0.0012,
-    waterAbsorb: [300, 80, 60], waterScatter: [0.01, 0.05, 0.04],
+    rock: [1.05, 1, 0.9], waterAbsorb: [300, 80, 60], waterScatter: [0.01, 0.05, 0.04],
     camera: { distance: 3, altitude: 0.05, pitch: -2, fov: 60 },
   },
   archipelago: {
@@ -118,7 +120,7 @@ export const LANDSCAPES = {
       erosion: 0.03, reliefKm: 0.7,
     },
     waterFraction: 0.3, snowFraction: 2, treeFraction: 0.6, forest: 0.9, flowers: 0.2, lushness: 1.2, fluvial: 0.0014,
-    waterAbsorb: [280, 40, 25], waterScatter: [0.006, 0.05, 0.06],
+    rock: [0.95, 0.9, 0.84], waterAbsorb: [280, 40, 25], waterScatter: [0.006, 0.05, 0.06],
     camera: { distance: 2.2, altitude: 0.16, pitch: -5, fov: 55 },
   },
 } as const satisfies Record<string, LandscapeDefinition>;
@@ -152,7 +154,7 @@ export const LIGHTING = {
     mist: 1.1, halo: 0.67, clouds: 0.3, cirrus: 0.55, stars: 0, exposure: 0.1,
   },
   morning: {
-    name: "Clear morning", bearing: 140, elevation: 24,
+    name: "Clear morning", bearing: 105, elevation: 24,
     zenith: [0.006, 0.062, 0.215], horizon: [0.52, 0.89, 1.32], below: [0.076, 0.22, 0.47],
     direct: [2.68, 2.53, 2.32], sky: [0.3, 0.48, 0.8], bounce: [0.13, 0.16, 0.2],
     mist: 0.7, halo: 0.32, clouds: 0.42, cirrus: 0.3, stars: 0, exposure: -0.1,

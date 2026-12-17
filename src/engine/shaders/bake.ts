@@ -299,23 +299,19 @@ void main(){
 }
 `;
 
-/** Down-samples the heightfield to block maxima and means for CPU readback. */
+/**
+ * Packs the heightfield for CPU readback: each texel holds the heights of a
+ * 2×2 block, in the order (x,y) = (0,0), (1,0), (0,1), (1,1).
+ */
 export const BAKE_PROBE = /* glsl */ `
 ${COMMON}
 uniform sampler2D heightTex;
-uniform int blockSize;
 out vec4 frag;
 
 void main(){
-  ivec2 base=ivec2(gl_FragCoord.xy)*blockSize;
-  float highest=-1e9, total=0.;
-  for(int y=0;y<8;y++)for(int x=0;x<8;x++){
-    if(x>=blockSize||y>=blockSize)continue;
-    float h=texelFetch(heightTex,base+ivec2(x,y),0).r;
-    highest=max(highest,h);
-    total+=h;
-  }
-  frag=vec4(highest,total/float(blockSize*blockSize),0,1);
+  ivec2 base=ivec2(gl_FragCoord.xy)*2;
+  frag=vec4(texelFetch(heightTex,base,0).r,texelFetch(heightTex,base+ivec2(1,0),0).r,
+            texelFetch(heightTex,base+ivec2(0,1),0).r,texelFetch(heightTex,base+ivec2(1,1),0).r);
 }
 `;
 

@@ -2,7 +2,7 @@
 
 Procedural landscape wallpapers in the browser. Pick a place and a light, move the camera, and save a JPG up to 5K for your desktop or phone.
 
-Everything is rendered live on the GPU with WebGL2: a heightfield shaped by stream-power erosion (drainage-area incision run on the GPU), ray-marched with cubic filtering and near-field rock detail; lakes, forests with self-shadowing crowns, flower meadows, scree and snow; a volumetric cumulus layer with cloud shadows and reflections; aerial perspective; and a film finish (ACES, bloom, light shafts, grain).
+Everything is rendered live on the GPU with WebGL2: a heightfield shaped by stream-power erosion (drainage-area incision run on the GPU), ray-marched with cubic filtering and near-field detail (rock ledges along tilted beds, hummocks, boulders); lakes, forests with self-shadowing crowns, flower meadows with individual grass blades up close, scree and snow that keeps to ledges; a volumetric cumulus layer (flat bases, towering tops, billowed rims) with cloud shadows and reflections; aerial perspective from molecular and aerosol scattering; and a film finish (ACES, bloom, light shafts, grain).
 
 ## Run
 
@@ -37,4 +37,4 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 
 ## Credits
 
-The look and the UI follow [Cloud Lab](https://cloud-lab-lovis.vercel.app/) by Lovis Odin ([source](https://github.com/lovisdotio/cloud-lab), MIT License, © 2026 Lovis Odin). The cloud scattering model in `src/engine/shaders/trace.ts` (Henyey-Greenstein phase lobes and multiple-scattering orders), the lighting-rig structure in `src/engine/catalog.ts` and the sky gradient and halo formulas are adapted from that project.
+The look and the UI follow [Cloud Lab](https://cloud-lab-lovis.vercel.app/) by Lovis Odin ([source](https://github.com/lovisdotio/cloud-lab), MIT License, © 2026 Lovis Odin). The cloud scattering model in `src/engine/shaders/trace.ts` (Henyey-Greenstein phase lobes and multiple-scattering orders), the lighting-rig structure in `src/engine/catalog.ts` and the sky gradient and halo formulas are adapted from that project. The cloud shape follows the Nubis approach (weather map, height gradient, billow and wisp erosion) described by Schneider and Vos (Guerrilla Games, SIGGRAPH 2015).

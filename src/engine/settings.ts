@@ -201,6 +201,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       flowers: land.flowers * settings.flowers,
       ripples: settings.ripples,
       haze,
+      rockTint: land.rock,
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
       cloudCoverage: settings.clouds,

@@ -52,8 +52,10 @@ const UNIT = {
 } as const;
 const TILE_KM = 48;
 const HEIGHTMAP_SIZE = 2048;
-const PROBE_BLOCK = 4;
-const PROBE_SIZE = HEIGHTMAP_SIZE / PROBE_BLOCK;
+/** The probe packs 2×2 heightfield texels into one RGBA texel. */
+const PROBE_SIZE = HEIGHTMAP_SIZE / 2;
+/** Room above the heightfield for outcrops and boulders finer than a texel (km). */
+const SUB_TEXEL_RELIEF_KM = 0.002;
 const NOISE_SIZE = 128;
 const BAKE_STRIP_ROWS = 256;
 /** Erosion runs on a coarse grid; its height change is added back to the full heightfield. */
@@ -63,7 +65,7 @@ const EROSION_FACTOR = HEIGHTMAP_SIZE / EROSION_SIZE;
 const EROSION_PASSES = 300;
 const EROSION_FLUSH_INTERVAL = 16;
 const CLOUD_FLOOR_KM = 1.5;
-const CLOUD_THICKNESS_KM = 1.5;
+const CLOUD_THICKNESS_KM = 2.6;
 const SHAFT_GAIN = 0.55;
 
 /** Ping-pong index: the texture a given sample writes. */
@@ -181,23 +183,39 @@ export class LandscapeRenderer {
     }
   }
 
-  /** Highest ground (km) near a point, from block maxima of the baked heightfield. */
+  /**
+   * Ground height (km) near a point, never below the rendered surface: a
+   * bilinear blend of each texel's highest neighbour, plus room for relief
+   * finer than a texel. Smooth, so a camera riding on it does not jump.
+   */
   groundHeight(x: number, z: number): number {
-    const scale = PROBE_SIZE / TILE_KM;
+    const scale = HEIGHTMAP_SIZE / TILE_KM;
     const u = x * scale - 0.5;
     const v = z * scale - 0.5;
     const u0 = Math.floor(u);
     const v0 = Math.floor(v);
     const fu = u - u0;
     const fv = v - v0;
-    const at = (i: number, j: number) => {
-      const wrappedI = ((i % PROBE_SIZE) + PROBE_SIZE) % PROBE_SIZE;
-      const wrappedJ = ((j % PROBE_SIZE) + PROBE_SIZE) % PROBE_SIZE;
-      return this.heightProbe[(wrappedJ * PROBE_SIZE + wrappedI) * 4] ?? 0;
-    };
+    const at = (i: number, j: number) => this.neighbourhoodPeak(i, j);
     const top = at(u0, v0) * (1 - fu) + at(u0 + 1, v0) * fu;
     const bottom = at(u0, v0 + 1) * (1 - fu) + at(u0 + 1, v0 + 1) * fu;
-    return top * (1 - fv) + bottom * fv;
+    return top * (1 - fv) + bottom * fv + SUB_TEXEL_RELIEF_KM;
+  }
+
+  /** Highest heightfield texel in the 3×3 block around a texel. */
+  private neighbourhoodPeak(i: number, j: number): number {
+    let peak = -Infinity;
+    for (let dj = -1; dj <= 1; dj++) {
+      for (let di = -1; di <= 1; di++) peak = Math.max(peak, this.heightTexel(i + di, j + dj));
+    }
+    return peak;
+  }
+
+  private heightTexel(i: number, j: number): number {
+    const x = ((i % HEIGHTMAP_SIZE) + HEIGHTMAP_SIZE) % HEIGHTMAP_SIZE;
+    const y = ((j % HEIGHTMAP_SIZE) + HEIGHTMAP_SIZE) % HEIGHTMAP_SIZE;
+    const packed = ((y >> 1) * PROBE_SIZE + (x >> 1)) * 4;
+    return this.heightProbe[packed + (x & 1) + (y & 1) * 2] ?? 0;
   }
 
   surfaceLevel(scene: ResolvedScene, x: number, z: number): number {
@@ -412,13 +430,11 @@ export class LandscapeRenderer {
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers.probe);
     gl.viewport(0, 0, PROBE_SIZE, PROBE_SIZE);
-    this.programs.probe.use({ heightTex: UNIT.height, blockSize: PROBE_BLOCK });
+    this.programs.probe.use({ heightTex: UNIT.height });
     drawFullscreenTriangle(gl);
     gl.readPixels(0, 0, PROBE_SIZE, PROBE_SIZE, gl.RGBA, gl.FLOAT, this.heightProbe);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    let peak = 0;
-    for (let i = 0; i < this.heightProbe.length; i += 4) peak = Math.max(peak, this.heightProbe[i] ?? 0);
-    this.peakHeight = peak;
+    this.peakHeight = this.heightProbe.reduce((peak, height) => Math.max(peak, height), 0);
   }
 
   private createRenderTexture(internalFormat: number, size: number): RenderTexture {

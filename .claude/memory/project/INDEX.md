@@ -1,1 +1,1 @@
-- [renderer-gotchas](renderer-gotchas.md) — do not touch water shading; erosion/tree/cloud/rock pitfalls; user's dev server on :3000; headless test flag; Cloud Lab credit. tags: webgl, glsl, erosion, testing
+- [renderer-gotchas](renderer-gotchas.md) — do not touch water shading; erosion/tree/cloud/grass/rock pitfalls; banding causes; user's dev server on :3000; headless Chrome test; Cloud Lab credit. tags: webgl, glsl, erosion, clouds, testing

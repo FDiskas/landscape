@@ -1,26 +1,31 @@
 ---
 name: renderer-gotchas
-description: Non-obvious rules of the WebGL landscape renderer (erosion, trees, clouds, water) and how to test visuals headlessly
-keywords: [webgl, glsl, erosion, trees, clouds, water, camera, screenshot, cdp, cloud-lab, attribution]
-source: user requests (Cloud Lab-style landscape wallpaper app; realism pass vs. Tatra reference photo)
+description: Non-obvious rules of the WebGL landscape renderer (erosion, trees, clouds, grass, water) and how to test visuals headlessly
+keywords: [webgl, glsl, erosion, trees, clouds, grass, water, camera, screenshot, cdp, cloud-lab, attribution, jitter, banding]
+source: user requests (Cloud Lab-style landscape wallpaper app; realism passes vs. Tatra, Rockies and Patagonia reference photos)
 updated: 2026-12-17
 ---
 
 ### Rule / Fact
-- Goal: renders as close to real photos as possible. The look follows Cloud Lab (MIT); README.md credits it. Keep that credit.
-- **Do not change the water shading** (`waterNormal`, `traceReflection`, `shadeWater`, its `fogAmount`). The user rated the water the strongest part. Terrain uses `aerialPerspective`; water keeps `fogAmount`.
+- Goal: renders as close to real landscape photos as possible, near and far. The user judges close-ups too. The look follows Cloud Lab (MIT); README.md credits it. Keep that credit.
+- **Do not change the water shading** (`waterNormal`, `traceReflection`, `shadeWater`, its `fogAmount`). The user rated the water the strongest part. Terrain and clouds use `airBetween`/`aerialPerspective`; water keeps `fogAmount`.
 - The user runs the dev server on port 3000. Do not start a second one.
-- `<main data-refined="true">` means the preview has converged. Headless screenshot tests wait for it.
+- `<main data-refined="true">` means the preview has converged (40 samples). Headless screenshot tests wait for it. Headless Chrome with `--headless=new --use-angle=d3d11 --enable-gpu` on its own debug port renders WebGL2 fine on the Windows dev machine.
 - Top-down debug view: `c.altitude=3&c.pitch=-1.39` (pitch in radians).
+- `renderer.groundHeight` reads the exact heightfield (2×2 texels packed per probe texel). The camera can get within a few metres of the ground, so close-up detail (grass blades, boulders) is visible.
 
 ### Why
 - Stream-power erosion at 2048² took about 17 s per bake. At 1024² with 300 passes, plus the cubic delta added back to 2048², it takes well under 1 s.
 - Doubling the gully noise (`shape.erosion`) made Alpine slopes rough everywhere and removed the grass, so that change was reverted.
+- Cloud banding had three separate causes, each fixed: the start jitter covered only part of the empty-air stride; the light-march start used the screen-space jitter, which is correlated between rows; trilinear creases of RGBA8 noise on flat cloud bases.
 
 ### How to apply
 - GLSL ES `%` on negative ints is undefined: use `wrapCell`. `smooth` is a reserved word.
 - Erosion must fade near `baseLevel` (`SHORE_FADE_KM`), or valleys plane into flat shelves at the water level.
-- Tree density is sampled at the shading point: trees shrink with `presence` (no hard cut), and the march and the shading must use the same inputs (`groundSample` height, baked normal `.y`).
+- Tree density is sampled at the shading point: trees shrink with `presence` (no hard cut), and the march and the shading must use the same inputs (`groundSample` height, baked normal `.y`). A hit counts as a crown by its height above `groundDetail`, not above the bare heightfield.
 - Cloud noise mip must follow the pixel footprint, not the march step, or the edge detail blurs away.
+- Any stepped march (clouds, light march, grass slices) needs a per-sample random offset that spans a whole step. Use a hash (`hashCell` of pixel and sample), not the interleaved-gradient `jitter`, when the result is noisy, or the leftover noise prints as horizontal stripes.
+- To test where banding comes from, set the cloud light `tau` to a constant and compare.
 - Rock texture uses world-space 3D noise; planar xz noise stretches into "wood grain" on cliffs.
+- Rock ledges and bed tones share `bedCoordinate`, so the shading follows the geometry.
 - PowerShell `WriteAllLines` writes CRLF and breaks later multi-line text patches. Write with `WriteAllText` and LF.
