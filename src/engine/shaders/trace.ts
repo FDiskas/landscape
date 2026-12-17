@@ -2160,6 +2160,12 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo*=mix(.55,1.,smoothstep(0.,.0015,shoreRel));
   // Turf at the water is soaked: darker and lusher, a band tens of metres wide with a ragged edge.
   albedo*=mix(.62,1.,smoothstep(.0005,.008,shoreRel+shoreFine*.003));
+  // The splash zone: whatever the bank, rock, turf or gravel, the first metre or two above the water is wet, dark
+  // and slick, its upper edge ragged where the lapping reaches. Measured up from the water at the hit itself, so it is
+  // a band of constant height on a cliff as on a beach.
+  float lapped=p.y-waterLevel;
+  float splash=1.-smoothstep(.0001,.0007+max(shoreFine*.0016+shoreWide*.0012+.0012,0.),lapped);
+  albedo*=mix(1.,.42,splash);
   albedo*=mix(1.,swardShade,grassCover);
   // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
   float ledge=1.-smoothstep(.0,.3,beds.x);
@@ -2350,10 +2356,15 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   vec3 air;
   vec3 color=skyRadiance(r,dot(r,sunDir),air);
   PlantProbe plants;
-  float tHit=traceTerrain(p+r*.001,r,MAX_DIST,quality==2?220:130,false,plants);
+  // The visible waterline is where the detailed ground (outcrops and ledges, mostly below the bilinear heightfield)
+  // meets the water, so beside a bank the water lies under the heightfield the reflection is traced against. Started
+  // there, the ray hit the bank at once and showed it, sunlit, as a thin bright line along every steep shore.
+  vec3 start=p+r*.001;
+  start.y=max(start.y,baseHeight(start.xz)+.0004);
+  float tHit=traceTerrain(start,r,MAX_DIST,quality==2?220:130,false,plants);
   float tEnd=MAX_DIST;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(p+r*tHit,r,travelled+tHit,false,plants),p,r,tHit,air);
+    color=aerialPerspective(shadeTerrain(start+r*tHit,r,travelled+tHit,false,plants),start,r,tHit,air);
     tEnd=tHit;
   }
   float depth;
@@ -2467,6 +2478,10 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
     float streaks=smoothstep(.5,.72,planarNoise(p.xz*vec2(1.,2.4),.012,.41,fp).g+(planarNoise(p.xz,.004,.33,fp).b-.45)*.5);
     float rim=(1.-smoothstep(.0002,.0016,edge))*streaks;
     foam=rim*windy*gentle*sat(.25+ripples*2.5)*smoothstep(-.0004,.0002,edge);
+    // A steep bank is lapped, not beached: a thin ribbon of scattered foam where the water is a metre or so deep at
+    // most (the bank's own slope sets its width), broken into streaks and patchy along the shore, never a line.
+    float lap=(1.-smoothstep(.0002,.001+ragged*.4,depth))*smoothstep(.42,.66,planarNoise(p.xz*vec2(1.,2.4),.012,.41,fp).g+(planarNoise(p.xz,.004,.33,fp).b-.45)*.5);
+    foam=max(foam,lap*mix(.2,1.,windy)*(1.-gentle)*sat(.4+ripples*2.));
   }
   return mix(color,(sunColor*sunHeight*sunVis+skyLight)*.35*vec3(.94,.97,1.),foam*.55);
 }
