@@ -117,3 +117,12 @@ export const PauseIcon = () => (
     <path d="M8 5v14M16 5v14" strokeWidth={2.6} />
   </Icon>
 );
+
+export const ShareIcon = () => (
+  <Icon>
+    <circle cx="18" cy="5.5" r="2.5" />
+    <circle cx="6" cy="12" r="2.5" />
+    <circle cx="18" cy="18.5" r="2.5" />
+    <path d="m8.2 10.8 7.6-4.1M8.2 13.2l7.6 4.1" />
+  </Icon>
+);

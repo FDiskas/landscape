@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useBirds } from "./app/useBirds";
+import { useShare } from "./app/useShare";
 import { useThumbnails } from "./app/useThumbnails";
 import { useViewport } from "./app/useViewport";
 import { useWallpaperExport } from "./app/useWallpaperExport";
@@ -12,6 +13,7 @@ import { AdjustPanel } from "./ui/AdjustPanel";
 import { ExportPanel } from "./ui/ExportPanel";
 import { DiceIcon, DownloadIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
+import { ShareDialog } from "./ui/ShareDialog";
 import { TopBar } from "./ui/TopBar";
 import "./index.css";
 
@@ -55,6 +57,7 @@ export function App() {
   const thumbnails = useThumbnails(controller, settled);
   const drawBirds = useBirds(controller, birdsRef, playing);
   const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
+  const sharer = useShare(controller, { settings, camera, decorate: drawBirds });
 
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
   useEffect(() => controller?.setMode(mode), [controller, mode]);
@@ -131,6 +134,7 @@ export function App() {
           onPlay={() => setPlaying((value) => !value)}
           onResetView={() => updateCamera(defaultCamera(settings.landscape, settings.seed))}
           onSave={openExport}
+          onShare={() => void sharer.share()}
           onFullscreen={toggleFullscreen}
           onHide={() => setHidden(true)}
         />
@@ -230,6 +234,7 @@ export function App() {
           </div>
         </div>
       )}
+      {sharer.state && <ShareDialog state={sharer.state} onClose={sharer.close} />}
       {exporter.error && (
         <div className="export-overlay" onClick={exporter.clearError}>
           <div className="glass export-card error">{exporter.error}</div>

@@ -1,6 +1,9 @@
 # dependencies (bun install)
 node_modules
 
+# shared scenes (runtime data)
+data
+
 # output
 out
 dist

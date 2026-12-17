@@ -1,5 +1,5 @@
 import type { InteractionMode } from "../app/viewport";
-import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, SunIcon } from "./icons";
+import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
   readonly mode: InteractionMode;
@@ -8,6 +8,7 @@ export interface TopBarProps {
   readonly onPlay: () => void;
   readonly onResetView: () => void;
   readonly onSave: () => void;
+  readonly onShare: () => void;
   readonly onFullscreen: () => void;
   readonly onHide: () => void;
 }
@@ -17,7 +18,7 @@ const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: 
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
 ];
 
-export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onFullscreen, onHide }: TopBarProps) {
+export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onShare, onFullscreen, onHide }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -48,6 +49,9 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onF
         </button>
         <button type="button" className="icon-button" title="Save wallpaper (P)" aria-label="Save wallpaper" onClick={onSave}>
           <CameraIcon />
+        </button>
+        <button type="button" className="icon-button" title="Share a link" aria-label="Share a link" onClick={onShare}>
+          <ShareIcon />
         </button>
         <button type="button" className="icon-button" title="Fullscreen (F)" aria-label="Fullscreen" onClick={onFullscreen}>
           <ExpandIcon />

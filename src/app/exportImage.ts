@@ -45,12 +45,12 @@ export function fitResolution(option: ResolutionOption, limit: number): Resoluti
   return { ...option, width: Math.floor(option.width * scale), height: Math.floor(option.height * scale) };
 }
 
-export async function encodeJpeg(image: ImageData): Promise<Blob> {
+export async function encodeJpeg(image: ImageData, quality = JPEG_QUALITY): Promise<Blob> {
   const canvas = new OffscreenCanvas(image.width, image.height);
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Cannot create a 2D canvas for JPEG encoding.");
   context.putImageData(image, 0, 0);
-  return canvas.convertToBlob({ type: "image/jpeg", quality: JPEG_QUALITY });
+  return canvas.convertToBlob({ type: "image/jpeg", quality });
 }
 
 export function downloadBlob(blob: Blob, fileName: string): void {
