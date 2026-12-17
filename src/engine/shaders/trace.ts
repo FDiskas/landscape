@@ -2123,9 +2123,18 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   float down=max(-refracted.y,.2);
   float depth=max(waterLevel-baseHeight(p.xz),0.);
   vec2 bedXZ=p.xz+refracted.xz*(depth/down);
-  float bedDepth=max(waterLevel-baseHeight(bedXZ),0.);
+  // The bed seen through water is soft: light scatters in the water between the bed and the eye, so the bed is
+  // averaged over a patch that widens with depth. Flat shelves just under the surface then fade with depth
+  // instead of ending in a crisp bright polygon.
+  float spread=.0015+depth*2.5;
+  float bedDepth=0.;
+  for(int k=0;k<4;k++){
+    float a=float(k)*1.5708+.6;
+    bedDepth+=max(waterLevel-baseHeight(bedXZ+vec2(cos(a),sin(a))*spread),0.);
+  }
+  bedDepth=.5*bedDepth*.5+.5*max(waterLevel-baseHeight(bedXZ),0.);
   float path=bedDepth/down+bedDepth;
-  vec3 bedAlbedo=mix(vec3(.3,.27,.2),vec3(.11,.1,.085),smoothstep(.002,.02,bedDepth));
+  vec3 bedAlbedo=mix(vec3(.3,.27,.2),vec3(.11,.1,.085),smoothstep(.0005,.03,bedDepth));
   float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p);
   float sunHeight=max(sunDir.y,0.);
   vec3 bedLight=sunColor*sunHeight*sunVis+skyLight*.6;
