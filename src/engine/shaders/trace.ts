@@ -232,10 +232,22 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   if(forest<=0.)return 0.;
   float above=smoothstep(waterLevel+.004,waterLevel+.018,ground+slack);
   float under=1.-smoothstep(treeLine-.14,treeLine,ground-slack);
-  float level=smoothstep(.78,.92,upness+slack*8.);
+  if(above*under<=0.)return 0.;
+  float steepness=upness+slack*8.;
+  float level=smoothstep(.78,.92,steepness);
   float patches=planarNoise(xz,4.2,.27,0.).g*.75+planarNoise(xz,1.1,.61,0.).r*.25;
   float threshold=1.-forest*.42-slack*8.;
-  return smoothstep(threshold-.06,threshold+.06,patches)*above*under*level;
+  float broad=smoothstep(threshold-.06,threshold+.06,patches)*level;
+  // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
+  // however the broad patches fall; only the lowest few hundred metres above the water, where soil and moisture
+  // gather. Higher up the face is rock and scree.
+  float flank=smoothstep(.62,.74,steepness)*(1.-smoothstep(.88,.95,steepness))*(1.-smoothstep(.12,.34,ground-slack-waterLevel));
+  if(flank>0.){
+    float stands=planarNoise(xz,.9,.35,0.).g*.65+planarNoise(xz,.3,.52,0.).b*.35;
+    float standEdge=.64-forest*.2-slack*8.;
+    broad=max(broad,flank*smoothstep(standEdge-.05,standEdge+.05,stands));
+  }
+  return broad*above*under;
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
