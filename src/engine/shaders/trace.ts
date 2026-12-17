@@ -1,3 +1,4 @@
+import type { CrownModel } from "../catalog";
 import { COMMON, CUBIC_SAMPLE } from "./common";
 
 /**
@@ -6,8 +7,10 @@ import { COMMON, CUBIC_SAMPLE } from "./common";
  * forest, snow and water, traces reflections, integrates a cumulus layer and
  * aerial perspective (molecular and aerosol scattering).
  * Each call adds one jittered sample to the running average in `history`.
+ * Volume crowns (FOLIAGE_VOLUME) are foliage like cloud, which a ray crosses
+ * and gathers; solid crowns are surfaces it hits.
  */
-export const TRACE = /* glsl */ `
+const TRACE = /* glsl */ `
 ${COMMON}
 ${CUBIC_SAMPLE}
 uniform sampler2D heightTex, surfaceTex, shadowTex, history;
@@ -20,6 +23,8 @@ uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
 uniform float halo, stars, cirrus;
 uniform float tileSize, maxHeight, waterLevel, snowLine, treeLine;
 uniform float snow, greenery, forest, flowers, ripples, haze;
+// Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.
+uniform float fog, fogFloor, fogHeight;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
 uniform float cloudCoverage, cloudBase, cloudTop;
 uniform vec2 cloudShift;
@@ -43,8 +48,30 @@ const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
 // Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
 const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
 const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6.;
+#ifndef FOLIAGE_VOLUME
 const int MODEL_SHADOW_STEPS=14;
+#else
+const int MODEL_SHADOW_STEPS=24;
+#endif
 const float MODEL_SHADOW_REACH=.06, MODEL_SHADOW_SHARPNESS=10.;
+#ifdef FOLIAGE_VOLUME
+// Foliage of modelled trees is a volume, like cloud. Extinction per metre: spruce, larch, broadleaf.
+const vec3 FOLIAGE_EXTINCTION=vec3(8.,3.5,6.);
+// A conifer's trunk ends in a point at this share of the tree's height.
+const float CONIFER_TRUNK_TOP=.85;
+// Least width (m) of a crown's soft rim; further out it widens to a pixel.
+const float FOLIAGE_RIM=.2;
+// Size (km) of the noise tile for clumps of needles and leaves.
+const float FOLIAGE_CLUMP_KM=.0014;
+// Share of the extinction that shades foliage from its nearest surface inward.
+const float FOLIAGE_SELF_SHADE=.35;
+// Least step (km) through a crown, and the stride of the sun march inside one.
+const float FOLIAGE_STEP=.0004, FOLIAGE_SUN_STEP=.0008;
+// A ray stops once this little of the view behind the foliage shows through.
+const float FOLIAGE_HIDDEN=.04;
+// Optical depth toward the sun past which a point gets no sun through the foliage.
+const float FOLIAGE_OPAQUE=10.;
+#endif
 const float LEAF_CLUMP_KM=.03;
 const int CANOPY_SHADOW_STEPS=6;
 const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
@@ -53,7 +80,7 @@ const float FLOWER_TILE_KM=.045;
 const float MICRO_FAR=.45;
 const float BOULDER_CELL=.007;
 // Grass blades resolve inside GRASS_NEAR (km); the blade layer is marched in GRASS_STEPS slices.
-const float GRASS_NEAR=.05, BLADE_TILE_KM=.0011;
+const float GRASS_NEAR=.12, BLADE_TILE_KM=.0011;
 const int GRASS_STEPS=12;
 // Thickness of one rock bed (km).
 const float STRATA_KM=.011;
@@ -63,6 +90,8 @@ const vec3 RAYLEIGH=vec3(.011,.023,.05);
 const float MIE=.03;
 const float RAYLEIGH_FALLOFF=.36, MIE_FALLOFF=.85;
 const float CLOUD_EXTINCTION=75.;
+// Extinction per km of valley fog at density 1 on the valley floor: about 500 m of sight.
+const float FOG_EXTINCTION=6.;
 const float CLOUD_FAR=70.;
 // Weather map, cloud body, billow and wisp scales (km).
 const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
@@ -344,7 +373,14 @@ float whorlCoordinate(Plant tree,ConiferForm form){
   return along+.22*sin(q.y*.9+tree.seed.z*40.)+.12*sin(q.y*2.3+tree.seed.x*17.);
 }
 
+#ifndef FOLIAGE_VOLUME
 /** Distance (m) to one whorl's branches (x) and how deep the point lies among them (y: 0 at the tips, 1 at the trunk). */
+#else
+/**
+ * Distance (m) to one whorl's branches (x) and how shaded the point lies
+ * among them (y: 0 at the tips and on top, toward 1 at the trunk and below).
+ */
+#endif
 vec2 whorl(Plant tree,ConiferForm form,float tier){
   if(tier<0.)return vec2(1e3,0);
   vec3 q=tree.local;
@@ -365,11 +401,26 @@ vec2 whorl(Plant tree,ConiferForm form,float tier){
   float fill=mix(form.fill.x,form.fill.y,within);
   // The uneven spacing steepens the tiers, so the plate distance is scaled down to stay safe.
   float plate=(abs(along-tier-.5)-fill*.5)*form.spacing*.6;
+#ifndef FOLIAGE_VOLUME
   return vec2(max(plate,(radial-reach)*.8),1.-within);
+#else
+  // The underside of a tier lies in the shade of its own branches.
+  float underside=sat(.5-(along-tier-.5)/max(fill,.1));
+  return vec2(max(plate,(radial-reach)*.8),sat(1.-within+.6*underside));
+#endif
 }
 
+#ifndef FOLIAGE_VOLUME
 /** A conifer: distance (m), material, depth in the crown and tone. Each sample tests its own whorl and the nearest one. */
 vec4 conifer(Plant tree,ConiferForm form,float material){
+#else
+/**
+ * A conifer in metres: distance to the foliage of its crown (x, negative
+ * inside), shade among the branches (y, as whorl() gives it) and distance to
+ * the trunk (z). Each sample tests its own whorl and the nearest one.
+ */
+vec3 conifer(Plant tree,ConiferForm form){
+#endif
   vec3 q=tree.local;
   float radial=length(q.xz);
   float along=whorlCoordinate(tree,form);
@@ -386,9 +437,17 @@ vec4 conifer(Plant tree,ConiferForm form,float material){
     vec4 n=volumeNoise(tree.world,.003,footprintAt(tree.world));
     crown.x+=(.5-(n.g*.6+n.b*.4))*form.tufts*2.;
   }
+#ifndef FOLIAGE_VOLUME
   float bark=(.06+tree.height*.008)*(1.-.7*sat(q.y/tree.height));
   float trunk=max(radial-bark,q.y-tree.height*.92);
   return crown.x<trunk?vec4(crown.x,material,crown.y,tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
+#else
+  // The trunk tapers to the leader's tip inside the top whorls, so no cut end shows above the needles.
+  float top=tree.height*CONIFER_TRUNK_TOP;
+  float bark=(.06+tree.height*.008)*pow(sat(1.-q.y/top),.7);
+  float trunk=max(radial-bark,q.y-top);
+  return vec3(crown,trunk);
+#endif
 }
 
 /** A dead spruce: a silver trunk with a broken top and the stubs of its branches. */
@@ -407,8 +466,13 @@ vec4 snag(Plant tree){
   return vec4(min(trunk,stub),MAT_DEADWOOD,0,tree.seed.y);
 }
 
+#ifndef FOLIAGE_VOLUME
 /** A broadleaf tree: a dome of leaf clumps over a bare lower trunk. */
 vec4 broadleaf(Plant tree){
+#else
+/** A broadleaf tree, a dome of leaf clumps over a bare lower trunk, in the parts of conifer(). */
+vec3 broadleaf(Plant tree){
+#endif
   vec3 q=tree.local;
   float h=tree.height;
   float base=h*mix(.3,.45,tree.seed.y);
@@ -423,7 +487,11 @@ vec4 broadleaf(Plant tree){
   }
   float bark=(.07+h*.008)*(1.-.5*sat(q.y/h));
   float trunk=max(length(q.xz)-bark,q.y-centre.y);
+#ifndef FOLIAGE_VOLUME
   return crown<trunk?vec4(crown,MAT_LEAVES,sat(1.-shell),tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
+#else
+  return vec3(crown,sat(1.-shell),trunk);
+#endif
 }
 
 /** A shrub (dwarf pine, alder, juniper): a lumpy cushion sunk into the turf. */
@@ -454,13 +522,72 @@ float shrubDensity(vec2 xz,float ground,float upness){
 /** Share of shrubs drawn as a tint of the ground rather than modelled, at a distance from the eye. */
 float shrubsAsTint(float fromEye){return smoothstep(SHRUB_RANGE*.6,SHRUB_RANGE,fromEye);}
 
+#ifndef FOLIAGE_VOLUME
 vec4 nearestTree(vec3 p,Plot plot,vec4 best){
+#else
+/**
+ * The modelled plants at a point. Solid: the nearest trunk, snag or shrub
+ * (distance km, material, depth in its crown, tone). Foliage: a volume like
+ * cloud (extinction per km summed over the crowns there, then the material,
+ * exposure and tone of the densest; exposure is how open the needles there
+ * are to light, low deep in a clump or near the trunk). CrownGap: distance
+ * (km) to the nearest crown's soft rim, 0 inside it.
+ */
+struct PlantSample{vec4 solid;vec4 foliage;float crownGap;};
+
+/** No plant nearer than gap (km). */
+PlantSample noPlantSample(float gap){return PlantSample(vec4(gap,0,0,0),vec4(0),gap);}
+
+/** Extinction (per km) of a crown's foliage: dense spruce needles, airy larch, leaves between. */
+float foliageExtinction(float material){
+  float perMetre=material==MAT_LARCH?FOLIAGE_EXTINCTION.y:material==MAT_LEAVES?FOLIAGE_EXTINCTION.z:FOLIAGE_EXTINCTION.x;
+  return perMetre*1000.;
+}
+float foliageSpecies(float material){return material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;}
+
+/** Foliage colour of a species: near-black spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
+vec3 foliageColour(float species,float tone){
+  if(species==LARCH){
+    float autumn=1.-smoothstep(.4,.85,greenery);
+    return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
+  }
+  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
+  return vec3(.012,.021,.014)*(.75+.5*tone);
+}
+
+/**
+ * Adds a crown (parts in metres, as conifer() gives them) to the sample. Its
+ * rim fades over a pixel at least, so that a crown far away blurs instead of
+ * flickering, as a cloud edge does.
+ */
+void addCrown(inout PlantSample plants,vec3 parts,float material,float tone,float rim){
+  float trunk=parts.z*.001;
+  if(trunk<plants.solid.x)plants.solid=vec4(trunk,MAT_BARK,0,tone);
+  plants.crownGap=min(plants.crownGap,max(parts.x-rim,0.)*.001);
+  float extinction=foliageExtinction(material);
+  float density=extinction*smoothstep(rim,-rim,parts.x);
+  if(density<=0.)return;
+  plants.foliage.x+=density;
+  // Light reaches into the foliage from its nearest surface, and less of it toward the trunk.
+  float exposure=exp(-max(-parts.x,0.)*extinction*FOLIAGE_SELF_SHADE)*(1.-.6*parts.y);
+  if(density*2.>=plants.foliage.x)plants.foliage.yzw=vec3(material,exposure,tone);
+}
+
+void addTrees(vec3 p,Plot plot,inout PlantSample plants){
+#endif
   vec2 i=floor(p.xz/TREE_CELL);
+#ifdef FOLIAGE_VOLUME
+  float rim=max(FOLIAGE_RIM,footprintAt(p)*1000.);
+#endif
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     vec2 cell=i+vec2(x,y);
     vec3 r=treeHash(cell);
     vec2 trunk=trunkPosition(cell,r);
+#ifndef FOLIAGE_VOLUME
     if(distance(p.xz,trunk)-TALLEST_TREE*.36-.002>=best.x)continue;
+#else
+    if(distance(p.xz,trunk)-TALLEST_TREE*.36-.002-rim*.001>=min(plants.solid.x,plants.crownGap))continue;
+#endif
     vec3 traits=treeTraits(cell);
     vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
     if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
@@ -469,19 +596,41 @@ vec4 nearestTree(vec3 p,Plot plot,vec4 best){
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),7),211u);
     Plant tree=Plant((p-foot)*1000.,TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence)*1000.,seed,p);
     float species=treeSpecies(r.y,foot.y);
+#ifndef FOLIAGE_VOLUME
     vec4 hit;
     if(species==BROADLEAF)hit=broadleaf(tree);
     else if(deadSnag(species,traits))hit=snag(tree);
+#else
+    if(deadSnag(species,traits)){
+      vec4 dead=snag(tree);
+      dead.x*=.001;
+      if(dead.x<plants.solid.x)plants.solid=dead;
+      continue;
+    }
+    vec3 parts;
+    if(species==BROADLEAF)parts=broadleaf(tree);
+#endif
     else{
       // GLSL ES has no ?: for structs.
       ConiferForm form=spruceForm(tree);
       if(species==LARCH)form=larchForm(tree);
+#ifndef FOLIAGE_VOLUME
       hit=conifer(tree,form,species==LARCH?MAT_LARCH:MAT_NEEDLES);
+#else
+      parts=conifer(tree,form);
+#endif
     }
+#ifndef FOLIAGE_VOLUME
     hit.x*=.001;
     if(hit.x<best.x)best=hit;
+#else
+    float material=species==BROADLEAF?MAT_LEAVES:species==LARCH?MAT_LARCH:MAT_NEEDLES;
+    addCrown(plants,parts,material,seed.y,rim);
+#endif
   }
+#ifndef FOLIAGE_VOLUME
   return best;
+#endif /* ! FOLIAGE_VOLUME */
 }
 
 vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
@@ -503,18 +652,40 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
   return best;
 }
 
+#ifndef FOLIAGE_VOLUME
 /** Nearest modelled tree or shrub: distance (km), material, depth inside its crown (0 at the rim) and tone. */
 vec4 vegetation(vec3 p,Plot plot){
+#else
+/** The modelled trees and shrubs at a point; above the crowns, only the clearance to them. */
+PlantSample vegetation(vec3 p,Plot plot){
+#endif
   float above=p.y-plot.ground;
   // Trees uphill stand higher than the ground under the point.
   float slope=length(plot.normal.xz)/plot.normal.y;
   float clearance=above-TALLEST_TREE-TALLEST_TREE*.4*slope-.002;
+#ifndef FOLIAGE_VOLUME
   if(clearance>0.)return vec4(clearance,0,0,0);
   vec4 best=vec4(1e3,0,0,0);
+#else
+  if(clearance>0.)return noPlantSample(clearance);
+  PlantSample plants=noPlantSample(1e3);
+#endif
   float fromEye=distance(p,eye);
+#ifndef FOLIAGE_VOLUME
   if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)best=nearestTree(p,plot,best);
   if(above<SHRUB_SIZE*1.6&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
   return best;
+#else
+  if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)addTrees(p,plot,plants);
+  if(plants.foliage.x>0.){
+    // Clumps of needles and leaves with sky between them; further out they blur to their mean.
+    vec4 clumps=volumeNoise(p,FOLIAGE_CLUMP_KM,fromEye*pixelAngle);
+    plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
+    plants.foliage.z*=.5+clumps.b;
+  }
+  if(above<SHRUB_SIZE*1.6&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)plants.solid=nearestShrub(p,plot,plants.solid);
+  return plants;
+#endif
 }
 
 /**
@@ -570,6 +741,7 @@ const float ALWAYS_EXACT=1e3;
 /** Whether a point at distance t (km) from the eye can show modelled plants. */
 bool amongPlantModels(float t){return t<=TREE_MODEL_RANGE.y+TREE_CELL*3.;}
 
+#ifndef FOLIAGE_VOLUME
 /**
  * Gaps (km) from a point: above the ground with its relief and far crowns
  * (soil), to the nearest modelled plant (plant: distance, material, depth in
@@ -577,43 +749,131 @@ bool amongPlantModels(float t){return t<=TREE_MODEL_RANGE.y+TREE_CELL*3.;}
  * and to those bounds (bound).
  */
 struct SceneGaps{float soil;vec4 plant;float bound;};
+#else
+struct SceneGaps{float soil;PlantSample plants;float bound;};
+#endif
 
 SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
   float ground=groundHeight(p.xz,t);
+#ifndef FOLIAGE_VOLUME
   SceneGaps gaps=SceneGaps(p.y-ground,vec4(1e3,0,0,0),1e3);
+#else
+  SceneGaps gaps=SceneGaps(p.y-ground,noPlantSample(1e3),1e3);
+#endif
   if(detailFade(t)<=0.)return gaps;
   Plot plot=Plot(ground,bakedNormal(surfaceAt(p.xz)));
   gaps.soil-=detailHeight(p.xz,ground,plot.normal,t);
   if(!amongPlantModels(t))return gaps;
   gaps.bound=plantBounds(p,plot);
+#ifndef FOLIAGE_VOLUME
   if(gaps.bound<=exactWithin)gaps.plant=vegetation(p,plot);
+#else
+  if(gaps.bound<=exactWithin)gaps.plants=vegetation(p,plot);
+#endif
   return gaps;
 }
 
 /**
- * Whether a plant gap measures a real plant (it has a material). Above the
- * crowns, vegetation() returns only the clearance to the tallest tree: a
+ * Whether a solid plant gap measures a real plant (it has a material). Above
+ * the crowns, vegetation() returns only the clearance to the tallest tree: a
  * lower bound for stepping, never a surface to hit or to cast shade.
  */
+#ifndef FOLIAGE_VOLUME
 bool isPlantSurface(vec4 plant){return plant.y>0.;}
+#else
+bool isPlantSurface(vec4 solid){return solid.y>0.;}
+#endif
 
 /** Gap (km) to a plant surface that a ray can hit; 1e3 where only a bound is known. */
+#ifndef FOLIAGE_VOLUME
 float plantSurface(SceneGaps gaps){return isPlantSurface(gaps.plant)?gaps.plant.x:1e3;}
+#else
+float plantSurface(SceneGaps gaps){return isPlantSurface(gaps.plants.solid)?gaps.plants.solid.x:1e3;}
+
+// ---------------------------------------------------------------- foliage seen
+/**
+ * Light from the foliage a ray passes through, premultiplied by its opacity:
+ * albedo to be lit by the sun (reflects) and from behind (glows), albedo open
+ * to the sky (skyLit), the share of the view behind that shows through, and
+ * the opacity-weighted distance (km) of the foliage.
+ */
+struct FoliageView{vec3 reflects;vec3 glows;vec3 skyLit;float transmittance;float distanceSum;};
+
+FoliageView clearView(){return FoliageView(vec3(0),vec3(0),vec3(0),1.,0.);}
+bool foliageSeen(FoliageView view){return view.transmittance<1.;}
+float foliageDistance(FoliageView view){return view.distanceSum/max(1.-view.transmittance,1e-6);}
+
+/** Adds the foliage met over a step of ds (km) at distance t. Where it is less exposed, sky and sun reach less of it. */
+void addFoliage(inout FoliageView view,vec4 foliage,float t,float ds){
+  float alpha=1.-exp(-foliage.x*ds);
+  if(alpha<=0.)return;
+  float weight=view.transmittance*alpha;
+  float exposure=foliage.z;
+  vec3 albedo=foliageColour(foliageSpecies(foliage.y),foliage.w)*weight;
+  float through=foliage.y==MAT_NEEDLES?.15:.6;
+  view.reflects+=albedo*exposure;
+  view.glows+=albedo*through*exposure;
+  view.skyLit+=albedo*(.3+.7*exposure);
+  view.distanceSum+=weight*t;
+  view.transmittance*=1.-alpha;
+}
+
+/** Once almost nothing shows through, the foliage is taken as opaque, so the ray can stop. */
+bool hideBehindFoliage(inout FoliageView view){
+  if(view.transmittance>=FOLIAGE_HIDDEN)return false;
+  float scale=1./(1.-view.transmittance);
+  view.reflects*=scale;
+  view.glows*=scale;
+  view.skyLit*=scale;
+  view.distanceSum*=scale;
+  view.transmittance=0.;
+  return true;
+}
+
+/** Step (km) through a crown: about a pixel, at random lengths so the samples average out. */
+float foliageStep(float t,int i){return max(FOLIAGE_STEP,t*pixelAngle*2.5)*(.5+fract(lightJitter+float(i)*.618));}
+#endif
 
 // ---------------------------------------------------------------- plant probes
 /**
- * The modelled plants at a camera hit, for shading: whether the hit is on a
- * plant, the plant there, its normal, and the sun light left after the plants
- * (while probing: the darkest soft-shadow ratio so far, and how far toward
- * the sun the shadow march has got).
+ * The modelled plants a camera ray met, for shading: whether it ends on a
+ * plant surface, that plant, its normal and the sun light left after the
+ * plants. While probing, shade is the darkest soft-shadow ratio of solid
+ * plants so far, and sunReach how far (km) toward the sun the shadow march has
+ * got. With volume crowns, also the foliage in front (view), the optical depth
+ * of foliage the shadow march crossed (sunDepth) and where it started (sunFrom).
  */
+#ifndef FOLIAGE_VOLUME
 struct PlantProbe{bool struck;vec4 hit;vec3 normal;float shade;float sunReach;};
+#else
+struct PlantProbe{bool struck;vec4 hit;vec3 normal;FoliageView view;float shade;float sunDepth;vec3 sunFrom;float sunReach;};
+#endif
 
 const int NORMAL_TAPS=4;
 /** Probe steps after a hit: the hit itself, the normal taps, then the shadow march. */
+#ifndef FOLIAGE_VOLUME
 const int PLANT_PROBES=1+NORMAL_TAPS+MODEL_SHADOW_STEPS;
+#else
+const int FIRST_SHADOW_STEP=1+NORMAL_TAPS;
+const int PLANT_PROBES=FIRST_SHADOW_STEP+MODEL_SHADOW_STEPS;
+#endif
 
+#ifndef FOLIAGE_VOLUME
 PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),1.,.0006);}
+#else
+PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),clearView(),1.,0.,vec3(0),.0006);}
+
+/**
+ * First probe step for a ray that ended at hi (km; negative without a hit).
+ * The one shadow march starts from the foliage when that hides most of the
+ * view behind it, else from the hit.
+ */
+int beginProbe(inout PlantProbe plants,vec3 ro,vec3 rd,float hi){
+  bool fromFoliage=hi<0.||plants.view.transmittance<=.5;
+  plants.sunFrom=ro+rd*(fromFoliage?foliageDistance(plants.view):hi);
+  return hi<0.?FIRST_SHADOW_STEP:0;
+}
+#endif
 
 /** Plants nearer than this (km) to the shadow march darken it, so within it they are measured exactly. */
 float shadowExactWithin(PlantProbe probe){return max(PLANT_BOUND_MARGIN,probe.sunReach/MODEL_SHADOW_SHARPNESS);}
@@ -630,40 +890,76 @@ vec3 tetraCorner(int i){return vec3((i+3)>>1&1,i>>1&1,i&1)*2.-1.;}
  */
 vec3 probePoint(PlantProbe probe,int step,vec3 hit){
   if(isNormalTap(step))return hit+tetraCorner(step-1)*max(.00004,footprintAt(hit)*.5);
+#ifndef FOLIAGE_VOLUME
   if(isShadowStep(step))return hit+sunDir*probe.sunReach;
+#else
+  if(isShadowStep(step))return probe.sunFrom+sunDir*probe.sunReach;
+#endif
   return hit;
 }
 
 /** Adds the gaps measured at a probe step; false once the shadow march is done. */
 bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
+#ifdef FOLIAGE_VOLUME
+  vec4 solid=gaps.plants.solid;
+#endif
   if(step==0){
+#ifndef FOLIAGE_VOLUME
     probe.hit=gaps.plant;
+#else
+    probe.hit=solid;
+#endif
     probe.struck=plantSurface(gaps)<gaps.soil;
   }else if(isNormalTap(step)){
+#ifndef FOLIAGE_VOLUME
     probe.normal+=tetraCorner(step-1)*gaps.plant.x;
+#else
+    probe.normal+=tetraCorner(step-1)*solid.x;
+#endif
   }else{
     // Only a measured plant (a material) darkens. A bound is just a lower limit, and its cones
     // also stand where the density leaves no tree: their shade would be of trees that are not there.
+#ifndef FOLIAGE_VOLUME
     bool measured=isPlantSurface(gaps.plant);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*gaps.plant.x/probe.sunReach);
     if(probe.shade<.01||probe.sunReach>MODEL_SHADOW_REACH)return false;
     probe.sunReach+=clamp(measured?gaps.plant.x:gaps.bound,.0003,.005);
+#else
+    bool measured=isPlantSurface(solid);
+    if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*solid.x/probe.sunReach);
+    float crown=gaps.plants.crownGap>0.?gaps.plants.crownGap:FOLIAGE_SUN_STEP;
+    float stride=clamp(min(measured?solid.x:gaps.bound,crown),.0003,.005);
+    probe.sunDepth+=gaps.plants.foliage.x*stride;
+    if(probe.shade<.01||probe.sunDepth>FOLIAGE_OPAQUE||probe.sunReach>MODEL_SHADOW_REACH)return false;
+    probe.sunReach+=stride;
+#endif
   }
   return true;
 }
 
+#ifdef FOLIAGE_VOLUME
+/** Sun light let through by foliage of this optical depth; light scattered on among the needles lifts the deep shade. */
+float foliageTransmit(float depth){return exp(-depth)*.75+exp(-depth*.25)*.25;}
+
+#endif
 void finishProbe(inout PlantProbe probe){
   // Equal taps cancel out; normalize(0) is NaN, which prints as a white speck.
   if(probe.struck)probe.normal=dot(probe.normal,probe.normal)>0.?normalize(probe.normal):vec3(0,1,0);
+#ifndef FOLIAGE_VOLUME
   probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade)):1.;
+#else
+  probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade))*foliageTransmit(probe.sunDepth):1.;
+#endif
 }
 
 // ---------------------------------------------------------------- march
 /**
  * Distance to the terrain along a ray, or -1. A detailed march includes the
- * relief and plants; near hits also probe the plants for shading (plants).
- * D3D inlines every call, so the scene is sampled at one place only: the same
- * loop marches, bisects a bracketed hit, then probes the plants.
+ * relief and plants, and near hits probe the plants for shading (plants).
+ * Volume crowns are gathered as the ray passes them (plants.view), and the
+ * ray stops where they hide the rest. D3D inlines every call, so the scene is
+ * sampled at one place only: the same loop marches, bisects a bracketed hit,
+ * then probes the plants.
  */
 float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out PlantProbe plants){
   plants=noPlants();
@@ -682,11 +978,22 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
   for(int i=0;i<720+HIT_BISECTIONS+PLANT_PROBES;i++){
     bool probing=probe>=0;
     if(!probing&&bisections==0){
+#ifndef FOLIAGE_VOLUME
       if(t>tMax)return -1.;
       // Out of steps: the ray ends where it got to.
       if(i>=maxSteps){
         if(!detailed||!amongPlantModels(t))return t;
         hi=t;probe=0;probing=true;
+#else
+      if(t>tMax){
+        // Past the end with foliage seen: only its shade is left to find.
+        if(!foliageSeen(plants.view))return -1.;
+        hi=-1.;probe=beginProbe(plants,ro,rd,hi);probing=true;
+      }else if(i>=maxSteps){
+        // Out of steps: the ray ends where it got to.
+        if(!detailed||!amongPlantModels(t)&&!foliageSeen(plants.view))return t;
+        hi=t;probe=beginProbe(plants,ro,rd,hi);probing=true;
+#endif
       }
     }
     if(probing){
@@ -695,7 +1002,11 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     }
     float s=bisections>0?.5*(lo+hi):probing?hi:t;
     vec3 p=probing?probePoint(plants,probe,ro+rd*hi):ro+rd*s;
+#ifndef FOLIAGE_VOLUME
     SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),vec4(1e3,0,0,0),1e3);
+#else
+    SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),noPlantSample(1e3),1e3);
+#endif
     if(detailed){
       // The hit and its normal taps measure the plants exactly, as their surface
       // must be continuous; the march and the shadow trust the bounds when far.
@@ -712,8 +1023,13 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     if(bisections>0){
       if(gap<0.)hi=s;else lo=s;
       if(--bisections>0)continue;
+#ifndef FOLIAGE_VOLUME
       if(!detailed||!amongPlantModels(hi))return hi;
       probe=0;
+#else
+      if(!detailed||!amongPlantModels(hi)&&!foliageSeen(plants.view))return hi;
+      probe=beginProbe(plants,ro,rd,hi);
+#endif
       continue;
     }
     if(gap<.00022*t+.00003){
@@ -722,10 +1038,29 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     }
     previous=t;
     // The heightfield and the plant bounds allow long strides; inside the bounds,
+#ifndef FOLIAGE_VOLUME
     // plants are true distances, crossed in safe steps down to a pixel.
+#else
+    // solid plants are true distances, crossed in safe steps down to a pixel,
+    // and crowns are crossed in pixel steps that gather their foliage.
+#endif
     float stride=.0004+t*.0016;
+#ifndef FOLIAGE_VOLUME
     float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(gaps.plant.x*.7,.00003+t*pixelAngle);
     t+=min(max(gaps.soil*.42,stride),near);
+#else
+    PlantSample near=gaps.plants;
+    float pixel=.00003+t*pixelAngle;
+    float crown=near.crownGap>0.?max(near.crownGap*.7,pixel):foliageStep(t,i);
+    float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(near.solid.x*.7,pixel),crown);
+    float ds=min(max(gaps.soil*.42,stride),reach);
+    addFoliage(plants.view,near.foliage,t,ds);
+    if(hideBehindFoliage(plants.view)){
+      hi=-1.;probe=beginProbe(plants,ro,rd,hi);
+      continue;
+    }
+    t+=ds;
+#endif
   }
   if(probe<0)return t<tMax?t:-1.;
   finishProbe(plants);
@@ -792,14 +1127,42 @@ struct AirLayer{vec3 transmit;vec3 glow;};
  * all colours, mostly forward, and stay in the valleys. Distant ranges turn
  * blue first, then pale, and the haze brightens toward the sun.
  */
+float fogTop(){return fogFloor+fogHeight;}
+/** Height (km) over which the fog thins out above its top. */
+float fogFade(){return max(.03,fogHeight*.25);}
+
+/** Fog density at a height: full up to the fog top, as under an inversion, then fading out. */
+float fogDensity(float y){return exp(-max(y-fogTop(),0.)/fogFade());}
+
+/** Integral of fogDensity over height. */
+float fogColumn(float y){
+  float top=fogTop(),fade=fogFade();
+  return y<=top?y:top+fade*(1.-exp(-(y-top)/fade));
+}
+
+/** Optical depth of valley fog along a ray: it fills the valleys up to fogHeight (km) above the floor. */
+float fogDepth(vec3 ro,vec3 rd,float t){
+  if(fog<=0.)return 0.;
+  float path=abs(rd.y)>1e-4?(fogColumn(ro.y+rd.y*t)-fogColumn(ro.y))/rd.y:t*fogDensity(ro.y);
+  return FOG_EXTINCTION*fog*path;
+}
+
+/** Light of the fog: pale sky light from all round, brighter toward the sun. */
+vec3 fogLight(vec3 rd,vec3 air){
+  float sunUp=smoothstep(-.06,.04,sunDir.y);
+  vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
+  return mix(grey,air,.35)*1.05+sunColor*hg(dot(rd,sunDir),.6)*.05*sunUp;
+}
+
 AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
-  vec3 transmit=exp(-tauR-tauM);
+  float tauF=fogDepth(ro,rd,t);
+  vec3 transmit=exp(-tauR-tauM-tauF);
   float sunUp=smoothstep(-.06,.04,sunDir.y);
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   vec3 aerosol=mix(air,grey,.45)*.9+sunColor*hg(dot(rd,sunDir),.76)*.035*sunUp;
-  vec3 scatter=(air*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
+  vec3 scatter=(air*tauR+aerosol*tauM+fogLight(rd,air)*tauF)/max(tauR+tauM+tauF,vec3(1e-6));
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 
@@ -1045,6 +1408,7 @@ float canopyShadow(vec3 p,float density){
   return lit;
 }
 
+#ifndef FOLIAGE_VOLUME
 /** Foliage colour of a species: near-black spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
 vec3 foliageColour(float species,float tone){
   if(species==LARCH){
@@ -1056,8 +1420,12 @@ vec3 foliageColour(float species,float tone){
 }
 
 /** Albedo of a modelled plant by material and its own tone. */
+#else
+/** Albedo of a solid plant (wood or shrub) by material and its own tone. */
+#endif
 vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   float material=hit.y,tone=hit.w;
+#ifndef FOLIAGE_VOLUME
   if(material==MAT_BARK||material==MAT_DEADWOOD){
     float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
     vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.1,.075,.055);
@@ -1065,19 +1433,32 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   }
   // Sprays of needles and leaves a hand or two across.
   float spray=.75+.5*volumeNoise(p,.0011,fp).b;
+#endif /* ! FOLIAGE_VOLUME */
   if(material==MAT_SHRUB){
+#ifndef FOLIAGE_VOLUME
     // Dark dwarf pine, brighter green alder, bluish juniper.
+#else
+    // Sprays of needles and leaves a hand or two across: dark dwarf pine, brighter green alder, bluish juniper.
+    float spray=.75+.5*volumeNoise(p,.0011,fp).b;
+#endif
     vec3 bush=tone<.5?vec3(.018,.032,.014):tone<.8?vec3(.035,.055,.018):vec3(.03,.04,.032);
     return bush*spray;
   }
+#ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
   return foliageColour(species,tone)*spray;
+#else
+  float furrows=volumeNoise(p*vec3(1,.12,1),.0012,fp).g;
+  vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.1,.075,.055);
+  return bark*(.6+.6*furrows);
+#endif
 }
 
 /**
- * A modelled tree or shrub. Needles face every way, so the sun wraps around
- * the crown; deep inside it only sky light from the gaps arrives, and larch
- * and leaves glow when the sun is behind them.
+ * A modelled tree or shrub hit as a surface (with volume crowns, only wood and
+ * shrubs). Needles face every way, so the sun wraps around the crown; deep
+ * inside it only sky light from the gaps arrives, and larch and leaves glow
+ * when the sun is behind them.
  */
 vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
   vec4 hit=plants.hit;
@@ -1094,12 +1475,40 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     +skyLight*occlusion*(.62+.6*n.y)
     +bounce*occlusion*(.6-.4*n.y);
   vec3 color=albedo*light;
+#ifndef FOLIAGE_VOLUME
   if(!wood){
     float through=hit.y==MAT_NEEDLES?.15:hit.y==MAT_SHRUB?.25:.6;
     color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*through*(1.-.5*hit.z);
   }
+#else
+  if(!wood)color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*.25*(1.-.5*hit.z);
+#endif
   return color;
 }
+
+#ifdef FOLIAGE_VOLUME
+/**
+ * Light of the foliage a camera ray passed through, seen through the air in
+ * front of it (premultiplied by the foliage opacity). The plants' shadow march
+ * started in the foliage, so it holds the shade of the crown itself: the side
+ * toward the sun is lit, and light glows through larch and leaves against it.
+ */
+vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
+  FoliageView view=plants.view;
+  float d=foliageDistance(view);
+  vec3 p=ro+rd*d;
+  float ground=groundHeight(p.xz,d);
+  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p)*plants.shade;
+  float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);
+  float occlusion=surfaceAt(p.xz).z*mix(1.,.6,lowness);
+  float mu=dot(rd,sunDir);
+  vec3 light=sunColor*sunVis*(view.reflects*(.8-.4*mu)+view.glows*pow(sat(mu),3.))
+    +view.skyLit*occlusion*(skyLight*.9+bounce*.35);
+  AirLayer a=airBetween(ro,rd,d,air);
+  return light*a.transmit+a.glow*(1.-view.transmittance);
+}
+
+#endif
 
 /**
  * Share of the ground covered by blossom. Single flowers only resolve up close,
@@ -1141,7 +1550,7 @@ vec3 grassAlbedo(vec2 xz,float fp,float ground,float drainage,vec4 broad,vec4 fi
 float swardHeight(vec2 xz,float ground,float drainage){
   float lush=planarNoise(xz,.06,.15,0.).g;
   float alpine=smoothstep(treeLine-.1,treeLine+.25,ground);
-  return mix(.00012,.00055,sat(lush*.8+drainage*.6))*mix(1.,.35,alpine);
+  return mix(.0002,.0009,sat(lush*.8+drainage*.6))*mix(1.,.35,alpine);
 }
 
 /**
@@ -1370,6 +1779,11 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   int steps=quality==0?220:quality==1?360:560;
   PlantProbe plants;
   float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
+#ifdef FOLIAGE_VOLUME
+  FoliageView leaves=plants.view;
+  vec3 foliage=foliageSeen(leaves)?foliageLight(ro,rd,plants,air):vec3(0);
+  if(leaves.transmittance<=0.)return vec4(foliage,0);
+#endif
   float tEnd=MAX_DIST;
   float open=0.;
   if(tHit>0.){
@@ -1381,10 +1795,20 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     tEnd=tWater;
   }else{
     open=1.;
+    // The sky's own colour holds the haze, but not the fog: a ray through the fog veils it.
+    float veil=1.-exp(-fogDepth(ro,rd,MAX_DIST));
+    color=mix(color,fogLight(rd,air),veil);
+    open=1.-veil;
   }
   float depth;
   vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
+#ifndef FOLIAGE_VOLUME
   return vec4(color*cloud.a+hazedClouds(cloud,ro,rd,depth,air),open*cloud.a);
+#else
+  vec3 behind=color*cloud.a+hazedClouds(cloud,ro,rd,depth,air);
+  // Clouds are far beyond the modelled trees, so the foliage lies in front of them.
+  return vec4(foliage+behind*leaves.transmittance,open*cloud.a*leaves.transmittance);
+#endif
 }
 
 void main(){
@@ -1402,3 +1826,8 @@ void main(){
   frag=mix(result,previous,blend);
 }
 `;
+
+/** The camera pass for a crown model. Each model is its own program, so neither pays for the other. */
+export function traceShader(crowns: CrownModel): string {
+  return (crowns === "volume" ? "#define FOLIAGE_VOLUME\n" : "") + TRACE;
+}

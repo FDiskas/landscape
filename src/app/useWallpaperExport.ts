@@ -11,7 +11,7 @@ import {
   type QualityOption,
   type ResolutionOption,
 } from "./exportImage";
-import type { ViewportController } from "./viewport";
+import type { StillRequest, ViewportController } from "./viewport";
 
 export interface ExportJob {
   readonly label: string;
@@ -26,8 +26,15 @@ function fileName(settings: SceneSettings, option: ResolutionOption): string {
   return `landscape-${place}-${settings.lighting}-${settings.seed}-${option.width}x${option.height}.jpg`;
 }
 
+/** What a wallpaper shows: the scene, the view and what is drawn over the render. */
+export interface WallpaperView {
+  readonly settings: SceneSettings;
+  readonly camera: CameraState;
+  readonly decorate?: StillRequest["decorate"];
+}
+
 /** Owns the export choices and runs a tiled render into a downloaded JPG. */
-export function useWallpaperExport(controller: ViewportController | null, settings: SceneSettings, camera: CameraState) {
+export function useWallpaperExport(controller: ViewportController | null, { settings, camera, decorate }: WallpaperView) {
   const resolutions = useMemo(resolutionOptions, []);
   const [resolution, setResolution] = useState<ResolutionOption>(resolutions[0] as ResolutionOption);
   const [quality, setQuality] = useState<QualityOption>(QUALITY_OPTIONS[DEFAULT_QUALITY_INDEX] as QualityOption);
@@ -49,6 +56,7 @@ export function useWallpaperExport(controller: ViewportController | null, settin
         height: target.height,
         samples: quality.samples,
         signal: abort.signal,
+        decorate,
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
       downloadBlob(await encodeJpeg(image), fileName(settings, target));

@@ -1,4 +1,5 @@
 import { cameraBasis, projectDirection, type CameraBasis, type CameraState } from "./camera";
+import type { CrownModel } from "./catalog";
 import {
   bindTexture,
   createFramebuffer,
@@ -21,7 +22,7 @@ import {
   EROSION_STEP,
 } from "./shaders/bake";
 import { FINISH } from "./shaders/finish";
-import { TRACE } from "./shaders/trace";
+import { traceShader } from "./shaders/trace";
 
 export const QUALITY = { motion: 0, preview: 1, final: 2 } as const;
 export type Quality = (typeof QUALITY)[keyof typeof QUALITY];
@@ -44,6 +45,8 @@ export interface AccumulationTarget {
 export interface Frame {
   readonly scene: ResolvedScene;
   readonly camera: CameraState;
+  /** Seconds of animation played: the clouds drift with it. */
+  readonly time: number;
 }
 
 const UNIT = {
@@ -66,6 +69,10 @@ const EROSION_PASSES = 300;
 const EROSION_FLUSH_INTERVAL = 16;
 const CLOUD_FLOOR_KM = 1.5;
 const CLOUD_THICKNESS_KM = 2.6;
+/** The cloud base never sinks below this height (km), whatever its lift. */
+const CLOUD_LOWEST_KM = 0.3;
+/** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
+const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
 const SHAFT_GAIN = 0.55;
 
 /** Ping-pong index: the texture a given sample writes. */
@@ -109,7 +116,6 @@ interface Programs {
   readonly shadow: ShaderProgram;
   readonly probe: ShaderProgram;
   readonly noise: ShaderProgram;
-  readonly trace: ShaderProgram;
   readonly finish: ShaderProgram;
 }
 
@@ -126,6 +132,8 @@ function requireExtensions(gl: WebGL2RenderingContext): void {
  */
 export class LandscapeRenderer {
   private readonly programs: Programs;
+  /** Camera pass per crown model, built the first time a scene asks for it. */
+  private readonly tracePrograms = new Map<CrownModel, ShaderProgram>();
   private readonly terrain: TerrainTextures;
   private readonly noiseVolume: WebGLTexture;
   private readonly heightProbe = new Float32Array(PROBE_SIZE * PROBE_SIZE * 4);
@@ -146,7 +154,6 @@ export class LandscapeRenderer {
       shadow: createProgram(gl, BAKE_SHADOW, "Shadow"),
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
       noise: createProgram(gl, BAKE_NOISE_VOLUME, "Noise"),
-      trace: createProgram(gl, TRACE, "Trace"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.terrain = this.createTerrainTextures();
@@ -165,9 +172,22 @@ export class LandscapeRenderer {
     return new LandscapeRenderer(gl);
   }
 
-  /** True once every shader program has linked; draw only then. Throws if a program failed to build. */
-  get ready(): boolean {
-    return Object.values(this.programs).every((program: ShaderProgram) => program.isReady());
+  /**
+   * True once every program the scene needs has linked; draw only then. The
+   * first call for a crown model starts building its camera pass. Throws if a
+   * program failed to build.
+   */
+  isReady(scene: ResolvedScene): boolean {
+    const programs: ShaderProgram[] = [...Object.values(this.programs), this.trace(scene.crowns)];
+    return programs.every((program) => program.isReady());
+  }
+
+  private trace(crowns: CrownModel): ShaderProgram {
+    const built = this.tracePrograms.get(crowns);
+    if (built) return built;
+    const program = createProgram(this.gl, traceShader(crowns), crowns === "volume" ? "Trace (volume crowns)" : "Trace");
+    this.tracePrograms.set(crowns, program);
+    return program;
   }
 
   get maxImageSize(): number {
@@ -262,9 +282,9 @@ export class LandscapeRenderer {
     this.setScissor(region);
     this.bindBakedTextures();
     bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
-    this.programs.trace.use({
+    this.trace(frame.scene.crowns).use({
       ...frame.scene.shading,
-      ...this.cloudLayer(),
+      ...this.cloudLayer(frame),
       heightTex: UNIT.height,
       surfaceTex: UNIT.surface,
       shadowTex: UNIT.shadow,
@@ -344,9 +364,13 @@ export class LandscapeRenderer {
     gl.scissor(region.x, region.y, region.width, region.height);
   }
 
-  private cloudLayer(): UniformValues {
-    const cloudBase = Math.max(CLOUD_FLOOR_KM, this.peakHeight * 0.72 + 0.45);
-    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM };
+  /** Cloud layer height, lifted as the scene asks, and its drift after the frame's time (s). */
+  private cloudLayer({ scene, time }: Frame): UniformValues {
+    const usual = Math.max(CLOUD_FLOOR_KM, this.peakHeight * 0.72 + 0.45);
+    const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
+    const [shiftX, shiftZ] = scene.cloudShift;
+    const [windX, windZ] = CLOUD_WIND_KM_PER_S;
+    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM, cloudShift: [shiftX + windX * time, shiftZ + windZ * time] };
   }
 
   private sunShafts(frame: Frame, aspect: number): UniformValues {

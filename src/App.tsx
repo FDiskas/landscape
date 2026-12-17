@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useBirds } from "./app/useBirds";
 import { useThumbnails } from "./app/useThumbnails";
 import { useViewport } from "./app/useViewport";
 import { useWallpaperExport } from "./app/useWallpaperExport";
@@ -44,16 +45,20 @@ export function App() {
   const [mode, setMode] = useState<InteractionMode>("look");
   const [panel, setPanel] = useState<Panel>(null);
   const [hidden, setHidden] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const birdsRef = useRef<HTMLCanvasElement>(null);
   const { controller, error, refinement, settled } = useViewport(canvasRef, initial, {
     onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
     onCameraChange: setCamera,
   });
   const thumbnails = useThumbnails(controller, settled);
-  const exporter = useWallpaperExport(controller, settings, camera);
+  const drawBirds = useBirds(controller, birdsRef, playing);
+  const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
 
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
   useEffect(() => controller?.setMode(mode), [controller, mode]);
+  useEffect(() => controller?.setPlaying(playing), [controller, playing]);
   useEffect(() => {
     const timer = setTimeout(() => history.replaceState(null, "", writeViewState({ settings, camera })), HASH_WRITE_DELAY_MS);
     return () => clearTimeout(timer);
@@ -84,6 +89,7 @@ export function App() {
 
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
+    Space: () => setPlaying((value) => !value),
     KeyH: () => setHidden((value) => !value),
     KeyF: toggleFullscreen,
     KeyP: openExport,
@@ -95,7 +101,11 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
-      shortcutsRef.current[event.code]?.();
+      const shortcut = shortcutsRef.current[event.code];
+      if (!shortcut) return;
+      // A focused button would also take Space or Enter as a click.
+      event.preventDefault();
+      shortcut();
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
@@ -107,6 +117,7 @@ export function App() {
   return (
     <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={refinement ? refinement.samples >= refinement.total && refinement.total > 1 : false}>
       <canvas ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
+      <canvas ref={birdsRef} className="birds" aria-hidden="true" />
       {refining !== null && <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />}
       {!refinement && !error && <div className="status">Preparing the landscape…</div>}
       {error && <div className="status error">{error}</div>}
@@ -116,6 +127,8 @@ export function App() {
         <TopBar
           mode={mode}
           onMode={setMode}
+          playing={playing}
+          onPlay={() => setPlaying((value) => !value)}
           onResetView={() => updateCamera(defaultCamera(settings.landscape, settings.seed))}
           onSave={openExport}
           onFullscreen={toggleFullscreen}
@@ -128,6 +141,7 @@ export function App() {
               settings={settings}
               camera={camera}
               onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
+              onCrowns={(crowns) => setSettings({ ...settings, crowns })}
               onCamera={updateCamera}
               onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
               onClose={() => setPanel(null)}

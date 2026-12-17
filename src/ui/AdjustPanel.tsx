@@ -1,4 +1,5 @@
 import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
+import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
 import { SLIDER_GROUPS, type AdjustableKey, type SceneSettings } from "../engine/settings";
 import { CloseIcon } from "./icons";
 import { Slider } from "./Slider";
@@ -7,6 +8,7 @@ export interface AdjustPanelProps {
   readonly settings: SceneSettings;
   readonly camera: CameraState;
   readonly onSetting: (key: AdjustableKey, value: number) => void;
+  readonly onCrowns: (crowns: CrownModel) => void;
   readonly onCamera: (camera: CameraState) => void;
   readonly onResetLook: () => void;
   readonly onClose: () => void;
@@ -29,7 +31,9 @@ function formatAltitude(position: number): string {
   return metres >= 1000 ? `${(metres / 1000).toFixed(2)} km` : `${Math.round(metres)} m`;
 }
 
-export function AdjustPanel({ settings, camera, onSetting, onCamera, onResetLook, onClose }: AdjustPanelProps) {
+const CROWN_OPTIONS = Object.entries(CROWN_MODELS) as [CrownModel, string][];
+
+export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCamera, onResetLook, onClose }: AdjustPanelProps) {
   return (
     <div className="popover panel adjust-panel">
       <header className="panel-head">
@@ -57,6 +61,24 @@ export function AdjustPanel({ settings, camera, onSetting, onCamera, onResetLook
             ))}
           </section>
         ))}
+        <section className="slider-group">
+          <h3>Tree crowns</h3>
+          <div className="segmented crown-models" role="radiogroup" aria-label="Tree crowns">
+            {CROWN_OPTIONS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={settings.crowns === id}
+                className={settings.crowns === id ? "active" : ""}
+                title={id === "volume" ? "Foliage as a soft volume, like cloud. Slower." : "Crowns as solid surfaces."}
+                onClick={() => onCrowns(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
         <section className="slider-group">
           <h3>Camera</h3>
           <Slider

@@ -1,5 +1,5 @@
 import { clampAltitude, clampPitch, defaultCamera, type CameraState } from "../engine/camera";
-import { LANDSCAPES, LIGHTING, type LandscapeId, type LightingId } from "../engine/catalog";
+import { CROWN_MODELS, LANDSCAPES, LIGHTING, type CrownModel, type LandscapeId, type LightingId } from "../engine/catalog";
 import { clampSeed, defaultSettings, type SceneSettings } from "../engine/settings";
 
 export interface ViewState {
@@ -16,6 +16,10 @@ function isLandscape(value: string | null): value is LandscapeId {
 
 function isLighting(value: string | null): value is LightingId {
   return value !== null && Object.hasOwn(LIGHTING, value);
+}
+
+function isCrownModel(value: string | null): value is CrownModel {
+  return value !== null && Object.hasOwn(CROWN_MODELS, value);
 }
 
 function readNumbers<T extends object>(params: URLSearchParams, base: T, prefix: string): T {
@@ -35,7 +39,8 @@ export function readViewState(hash: string): ViewState {
   const landscape = params.get("landscape");
   const lighting = params.get("lighting");
   const base = defaultSettings(isLandscape(landscape) ? landscape : undefined, isLighting(lighting) ? lighting : undefined);
-  const settings = readNumbers(params, base, "");
+  const crowns = params.get("crowns");
+  const settings = { ...readNumbers(params, base, ""), crowns: isCrownModel(crowns) ? crowns : base.crowns };
   const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
   return {
     settings: { ...settings, seed: clampSeed(settings.seed) },

@@ -1,9 +1,11 @@
 import type { InteractionMode } from "../app/viewport";
-import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, ResetIcon, SunIcon } from "./icons";
+import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
   readonly mode: InteractionMode;
   readonly onMode: (mode: InteractionMode) => void;
+  readonly playing: boolean;
+  readonly onPlay: () => void;
   readonly onResetView: () => void;
   readonly onSave: () => void;
   readonly onFullscreen: () => void;
@@ -15,7 +17,7 @@ const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: 
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
 ];
 
-export function TopBar({ mode, onMode, onResetView, onSave, onFullscreen, onHide }: TopBarProps) {
+export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onFullscreen, onHide }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -31,6 +33,16 @@ export function TopBar({ mode, onMode, onResetView, onSave, onFullscreen, onHide
         ))}
       </nav>
       <div className="glass toolbar">
+        <button
+          type="button"
+          className="icon-button"
+          title={playing ? "Pause clouds and birds (Space)" : "Play clouds and birds (Space)"}
+          aria-label={playing ? "Pause" : "Play"}
+          aria-pressed={playing}
+          onClick={onPlay}
+        >
+          {playing ? <PauseIcon /> : <PlayIcon />}
+        </button>
         <button type="button" className="icon-button" title="Reset view (R)" aria-label="Reset view" onClick={onResetView}>
           <ResetIcon />
         </button>

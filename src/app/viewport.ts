@@ -7,6 +7,7 @@ import {
 } from "../engine/camera";
 import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
 import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
+import type { BirdView } from "./birds";
 
 export type InteractionMode = "look" | "sun";
 
@@ -31,11 +32,16 @@ export interface StillRequest {
   readonly samples: number;
   readonly onProgress?: (fraction: number) => void;
   readonly signal?: AbortSignal;
+  /** Draws over the finished image, for example the birds, in that image's view. */
+  readonly decorate?: (context: OffscreenCanvasRenderingContext2D, view: BirdView) => void;
 }
 
 const PREVIEW_SAMPLES = 40;
 const IDLE_PIXEL_BUDGET = 2_400_000;
 const MOTION_PIXEL_BUDGET = 420_000;
+/** Pixels drawn per frame while the animation plays, and how many frames its running average holds. */
+const PLAY_PIXEL_BUDGET = 900_000;
+const PLAY_HISTORY = 16;
 const SETTLE_MS = 200;
 const MAX_DEVICE_PIXEL_RATIO = 2;
 const EXPORT_TILE = 512;
@@ -55,6 +61,16 @@ function exportTiles(width: number, height: number): Region[] {
     }
   }
   return tiles;
+}
+
+/** The image with something drawn over it. */
+function decorated(image: ImageData, draw: (context: OffscreenCanvasRenderingContext2D) => void): ImageData {
+  const canvas = new OffscreenCanvas(image.width, image.height);
+  const context = canvas.getContext("2d");
+  if (!context) return image;
+  context.putImageData(image, 0, 0);
+  draw(context);
+  return context.getImageData(0, 0, image.width, image.height);
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -81,6 +97,9 @@ export class ViewportController {
   private busy = false;
   private stillQueue: Promise<unknown> = Promise.resolve();
   private animation = 0;
+  /** Seconds of animation played; it stands still while paused. */
+  private clock = 0;
+  private playing = false;
   private readonly resizeObserver: ResizeObserver;
 
   constructor(
@@ -122,6 +141,27 @@ export class ViewportController {
     this.mode = mode;
   }
 
+  /** Plays or pauses the animation: drifting clouds (and the birds drawn over the view). */
+  setPlaying(playing: boolean): void {
+    this.playing = playing;
+    this.touch();
+  }
+
+  /** The view as the birds see it: drawn into an image of the given size. */
+  birdView(width: number, height: number): BirdView {
+    return this.viewOf({ scene: this.scene, camera: this.cameraState, time: this.clock }, width, height);
+  }
+
+  private viewOf(frame: Frame, width: number, height: number): BirdView {
+    return {
+      basis: this.renderer.basis(frame),
+      width,
+      height,
+      haze: frame.scene.haze,
+      groundHeight: (x, z) => this.renderer.groundHeight(x, z),
+    };
+  }
+
   setCamera(camera: CameraState): void {
     this.cameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
     this.touch();
@@ -138,12 +178,14 @@ export class ViewportController {
   }
 
   private async renderStillNow(request: StillRequest): Promise<ImageData> {
-    while (!this.renderer.ready) await nextFrame();
+    const scene = resolveScene(request.settings);
+    while (!this.renderer.isReady(scene)) await nextFrame();
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     const { width, height, samples } = request;
     const frame: Frame = {
-      scene: resolveScene(request.settings),
+      scene,
       camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
+      time: this.clock,
     };
     this.busy = true;
     const target = this.renderer.createTarget(width, height);
@@ -166,7 +208,8 @@ export class ViewportController {
         }
         this.renderer.completeSample(target);
       }
-      return this.renderer.readImage(target, frame);
+      const image = this.renderer.readImage(target, frame);
+      return request.decorate ? decorated(image, (context) => request.decorate?.(context, this.viewOf(frame, width, height))) : image;
     } finally {
       this.renderer.disposeTarget(target);
       this.busy = false;
@@ -201,25 +244,30 @@ export class ViewportController {
     this.lastTick = now;
     if (this.busy || !this.rendererReady()) return;
     this.flyWithKeys(dt);
+    if (this.playing) this.clock += dt;
     const moving = this.isInteracting(now);
-    const budget = moving ? MOTION_PIXEL_BUDGET : IDLE_PIXEL_BUDGET;
+    const animating = this.playing && !moving;
+    const budget = moving ? MOTION_PIXEL_BUDGET : animating ? PLAY_PIXEL_BUDGET : IDLE_PIXEL_BUDGET;
     const pixels = this.canvas.width * this.canvas.height;
     const scale = Math.min(1, Math.sqrt(budget / pixels));
     const width = Math.max(1, Math.round(this.canvas.width * scale));
     const height = Math.max(1, Math.round(this.canvas.height * scale));
     const target = this.ensureTarget(width, height, moving);
-    const total = moving ? 1 : PREVIEW_SAMPLES;
-    if (target.samples >= total) return;
-    const frame: Frame = { scene: this.scene, camera: this.cameraState };
+    const total = moving || animating ? 1 : PREVIEW_SAMPLES;
+    if (!animating && target.samples >= total) return;
+    // Playing, the image is a running average of the last few frames, so drifting clouds stay smooth.
+    // Stepping back by two keeps the ping-pong texture each sample writes.
+    if (animating && target.samples >= PLAY_HISTORY + 2) target.samples -= 2;
+    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
     this.renderer.accumulate(target, frame, moving ? QUALITY.motion : QUALITY.preview);
     this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
-    this.listener.onConverge(target.samples, total);
+    this.listener.onConverge(animating ? total : target.samples, total);
   };
 
   /** False while shaders still build in the background; a failed build stops the loop and reports it. */
   private rendererReady(): boolean {
     try {
-      return this.renderer.ready;
+      return this.renderer.isReady(this.scene);
     } catch (problem) {
       cancelAnimationFrame(this.animation);
       this.listener.onError(problem instanceof Error ? problem.message : String(problem));
