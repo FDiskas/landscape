@@ -350,10 +350,6 @@ float airPath(vec3 ro,vec3 rd,float t,float falloff){
   return exp(-ro.y*falloff)*path;
 }
 
-float fogAmount(vec3 ro,vec3 rd,float t){
-  return 1.-exp(-haze*.026*airPath(ro,rd,t,.42));
-}
-
 /** Transmittance and in-scattered light of the air between the eye and a point. */
 struct AirLayer{vec3 transmit;vec3 glow;};
 
@@ -376,6 +372,12 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
 vec3 aerialPerspective(vec3 color,vec3 ro,vec3 rd,float t,vec3 air){
   AirLayer a=airBetween(ro,rd,t,air);
   return color*a.transmit+a.glow;
+}
+
+/** Cloud light (premultiplied, transmittance in a) seen through the air in front of it. */
+vec3 hazedClouds(vec4 cloud,vec3 ro,vec3 rd,float depth,vec3 air){
+  AirLayer a=airBetween(ro,rd,depth,air);
+  return cloud.rgb*a.transmit+a.glow*(1.-cloud.a);
 }
 
 // ---------------------------------------------------------------- clouds
@@ -790,14 +792,12 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float jitter){
   float tHit=traceTerrain(p+r*.001,r,MAX_DIST,quality==2?220:130,false);
   float tEnd=MAX_DIST;
   if(tHit>0.){
-    color=shadeTerrain(p+r*tHit,r,travelled+tHit,false);
-    color=mix(color,air,fogAmount(p,r,tHit));
+    color=aerialPerspective(shadeTerrain(p+r*tHit,r,travelled+tHit,false),p,r,tHit,air);
     tEnd=tHit;
   }
   float depth;
   vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,depth);
-  cloud.rgb=mix(cloud.rgb,air*(1.-cloud.a),fogAmount(p,r,depth));
-  return color*cloud.a+cloud.rgb;
+  return color*cloud.a+hazedClouds(cloud,p,r,depth,air);
 }
 
 vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
@@ -847,16 +847,15 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     color=aerialPerspective(shadeTerrain(ro+rd*tHit,rd,tHit,true),ro,rd,tHit,air);
     tEnd=tHit;
   }else if(tWater<MAX_DIST){
-    color=mix(shadeWater(ro+rd*tWater,rd,tWater,jitter),air,fogAmount(ro,rd,tWater));
+    // The lake sits under the same air as its shores, so it fades with them.
+    color=aerialPerspective(shadeWater(ro+rd*tWater,rd,tWater,jitter),ro,rd,tWater,air);
     tEnd=tWater;
   }else{
     open=1.;
   }
   float depth;
   vec4 cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,depth);
-  AirLayer a=airBetween(ro,rd,depth,air);
-  cloud.rgb=cloud.rgb*a.transmit+a.glow*(1.-cloud.a);
-  return vec4(color*cloud.a+cloud.rgb,open*cloud.a);
+  return vec4(color*cloud.a+hazedClouds(cloud,ro,rd,depth,air),open*cloud.a);
 }
 
 void main(){
