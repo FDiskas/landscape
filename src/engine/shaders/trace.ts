@@ -94,6 +94,8 @@ const float FLOWER_TILE_KM=.045;
 // Micro relief and boulders fade out beyond this distance (km).
 const float MICRO_FAR=.45;
 const float BOULDER_CELL=.007;
+/** Slope of the bank (rise over run) that the shore bands are scaled to. */
+const float SHORE_BANK=.12;
 // Grass blades resolve inside GRASS_NEAR (km); the blade layer is marched in GRASS_STEPS slices.
 const float GRASS_NEAR=.12, BLADE_TILE_KM=.0011;
 const int GRASS_STEPS=12;
@@ -1891,6 +1893,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec4 broad=planarNoise(xz,1.9,.43,fp);
   vec4 fine=planarNoise(xz,.21,.77,fp);
   float rel=ground-waterLevel;
+  // Shore bands are measured along the ground, not up the bank: a metre of rise is a few metres of beach on a steep bank
+  // and dozens on a flat one, so by height alone the band shrank to a hairline. shoreRel is the height a 7 degree bank
+  // would have at the same distance from the water.
+  float bankRise=sqrt(max(1.-nBase.y*nBase.y,0.))/max(nBase.y,.2);
+  float shoreRel=rel*SHORE_BANK/max(bankRise,.04);
   // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
   Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed);
   float aboveWater=smoothstep(0.,.004,rel);
@@ -1904,9 +1911,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float scree=smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover);
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
   float shoreWide=planarNoise(xz,.07,.61,fp).g-.48,shoreFine=planarNoise(xz,.012,.35,fp).b-.48;
-  float beachEdge=max(.0007,.0021+shoreWide*.011);
-  float sand=(1.-smoothstep(.0002,beachEdge,rel+shoreFine*.0009))*smoothstep(.72,.9,nBase.y);
-  float shoreWet=1.-smoothstep(.0001,.0012+shoreFine*.0008,rel);
+  float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
+  // Steep banks get a strip of gravel too, only narrower.
+  float sand=(1.-smoothstep(beachEdge*.5,beachEdge,shoreRel+shoreFine*.0009))*smoothstep(.45,.82,nBase.y);
+  float shoreWet=1.-smoothstep(.0001,.0016+shoreFine*.0008,shoreRel);
   // Snow lingers in gullies and hollows; wind strips the ridges.
   float snowCover=smoothstep(snowLine-.12,snowLine+.12,ground+(broad.r-.6)*.35-convex*.1+drainage*.12)
     *smoothstep(.4,.66,n.y)*snow;
@@ -1974,25 +1982,26 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo=mix(albedo,grass,grassCover);
   if(sand>.01){
     vec4 grain=planarNoise(xz,.0016,.71,fp);
-    vec3 beach=vec3(.34,.31,.25)*(.88+.24*grain.b);
+    // Sand on gentle banks, dark wet shingle where the bank is steep.
+    vec3 beach=mix(vec3(.15,.14,.125)*(.7+.6*grain.g),vec3(.27,.245,.2)*(.88+.24*grain.b),smoothstep(.62,.9,nBase.y));
     // Pebbles where the beach is coarse, bright sand elsewhere.
-    float coarse=smoothstep(-.06,.1,shoreWide+shoreFine*.5)*smoothstep(.0004,.0012,rel);
+    float coarse=smoothstep(-.06,.1,shoreWide+shoreFine*.5)*smoothstep(.0004,.0012,shoreRel);
     float pebble=smoothstep(.62,.74,grain.a)*coarse;
     beach=mix(beach,vec3(.15,.14,.125)*(.55+.9*grain.g),pebble);
     // The strand line: dark wrack along a contour of the tide, and now and then a bleached log.
-    float tide=exp(-pow((rel-.0015-shoreWide*.004)/.00045,2.));
+    float tide=exp(-pow((shoreRel-.0015-shoreWide*.004)/.00045,2.));
     float wrack=tide*(1.-smoothstep(0.,.03,abs(planarNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
     beach=mix(beach,vec3(.11,.09,.065),wrack*.5);
     float driftwood=tide*(1.-smoothstep(0.,.012,abs(planarNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
       *smoothstep(.55,.66,planarNoise(xz,.14,.87,fp).b);
     beach=mix(beach,vec3(.26,.23,.19)*(.8+.4*grain.g),driftwood);
     // Wet sand is dark and slick.
-    beach*=mix(1.,.6,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
+    beach*=mix(1.,.5,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
     albedo=mix(albedo,beach,sand);
   }
-  albedo*=mix(.55,1.,smoothstep(0.,.0015,rel));
-  // Turf at the water is soaked: darker and lusher.
-  albedo*=mix(.7,1.,smoothstep(.0005,.006,rel+shoreFine*.002));
+  albedo*=mix(.55,1.,smoothstep(0.,.0015,shoreRel));
+  // Turf at the water is soaked: darker and lusher, a band tens of metres wide with a ragged edge.
+  albedo*=mix(.62,1.,smoothstep(.0005,.008,shoreRel+shoreFine*.003));
   albedo*=mix(1.,swardShade,grassCover);
   // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
   float ledge=1.-smoothstep(.0,.3,beds.x);
@@ -2132,8 +2141,22 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   float lobe=a2/(PI*pow(nh*nh*(a2-1.)+1.,2.));
   color+=sunColor*lobe*.02*sunVis*step(0.,sunDir.y);
 
-  float foam=(1.-smoothstep(0.,.0012,depth))*smoothstep(.55,.85,planarNoise(p.xz,.06,.2,t*pixelAngle).g)*ripples;
-  return mix(color,(sunColor*sunHeight*sunVis+skyLight)*.6,foam*.6);
+  // Foam rides the water's edge: measured along the bed (depth over its slope), ragged at two scales and
+  // broken into streaks and lace, so it never closes into a ribbon.
+  float foam=0.;
+  if(depth<.012){
+    float fp=t*pixelAngle;
+    float e=tileSize/float(textureSize(heightTex,0).x)*1.5;
+    vec2 bed=vec2(baseHeight(p.xz+vec2(e,0))-baseHeight(p.xz-vec2(e,0)),baseHeight(p.xz+vec2(0,e))-baseHeight(p.xz-vec2(0,e)))/(2.*e);
+    float run=depth/max(length(bed),.03);
+    float ragged=(planarNoise(p.xz,.03,.55,fp).g-.47)*.012+(planarNoise(p.xz,.008,.77,fp).b-.45)*.004;
+    float edge=run+ragged;
+    float breaks=smoothstep(.3,.6,planarNoise(p.xz,.012,.41,fp).g+(planarNoise(p.xz,.004,.33,fp).b-.45)*.5);
+    float rim=(1.-smoothstep(.0004,.0032,edge))*mix(.08,1.,breaks);
+    float lace=smoothstep(.52,.78,planarNoise(p.xz,.006,.29,fp).g)*(1.-smoothstep(.0015,.009,edge))*.55;
+    foam=sat(rim+lace)*sat(.25+ripples*2.5)*smoothstep(-.0004,.0002,edge);
+  }
+  return mix(color,(sunColor*sunHeight*sunVis+skyLight)*.6,foam*.8);
 }
 
 // ---------------------------------------------------------------- frame
