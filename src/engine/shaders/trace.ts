@@ -173,6 +173,11 @@ const float SLOPE_MIST_DENSITY=.6;
 const float CLOUD_FAR=MAX_DIST;
 // Weather map, cloud body, billow and wisp scales (km).
 const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
+// Cloud streets: the local weather map is this many times longer along the wind than across it. The wind is the cloud drift (renderer.ts).
+const float STREET_STRETCH=2.2;
+const vec2 CLOUD_WIND=vec2(.914,.406);
+// Tower height of a fair-weather cumulus field; presets with a larger cloudTower grow taller clouds, smaller ones flat layers.
+const float FAIR_WEATHER_TOWER=.4;
 // Cloud march: steps grow with distance (km) and stretch across empty air.
 const int CLOUD_MAX_STEPS=256;
 const float CLOUD_MIN_STEP=.035, CLOUD_STEP_GROWTH=.011, CLOUD_EMPTY_STRIDE=2.5;
@@ -1519,13 +1524,15 @@ vec2 cloudBody(vec3 q,float footprint){
   float h=(q.y-cloudBase)/(cloudTop-cloudBase);
   if(h<=0.||h>=1.)return vec2(0,h);
   vec4 broad=planarNoise(q.xz,WEATHER_KM,.31,0.);
-  vec4 local=planarNoise(q.xz,WEATHER_KM*.29,.47,0.);
+  vec2 alongWind=vec2(dot(q.xz,CLOUD_WIND)/STREET_STRETCH,dot(q.xz,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));
+  vec4 local=planarNoise(alongWind,WEATHER_KM*.29,.47,0.);
   // Clear gaps and cloud streets: a contrasty weather map, not an even sprinkle.
   float weather=smoothstep(.3,.75,broad.r*.55+local.g*.45);
   float coverage=sat(cloudCoverage*(.15+1.7*weather));
   if(coverage<=.01)return vec2(0,h);
   // Flat bases at the condensation level; towers grow where the air is most unstable.
   float tower=sat((broad.b*.5+local.r*.5-.3)/.45)*mix(.55,1.,coverage);
+  tower=sat(tower+(cloudTower-FAIR_WEATHER_TOWER)*.9);
   float top=mix(.22,1.,tower);
   // One condensation level for the whole field: bases differ by a few tens of metres and fade in sharply.
   float base=(local.b-.5)*.03;
