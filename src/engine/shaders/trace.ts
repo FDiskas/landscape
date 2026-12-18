@@ -1735,7 +1735,10 @@ vec4 slopeMist(vec3 p,vec3 rd,float distance,vec3 air){
   float patches=smoothstep(edge,edge+.6,field);
   patches*=patches;
   // Thin skin of density: fades with fog, and thins at the top of its reach and over the sunlit upper slope.
-  float skin=patches*band*sat(fog*2.)*SLOPE_MIST_DENSITY;
+  // Bare cliffs hold no mist: it gathers on slopes that trees and grass can stand on. (A plan-only pattern would also
+  // run unbroken up a steep face as vertical streaks.)
+  float gentle=smoothstep(.5,.85,n.y);
+  float skin=patches*band*gentle*sat(fog*2.)*SLOPE_MIST_DENSITY;
   float pathLength=min(1./max(abs(dot(rd,n)),.05),3.);
   float transmittance=exp(-skin*pathLength);
   float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*sunRise();
