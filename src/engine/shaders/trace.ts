@@ -32,7 +32,7 @@ uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
-uniform float cloudCoverage, cloudBase, cloudTop;
+uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudDark;
 uniform vec2 cloudShift;
 uniform int quality;
 out vec4 frag;
@@ -1527,9 +1527,9 @@ vec2 cloudBody(vec3 q,float footprint){
   // Flat bases at the condensation level; towers grow where the air is most unstable.
   float tower=sat((broad.b*.5+local.r*.5-.3)/.45)*mix(.55,1.,coverage);
   float top=mix(.22,1.,tower);
-  // Bases are level within a cloud but differ between clouds, and round off over a few hundred metres.
-  float base=(local.b-.5)*.1;
-  float gradient=smoothstep(base,base+.1,h)*(1.-smoothstep(top*.4,top,h));
+  // One condensation level for the whole field: bases differ by a few tens of metres and fade in sharply.
+  float base=(local.b-.5)*.03;
+  float gradient=smoothstep(base,base+.06,h)*(1.-smoothstep(top*.4,top,h));
   if(gradient<=0.)return vec2(0,h);
   // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
   // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.

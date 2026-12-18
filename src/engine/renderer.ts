@@ -73,6 +73,8 @@ const EROSION_FACTOR = HEIGHTMAP_SIZE / EROSION_SIZE;
 const EROSION_PASSES = 300;
 const EROSION_FLUSH_INTERVAL = 16;
 const CLOUD_FLOOR_KM = 1.5;
+/** Cumulus bases stand no lower than this share of the highest peak, so a camera among the peaks stays out of the cloud. */
+const CLOUD_PEAK_SHARE = 0.72;
 const CLOUD_THICKNESS_KM = 2.6;
 /** The cloud base never sinks below this height (km), whatever its lift. */
 const CLOUD_LOWEST_KM = 0.3;
@@ -446,7 +448,9 @@ export class LandscapeRenderer {
 
   /** Cloud layer height, lifted as the scene asks, and its drift after the frame's time (s). */
   private cloudLayer({ scene, time }: Frame): UniformValues {
-    const usual = Math.max(CLOUD_FLOOR_KM, this.peakHeight * 0.72 + 0.45);
+    const ceiling = Math.max(CLOUD_FLOOR_KM, this.peakHeight * 0.72 + 0.45);
+    const condensation = Math.max(scene.waterLevel + scene.condensationKm, this.peakHeight * CLOUD_PEAK_SHARE);
+    const usual = Math.min(ceiling, condensation);
     const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
     const [shiftX, shiftZ] = scene.cloudShift;
     const [windX, windZ] = CLOUD_WIND_KM_PER_S;

@@ -229,6 +229,8 @@ export interface ResolvedScene {
   readonly haze: number;
   /** Lift (km) of the cloud layer above its usual height. */
   readonly cloudLift: number;
+  /** Height (km) of the condensation level above the valley floor, from the preset's dew-point spread. */
+  readonly condensationKm: number;
   /** Offset (km) of the cloud field: each seed has its own sky. */
   readonly cloudShift: readonly [number, number];
   readonly shading: UniformValues;
@@ -238,6 +240,8 @@ export interface ResolvedScene {
 const SNOW_LINE_SHIFT = 0.16;
 const WATER_STEP = 0.08;
 const CLOUD_DRIFT_KM = 97;
+/** Condensation level: the thermals' air cools about 8 C per km while its dew point falls 1.8 C, so a degree of spread is 125 m. */
+const KM_PER_DEW_SPREAD_DEGREE = 0.125;
 /** The default camera looks north along the basin from its southern end. */
 const BASIN_CENTER = [0, 0] as const;
 
@@ -271,6 +275,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     haloStrength: rig.halo,
     haze,
     cloudLift: settings.cloudHeight,
+    condensationKm: preset.cloudType.dewSpread * KM_PER_DEW_SPREAD_DEGREE,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
     shading: {
       sunDir,
@@ -300,6 +305,8 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
       cloudCoverage: settings.clouds,
+      cloudTower: preset.cloudType.tower,
+      cloudDark: preset.cloudType.dark,
     },
     grade: {
       // The slider holds the preset's exposure; a sun moved off the preset's height adds its own compensation.
