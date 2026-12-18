@@ -72,6 +72,10 @@ const float BROADLEAF_REACH=.72, CONIFER_REACH=.36;
 const float SNAG_SHARE=.03;
 // Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
 const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
+// A conifer whorl is a star of branches: the sharpness of each branch's angular lobe, and how far the whorl reaches between two branches as a share of a branch's reach.
+const float BRANCH_SHARPNESS=1.7, BRANCH_GAP=.16;
+// Where the tip of a crown is thin, sky shows through holes in it: noise level above which foliage is missing, and the depth (m) of foliage the holes cut through.
+const float SKY_HOLE_LEVEL=.56, SKY_HOLE_DEPTH=.7;
 // Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
 const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
 // A shrub reaches this many times its size sideways (lobes and lumps) and SHRUB_REACH (km) up.
@@ -79,6 +83,8 @@ const float SHRUB_SPAN=2.4, SHRUB_REACH=.0035;
 /** Size (km) of a shrub from its random: many small bushes and a few big ones. */
 float shrubSize(float r){return SHRUB_SIZE*(.35+1.1*r*r);}
 const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6.;
+// A conifer's trunk ends in a point at this share of the tree's height.
+const float CONIFER_TRUNK_TOP=.85;
 #ifndef FOLIAGE_VOLUME
 const int MODEL_SHADOW_STEPS=14;
 #else
@@ -87,9 +93,7 @@ const int MODEL_SHADOW_STEPS=24;
 const float MODEL_SHADOW_REACH=.06, MODEL_SHADOW_SHARPNESS=10.;
 #ifdef FOLIAGE_VOLUME
 // Foliage of modelled trees is a volume, like cloud. Extinction per metre: spruce, larch, broadleaf.
-const vec3 FOLIAGE_EXTINCTION=vec3(8.,3.5,6.);
-// A conifer's trunk ends in a point at this share of the tree's height.
-const float CONIFER_TRUNK_TOP=.85;
+const vec3 FOLIAGE_EXTINCTION=vec3(15.,3.5,6.);
 // Least width (m) of a crown's soft rim; further out it widens to a pixel.
 const float FOLIAGE_RIM=.2;
 // Size (km) of the noise tile for clumps of needles and leaves.
@@ -579,18 +583,18 @@ ConiferForm larchForm(Plant tree){
  */
 float whorlCoordinate(Plant tree,ConiferForm form){
   vec3 q=tree.local;
-  float along=(q.y+form.droop*length(q.xz)-form.base)/form.spacing;
+  float radial=length(q.xz);
+  // A branch leaves the trunk level and bends down toward its tip; the young branches at the top hang less.
+  float bend=radial*(.45+.55*sat(radial/(form.width*.9)));
+  float droop=form.droop*mix(1.,.35,smoothstep(.55,1.,q.y/tree.height));
+  float along=(q.y+droop*bend-form.base)/form.spacing;
   return along+.22*sin(q.y*.9+tree.seed.z*40.)+.12*sin(q.y*2.3+tree.seed.x*17.);
 }
 
-#ifndef FOLIAGE_VOLUME
-/** Distance (m) to one whorl's branches (x) and how deep the point lies among them (y: 0 at the tips, 1 at the trunk). */
-#else
 /**
- * Distance (m) to one whorl's branches (x) and how shaded the point lies
- * among them (y: 0 at the tips and on top, toward 1 at the trunk and below).
+ * Distance (m) to one whorl's branches (x) and how shaded the point lies among
+ * them (y: 0 at the tips and on top, toward 1 at the trunk and below).
  */
-#endif
 vec2 whorl(Plant tree,ConiferForm form,float tier){
   if(tier<0.)return vec2(1e3,0);
   vec3 q=tree.local;
@@ -603,21 +607,17 @@ vec2 whorl(Plant tree,ConiferForm form,float tier){
   // and each branch its own length: some broken short, a few reaching out.
   float branches=5.+floor(w.z*3.);
   float sector=(atan(q.z,q.x)/TAU+.5)*branches+w.x;
-  float lobe=pow(.5+.5*cos(sector*TAU),.6);
+  float lobe=pow(.5+.5*cos(sector*TAU),BRANCH_SHARPNESS);
   float limb=hashCell(ivec3(int(tier),int(mod(floor(sector+.5),branches)),int(tree.seed.x*65536.)),67u).x;
   float limbLength=mix(.55,1.15,limb)*(limb<.12?.5:1.);
-  float reach=form.width*pow(rise,.9)*(.8+.3*w.y)*(.6+.4*lobe)*limbLength+.2;
+  float reach=form.width*pow(rise,.9)*(.8+.3*w.y)*mix(BRANCH_GAP,1.,lobe)*limbLength+.2*sat(rise*4.);
   float within=sat(radial/reach);
   float fill=mix(form.fill.x,form.fill.y,within);
   // The uneven spacing steepens the tiers, so the plate distance is scaled down to stay safe.
   float plate=(abs(along-tier-.5)-fill*.5)*form.spacing*.6;
-#ifndef FOLIAGE_VOLUME
-  return vec2(max(plate,(radial-reach)*.8),1.-within);
-#else
   // The underside of a tier lies in the shade of its own branches.
   float underside=sat(.5-(along-tier-.5)/max(fill,.1));
-  return vec2(max(plate,(radial-reach)*.8),sat(1.-within+.6*underside));
-#endif
+  return vec2(max(plate,(radial-reach)*.8),sat(1.-within+.3*underside));
 }
 
 #ifndef FOLIAGE_VOLUME
@@ -641,21 +641,29 @@ vec3 conifer(Plant tree,ConiferForm form){
     vec2 branches=whorl(tree,form,tier+float(k)*neighbour);
     if(branches.x<crown.x)crown=branches;
   }
-  crown.x=max(crown.x,q.y-tree.height);
+  // The crown ends in a point, not a flat top.
+  crown.x=max(crown.x,(q.y-tree.height+radial*2.5)*.4);
   if(crown.x<1.){
-    // Needle tufts with sky between them at the rim.
-    vec4 n=volumeNoise(tree.world,.003,footprintAt(tree.world));
-    crown.x+=(.5-(n.g*.6+n.b*.4))*form.tufts*2.;
+    float fp=footprintAt(tree.world);
+    // The leader at the top is a bare spike: tufts fade out up there.
+    float tuftScale=mix(1.,.3,smoothstep(.78,1.,q.y/tree.height));
+    // Sprays of needles along each branch, in tufts a hand or two across.
+    vec4 n=volumeNoise(tree.world,.003,fp);
+    vec4 spray=volumeNoise(tree.world,.0011,fp);
+    crown.x+=(.5-(n.g*.6+n.b*.4))*form.tufts*2.*tuftScale+(.5-spray.g)*form.tufts*.9*tuftScale;
+    // Thin foliage at the tips and the lower edge of a tier lets the sky through in small holes.
+    float thin=smoothstep(.35,.8,1.-crown.y);
+    crown.x=max(crown.x,(spray.r-SKY_HOLE_LEVEL)*SKY_HOLE_DEPTH*thin*smoothstep(-.5*SKY_HOLE_DEPTH,-.1,crown.x));
+    // Holes make the distance an over-estimate: step a little short.
+    crown.x*=.85;
   }
-#ifndef FOLIAGE_VOLUME
-  float bark=trunkBase(tree.height,q.y)*(1.-.7*sat(q.y/tree.height));
-  float trunk=max(radial-bark,q.y-tree.height*.92);
-  return crown.x<trunk?vec4(crown.x,material,crown.y,tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
-#else
   // The trunk tapers to the leader's tip inside the top whorls, so no cut end shows above the needles.
   float top=tree.height*CONIFER_TRUNK_TOP;
   float bark=trunkBase(tree.height,q.y)*pow(sat(1.-q.y/top),.7);
   float trunk=max(radial-bark,q.y-top);
+#ifndef FOLIAGE_VOLUME
+  return crown.x<trunk?vec4(crown.x,material,crown.y,tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
+#else
   return vec3(crown,trunk);
 #endif
 }
@@ -2003,7 +2011,7 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   }
 #ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
-  float tips=smoothstep(.4,.8,sprayNoise)*(1.-hit.z);
+  float tips=sat(smoothstep(.3,.75,sprayNoise)+.4*(1.-hit.z))*(1.-.7*hit.z);
   return crownColour(species,tone,tips)*spray*standTint(p.xz);
 #else
   float furrows=solidNoise(p*vec3(1,.12,1),.0012,fp).g;
