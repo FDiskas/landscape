@@ -2028,8 +2028,10 @@ float flowerDrift(vec2 xz,float fp,vec4 broad,float ground){
   if(flowers<=0.)return 0.;
   float field=smoothstep(.42,.72,planarNoise(xz,.9,.53,fp).b)*smoothstep(.35,.65,broad.b);
   float lowland=1.-smoothstep(treeLine-.1,treeLine+.1,ground);
-  float groups=.35+.65*smoothstep(.4,.7,detailNoise(xz,.045,.53,fp).g);
-  return sat(flowers*field*lowland)*groups;
+  // Blossom comes in patches some 20 to 40 metres across with bare turf between, and inside a patch in tighter groups.
+  float inPatch=smoothstep(.44,.62,detailNoise(xz,.09,.51,fp).g);
+  float groups=mix(.1,1.,inPatch)*(.4+.6*smoothstep(.4,.7,detailNoise(xz,.045,.53,fp).g));
+  return sat(flowers*field*lowland*1.4)*groups;
 }
 
 /**
@@ -2042,11 +2044,11 @@ float flowerCover(vec2 xz,float fp,vec4 broad,float ground){
   float heads=smoothstep(.48,.58,detailNoise(xz,.0016,.55,fp).a);
   // The heads' noise has blurred to its mean by a mip or two, so the hand-over to the mean tint happens there.
   float resolved=1.-smoothstep(.000012,.00005,fp);
-  return sat(drift*2.2)*mix(.14,heads,resolved);
+  return sat(drift*2.2)*mix(.2,heads,resolved);
 }
 
 vec3 petalField(vec2 xz,float fp,vec4 broad,vec4 fine){
-  float hue=detailNoise(xz,.6,.71,fp).r;
+  float hue=detailNoise(xz,.16,.71,fp).r;
   vec3 petal=mix(FLOWER_GOLD,FLOWER_VIOLET,smoothstep(.45,.6,hue));
   return mix(petal,FLOWER_WHITE,step(.82,fine.a)*.7);
 }
