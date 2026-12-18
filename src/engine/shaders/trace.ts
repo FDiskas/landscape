@@ -131,7 +131,7 @@ const float FOG_CEILING=1.2;
 const float FOG_BREATH=.18;
 // Share of the Fog height that the thinnest fog fills, and the fog value at which the layer is at full height.
 const float FOG_FILM=.12, FOG_FILM_FULL=.45, FOG_FILM_BOOST=2.2;
-const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
+const int FOG_STEPS=20, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
 // Shadows in fog: the share of the beam that reaches fog in a ridge's shadow, and how far (of the distance to the ridge) its edge is smeared.
 const float FOG_SHADOW_FLOOR=.12, FOG_SHADOW_SMEAR=.12;
