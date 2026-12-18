@@ -648,20 +648,27 @@ vec3 broadleaf(Plant tree){
 #endif
   vec3 q=tree.local;
   float h=tree.height;
-  float base=h*mix(.3,.45,tree.seed.y);
-  float width=h*mix(.24,.32,tree.seed.z);
+  float base=h*mix(.2,.4,tree.seed.y);
+  float width=h*mix(.24,.34,tree.seed.z);
   // Not a ball: the crown is a few lobes that swell and recede with height, off-centre over the trunk.
   float ang=atan(q.z,q.x);
-  float lobes=1.+.17*sin(3.*ang+tree.seed.x*40.+q.y*.22)+.1*sin(5.*ang+tree.seed.z*30.-q.y*.31);
+  float lobes=1.+.26*sin(3.*ang+tree.seed.x*40.+q.y*.22)+.16*sin(5.*ang+tree.seed.z*30.-q.y*.31);
   vec3 radii=vec3(width*lobes,(h-base)*.5,width*lobes);
-  vec2 offset=vec2(cos(tree.seed.x*TAU*5.),sin(tree.seed.x*TAU*5.))*width*.14;
+  vec2 offset=vec2(cos(tree.seed.x*TAU*5.),sin(tree.seed.x*TAU*5.))*width*.3;
   vec3 centre=vec3(offset.x,h-radii.y,offset.y);
   float shell=length((q-centre)/radii);
   float crown=(shell-1.)*min(width,radii.y);
-  if(crown<width*.5){
-    vec4 n=volumeNoise(tree.world,.008,footprintAt(tree.world));
-    crown+=(.55-(n.g*.65+n.b*.35))*width*.45;
+  if(crown<width*.6){
+    float fp=footprintAt(tree.world);
+    // Big lobes of foliage with sky between them, then the smaller clumps on each.
+    vec4 lobeNoise=volumeNoise(tree.world,.018,fp);
+    vec4 n=volumeNoise(tree.world,.008,fp);
+    crown+=((.5-lobeNoise.g)*.5+(.55-(n.g*.65+n.b*.35))*.45)*width;
+    // Thin foliage near the rim lets the sky through in holes a hand or two wide.
+    crown=max(crown,(n.r-.78)*width*1.2*smoothstep(-.4*width,-.1*width,crown));
   }
+  // The deeper pits make the distance an over-estimate: step a little short.
+  crown*=.85;
   float bark=trunkBase(h,q.y)*(1.-.55*sat(q.y/h));
   float trunk=max(length(q.xz)-bark,q.y-centre.y);
 #ifndef FOLIAGE_VOLUME
