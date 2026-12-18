@@ -1573,10 +1573,16 @@ vec2 fogDensity(vec3 p,float footprint){
   vec2 shape=fogBody(q,u,footprint,bank,turned,swell);
   float body=shape.x*shape.y;
   if(body<=0.)return vec2(0);
-  // Layers: thin veils with clearer air between, longer along the ground than they are tall.
-  vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS,turned.y*.3),FOG_WISP_KM,footprint);
-  float layers=smoothstep(.2,.8,fine.g*.6+fine.b*.4);
-  float d=body*mix(.2,1.3,layers);
+  // Layers: a few thin veils with clearer air between, never evenly spaced and never level. The height the noise is
+  // cut at is bent by the bank's own plan noise: the spacing varies by a third from place to place, and a whole veil
+  // rises or falls by several of its periods across the bank. Veils also fade in and out, so none runs the whole bank,
+  // and their edges are wide: a stripe is a soft swell of density, not a line.
+  float spacing=mix(.7,1.35,bank.b);
+  float lift=(bank.g-.5)*9.+(bank.a-.5)*4.;
+  vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS*spacing+lift,turned.y*.3),FOG_WISP_KM,footprint);
+  float strength=mix(.3,1.,smoothstep(.3,.7,fine.a));
+  float layers=smoothstep(.1,.9,mix(.55,fine.g*.75+fine.b*.25,strength));
+  float d=body*mix(.35,1.2,layers);
   // Fog lies on the ground, not on a plane: over a slope it thins with height above the slope as well as above
   // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
   float ground=max(baseHeight(p.xz),fogFloor);
