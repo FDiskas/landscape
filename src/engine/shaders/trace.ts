@@ -118,6 +118,8 @@ const int CANOPY_SHADOW_STEPS=6;
 const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
 const float FLOWER_TILE_KM=.045;
 // Share of the grass blades that is lost to the shade of woods at full cover.
+// How deep (m) the widest part of a trunk's flare lies below its foot.
+const float TRUNK_FLARE_DEPTH=2.5;
 const float FLOOR_BLADE_LOSS=.85;
 // Share of the sky's light that reaches the floor of dense woods.
 const float FLOOR_SHADE=.82;
@@ -557,8 +559,11 @@ Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceA
 float rootHeight(vec2 at){return baseHeight(at)-.0005;}
 float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}
 
-/** Trunk radius (m) at height y of a tree of height h: flared at the root, before the species' taper. */
-float trunkBase(float h,float y){return (.09+h*.011)*(1.+.8*exp(-max(y,0.)*1.1));}
+/**
+ * Trunk radius (m) at height y of a tree of height h: before the species' taper, flared at the root. The widest part of the
+ * flare is in the soil (TRUNK_FLARE_DEPTH below the foot), so the ground meets the trunk where it starts to narrow.
+ */
+float trunkBase(float h,float y){return (.09+h*.011)*(1.+.8*exp(-(max(y,0.)+TRUNK_FLARE_DEPTH)*1.1));}
 
 /**
  * How far (m) the wind bends a tree at its relative height u: gusts travel downwind across the woods, each tree
