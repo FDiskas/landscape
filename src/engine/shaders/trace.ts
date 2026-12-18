@@ -129,6 +129,9 @@ const float FOG_CEILING=1.2;
 const float FOG_FILM=.12, FOG_FILM_FULL=.45, FOG_FILM_BOOST=2.2;
 const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
+// Ground mist on slopes: plan noise scale (km), how many layers' heights it climbs, and its vertical optical depth.
+const float SLOPE_MIST_KM=.9, SLOPE_MIST_REACH=6.;
+const float SLOPE_MIST_DENSITY=.6;
 const float CLOUD_FAR=MAX_DIST;
 // Weather map, cloud body, billow and wisp scales (km).
 const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
@@ -1680,6 +1683,40 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
 }
 
 /**
+ * Mist that clings to the ground on the slopes above the lake: patches and wisps among the trees, thickest low on
+ * the slope and gone above a few layers' height. It is a thin skin on the surface, so its optical depth is
+ * closed-form at the point the ray ends (longer at a grazing view), with no steps of its own. Returns its light
+ * (premultiplied) and transmittance. It uses the bank's own plan noise, warped the same way, so slope patches
+ * and valley fog belong together.
+ */
+vec4 slopeMist(vec3 p,vec3 rd,float distance,vec3 air){
+  if(fog<=0.)return vec4(0,0,0,1);
+  float climb=(p.y-fogFloor)/(fogLayer()*SLOPE_MIST_REACH);
+  float band=1.-smoothstep(.25,1.,climb);
+  if(band<=0.||climb<0.)return vec4(0,0,0,1);
+  float footprint=distance*pixelAngle;
+  vec2 q=p.xz+cloudShift*.3;
+  q+=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*.7;
+  // Wisps are drawn out in one direction, like the streaks of the bank; one fixed direction, so nothing swims
+  // from pixel to pixel the way a direction taken from the surface normal does.
+  vec3 n=bakedNormal(surfaceAt(p.xz));
+  vec2 plan=vec2(q.x*.6,q.y*1.5);
+  vec2 turned=vec2(plan.x*.8+plan.y*.6,plan.y*.8-plan.x*.6);
+  float field=planarNoise(plan,SLOPE_MIST_KM,.71,footprint).g*.55+planarNoise(turned+vec2(1.7,6.1),SLOPE_MIST_KM*.37,.43,footprint).g*.45;
+  float coverage=fogCoverage();
+  float edge=.92-coverage*.9;
+  float patches=smoothstep(edge,edge+.6,field);
+  patches*=patches;
+  // Thin skin of density: fades with fog, and thins at the top of its reach and over the sunlit upper slope.
+  float skin=patches*band*sat(fog*2.)*SLOPE_MIST_DENSITY;
+  float pathLength=min(1./max(abs(dot(rd,n)),.05),3.);
+  float transmittance=exp(-skin*pathLength);
+  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*sunRise();
+  vec3 light=fogLight(rd,mix(air,fogHorizonAir(rd),.7),sunVis,.35);
+  return vec4(light*(1.-transmittance),transmittance);
+}
+
+/**
  * Skylight on a surface. Cloud over the sun only takes the beam away, so the ambient light stays as it
  * is; but under a sky that is cloud nearly everywhere the whole overcast dome is the light, brighter
  * than the clear sky's zenith-weighted skylight, softer and less coloured. That keeps the ground in the
@@ -2599,6 +2636,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   // How much of the air between the eye and what is seen veils it: all of it for ground and water,
   // and for the sky only near the horizon, where the view crosses the whole depth of the haze.
   float veil=1.;
+  vec4 clinging=vec4(0,0,0,1);
 #ifdef FOLIAGE_VOLUME
   if(hidden){
     color=vec3(0);
@@ -2608,6 +2646,8 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #endif
   if(tHit>0.){
     color=shadeTerrain(ro+rd*tHit,rd,tHit,true,plants);
+    clinging=slopeMist(ro+rd*tHit,rd,tHit,air);
+    color=color*clinging.a+clinging.rgb;
     tEnd=tHit;
   }else if(tWater<MAX_DIST){
     // The lake sits under the same air as its shores, so it fades with them.
@@ -2617,6 +2657,9 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     open=1.;
     veil=1.-smoothstep(.0,.12,rd.y);
   }
+#ifdef FOLIAGE_VOLUME
+  foliage=foliage*clinging.a+clinging.rgb*(1.-leaves.transmittance);
+#endif
   // One call site for the air, so that the sky's horizon is the colour of the water's far haze.
   if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
   float depth;
