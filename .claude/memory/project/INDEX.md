@@ -5,3 +5,4 @@
 - [blue-noise-sampling](blue-noise-sampling.md) — 128x128 blue-noise table, used only for cloud voxel dither; rejected placements (water tilt, jitter, light, sub-pixel); f16 bias at high spp; A/B method. tags: noise, sampling, clouds, water, test
 - [footprint-lod-audit](footprint-lod-audit.md) — footprint LOD already in water/cloud shaders; measured upper bounds of remaining savings (all under noise); sun-disc widening had no effect; profile method. tags: lod, water, clouds, performance, profile
 - [fog-model-and-tests](fog-model-and-tests.md) — fog film, slope mist, soft shadow, breathing; band and streak causes; rejected perf ideas; fog test method. tags: fog, bands, shadow, export, performance
+- [vegetation-model-and-costs](vegetation-model-and-costs.md) — crownColour, groves, Plot cover, wind clock, flower patches; cost per scene and ablation; rejected ideas. tags: trees, groves, shrubs, wind, performance
