@@ -11,16 +11,18 @@ updated: 2026-12-18
 - Density per tree is scaled by `groveFactor` (55 m noise, `GROVE_DENSITY` .4 to 1.0, fuller in hollows by baked convexity). Ceiling 1.0 on purpose: a higher ceiling raised `plantBounds` cost 8 to 20 %. `treeHeight` is the one height function (treeline stunt .55).
 - `Plot` carries `woods` (loosened cover, 0 beyond model range) and `cover` (exact), computed once in `sceneGaps`. `crownReach(r,ground)` culls trees per species and height; `BROADLEAF_REACH` .72 is shared by the cull and the bound cylinders.
 - Flowers: patches 20 to 40 m (`flowerDrift`), hue per ~40 m. Wind: `windSway` in `trunkSway`, uniform `windPhase` = clock; paused clock gives one fixed pose.
+- Tree structure, trunk flare and ecology gates: see [[tree-structure-and-ecology]]. Placement is already implicit (3x3 hashed cells per sample); no architecture change is justified.
 - Vegetation share of frame (1600x900 Mac, forest=0 flowers=0 for off): landing 24 %, highlands 6 %, meadows 31 %, alpine 17 %, fjord 3 %, low camera in forest 79 %.
 
 ### Why
-- Ablation (veg test scene): model trees 40 to 60 % of frame, shrub bound loop 11 to 19 %, shrub exact 7 to 10 %, heightfield crowns ~10 %, shadow steps 14 to 5 about 5 %. Tightening the tree cull gave no measurable gain.
+- Ablation by stubbing each part, alternating runs, medians (Dec 2026, after the structure pass): model trees 59 % of frame in the forest-edge test scene (22 % meadows, 7 % landing), shrubs 10 % (14 % meadows), heightfield crowns 11 % (5 % meadows, 14 % landing), grass blades 0 % in all three. Tightening the tree cull gave no measurable gain.
+- Structure pass cost: +11 % in the forest-edge test scene (79 % vegetation), 0 to 1 % in the five acceptance scenes. 5K export of that test scene loses the headless GPU process on HEAD and before; 4K and 5K of the other scenes pass, double export is byte-identical, tile seams equal JPEG block edges.
 - Rejected: baking forest noise into heightTex.b (23 m texels cannot hold 55 m groves, needs noise in the bake pass); species clustering per trunk (one more fetch per tree); tighter `flank` slope gate (user asked for fjord flank stands).
 - Machine drift is 10 to 20 % between runs; only alternating A/B of static builds is valid (`bun build --public-path=./`, python http.server).
 
 ### How to apply
 - A raise of tree count or reach needs the bound (`plantBounds`) and the cull to follow, or rays step into crowns.
 - `patch` is reserved in GLSL. New uniforms need no registration (looked up by shader name).
-- Next biggest fake: near-tree crowns have no sky gaps in conifers and flat trunks; far forest is uniform dark mass; forest floor has no litter.
+- Next biggest fake: needles are not resolved (crowns are smooth shells with noise), far forest is still a dark mass with larch dots, forest floor has no understory plants taller than moss, trunk bark is plain.
 
-Related: [[volumetric-foliage-trial]], [[renderer-gotchas]], [[footprint-lod-audit]]
+Related: [[tree-structure-and-ecology]], [[volumetric-foliage-trial]], [[renderer-gotchas]], [[footprint-lod-audit]]
