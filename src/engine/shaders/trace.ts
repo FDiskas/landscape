@@ -127,6 +127,8 @@ const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14., FOG_STREAK_KM=1.
 const float FOG_LAYERS=7.;
 // The fog thins out below its height and ends at most at this multiple of it.
 const float FOG_CEILING=1.2;
+// Trim of the fog's whole light, so that the extra glow and the softer shadows keep a scene's mean brightness.
+const float FOG_LIGHT_SCALE=.92;
 // Depth of the fog's breathing: the share its density swings by.
 const float FOG_BREATH=.18;
 // Share of the Fog height that the thinnest fog fills, and the fog value at which the layer is at full height.
@@ -1586,7 +1588,7 @@ vec2 fogDensity(vec3 p,float footprint){
   vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS*spacing+lift,turned.y*.3),FOG_WISP_KM,footprint);
   float strength=mix(.3,1.,smoothstep(.3,.7,fine.a));
   float layers=smoothstep(.1,.9,mix(.55,fine.g*.75+fine.b*.25,strength));
-  float d=body*mix(.35,1.2,layers);
+  float d=body*mix(.25,1.1,layers);
   // Fog lies on the ground, not on a plane: over a slope it thins with height above the slope as well as above
   // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
   float ground=max(baseHeight(p.xz),fogFloor);
@@ -1662,7 +1664,7 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   vec3 beam=sunColor*sunVis*(.1+.15*hg(mu,.7)+.04*hg(mu,-.25));
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   vec3 ambient=mix(grey,air,.55)*.5+skyLight*.25+bounce*.25;
-  return beam+ambient*(.55+.45*u);
+  return (beam+ambient*(.55+.45*u))*FOG_LIGHT_SCALE;
 }
 
 float cloudShadow(vec3 p);
