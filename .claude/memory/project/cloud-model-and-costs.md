@@ -15,6 +15,11 @@ updated: 2026-12-18
 - Weather map: `local` noise is stretched 2.2x along the wind (streets). Tops come from the map and `cloudTower`; the base stays level (offset 40 m).
 - Light: powder (darkens thin sun-facing edges), multiple scatter paler than the beam, blue-grey cool fill in the lowest 22 % of the layer.
 - Shape evolves with `cloudEvolve` (km of vertical noise slide per second of animation); at time 0 it is a no-op, so stills are unchanged.
+- Form follows sky cover (`cloudLayerAmount`, `cloudDarkAmount`, `cloudTowerShift`, `cloudHumidity` in trace.ts; uniforms unchanged): cover < .3 small broken puffs, .4-.6 taller sculpted, > .7 deck with dark thick bases. Humidity = Haze above 1 and Fog; it lowers and softens the base and adds forward aerosol glow.
+- Base: rises `CLOUD_BASE_RISE` of the shell so virga columns (`CLOUD_VIRGA_KM` streak noise, only in the base slab) can hang to the shell floor; undulates at three scales; ridges below lift it. Terrain: `cloudClearance` thins cloud near ground and walls; the 3 extra wall taps run only for the primary march (footprint < `CLOUD_WALL_FOOTPRINT_KM`), not the light march or shadows.
+- Edges: `cloudDetail` subtracts a .15 km octave near the boundary (fades out by 8 m footprint). `cloudShadow` uses `cloudShadowDensity` (billow-bitten edges, .12 km footprint), not `cloudCoarse`.
+- Light: stronger powder (`1-exp(-7d)`, .75), cavity contrast, slate fill from `overcastSky` halved with `skyLight`, water-tinted bounce near lakes, silver lining from `hg(mu,.93)` grows at low sun.
+- Measured (A/B, 1600x900 highlands, median ms): +3 to +15 % per sample; luma morning -4 %, dawn -4 %, golden -4 %, storm -3 %, summer +2 %, fog-high +13 % (deck is more continuous). An `overcastSky` fill at full strength made decks brighter: it can reach 2x `skyLight`.
 
 ### Why
 - Bases at 0.4 and 0.6 of the peak height filled the sky with a dark lid and moved landing/alpine brightness by -15 %/+14 %. 0.72 (about 0.45 km lower than before) was kept; landing still reads -7 %, because the flat bases are darker.
