@@ -34,6 +34,13 @@ function readNumbers<T extends object>(params: URLSearchParams, base: T, prefix:
   return result as T;
 }
 
+function readOptionalNumber(params: URLSearchParams, key: string): number | undefined {
+  const raw = params.get(key);
+  if (raw === null) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /** Restores a shared view from the location hash, falling back to defaults. */
 export function readViewState(hash: string): ViewState {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
@@ -48,9 +55,16 @@ export function readViewState(hash: string): ViewState {
     cloudType: isCloudTypeSelection(cloudType) ? cloudType : base.cloudType,
   };
   const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
+  const lat = readOptionalNumber(params, "c.lat");
+  const lon = readOptionalNumber(params, "c.lon");
   return {
     settings: { ...settings, seed: clampSeed(settings.seed) },
-    camera: { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) },
+    camera: {
+      ...camera,
+      pitch: clampPitch(camera.pitch),
+      altitude: clampAltitude(camera.altitude),
+      ...(lat !== undefined && lon !== undefined ? { lat, lon } : {}),
+    },
   };
 }
 
@@ -60,5 +74,9 @@ export function writeViewState({ settings, camera }: ViewState): string {
     params.set(key, typeof value === "number" ? String(Number(value.toFixed(PRECISION))) : String(value));
   }
   for (const key of CAMERA_KEYS) params.set(`c.${key}`, String(Number(camera[key].toFixed(PRECISION))));
+  if (camera.lat !== undefined && camera.lon !== undefined) {
+    params.set("c.lat", String(Number(camera.lat.toFixed(PRECISION))));
+    params.set("c.lon", String(Number(camera.lon.toFixed(PRECISION))));
+  }
   return `#${params.toString()}`;
 }

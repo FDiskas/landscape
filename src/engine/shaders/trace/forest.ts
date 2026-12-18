@@ -39,7 +39,9 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   }
   // Along the water's edge the soil is wet and the shore is exposed: the trees there stand wide apart.
   float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,ground+slack-waterLevel));
-  return broad*above*under*shore;
+  // Real rivers and elevated lakes stay clear of trees.
+  float dryChannel=1.-smoothstep(.24,.5,inlandWaterAt(xz));
+  return broad*above*under*shore*dryChannel;
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 

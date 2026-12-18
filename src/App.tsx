@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GALLERY } from "./app/gallery";
 import { useBirds } from "./app/useBirds";
 import { useSavedView } from "./app/useSavedView";
@@ -11,8 +11,10 @@ import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
+import { cameraEarthCoords, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
+import { CoordinateField } from "./ui/CoordinateField";
 import { ExportPanel } from "./ui/ExportPanel";
 import { DiceIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
@@ -59,7 +61,7 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const birdsRef = useRef<HTMLCanvasElement>(null);
-  const { controller, error, refinement, settled } = useViewport(canvasRef, initial, {
+  const { controller, earthDem, error, refinement, settled } = useViewport(canvasRef, initial, {
     onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
     onCameraChange: setCamera,
   });
@@ -82,12 +84,13 @@ export function App() {
   function changeSeed(seed: number): void {
     const framing = defaultCamera(settings.landscape, seed);
     setSettings({ ...settings, seed });
-    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw });
+    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw, lat: undefined, lon: undefined });
   }
 
   function changeLandscape(landscape: SceneSettings["landscape"]): void {
     setSettings({ ...settings, landscape });
-    updateCamera(defaultCamera(landscape, settings.seed));
+    const framing = defaultCamera(landscape, settings.seed);
+    updateCamera({ ...framing, lat: camera.lat, lon: camera.lon });
   }
 
   /** Applies a view whole: landscape, light, every adjustment, seed and camera. */
@@ -141,8 +144,22 @@ export function App() {
     return () => removeEventListener("keydown", onKey);
   }, []);
 
+  const seedInputId = useId();
   const refining = refinement && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
   const exportAspect = exporter.resolution.width / exporter.resolution.height;
+  const currentCoords = useMemo<EarthCoords | null>(() => {
+    const origin: EarthCoords | null =
+      camera.lat !== undefined && camera.lon !== undefined
+        ? { latDeg: camera.lat, lonDeg: camera.lon }
+        : earthDem
+          ? seedToEarthLocation(earthDem, settings.seed)
+          : null;
+    return origin ? cameraEarthCoords(origin, camera) : null;
+  }, [camera, earthDem, settings.seed]);
+
+  function jumpToCoords(coords: EarthCoords): void {
+    updateCamera({ ...camera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg });
+  }
 
   return (
     <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={refinement ? refinement.samples >= refinement.total && refinement.total > 1 : false}>
@@ -234,9 +251,15 @@ export function App() {
             />
             <span className="divider" />
             <div className="seed-group">
-              <label className="seed">
-                <span className="picker-label">Seed</span>
+              <div className="seed">
+                <div className="seed-header">
+                  <label className="picker-label" htmlFor={seedInputId}>
+                    Seed
+                  </label>
+                  <CoordinateField coords={currentCoords} onChange={jumpToCoords} />
+                </div>
                 <input
+                  id={seedInputId}
                   type="number"
                   inputMode="numeric"
                   min={0}
@@ -245,8 +268,8 @@ export function App() {
                   onFocus={(event) => event.target.select()}
                   onChange={(event) => changeSeed(Number(event.target.value) || 0)}
                 />
-              </label>
-              <button type="button" className="icon-button" title="New seed (N)" aria-label="New seed" onClick={() => changeSeed(randomSeed())}>
+              </div>
+              <button type="button" className="icon-button" title="Random Earth location (N)" aria-label="New Earth location" onClick={() => changeSeed(randomSeed())}>
                 <DiceIcon />
               </button>
             </div>

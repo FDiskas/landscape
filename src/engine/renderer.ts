@@ -3,6 +3,7 @@ import { TILE_KM, UNIT } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
 import { probeCapabilities, type GpuCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
+import { enuFrameAt, sampleEarthDem, uploadEarthDemTexture, type EarthDem } from "./earthDem";
 import type { Frame, Quality, Region } from "./frame";
 import { cloudLayerUniforms, sunShaftUniforms } from "./frameUniforms";
 import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram } from "./gl";
@@ -25,6 +26,8 @@ import { TerrainBake, type TerrainPrograms } from "./terrainBake";
 
 /** Ping-pong index: the texture a given sample writes. */
 const slot = (sample: number) => (sample % 2) as 0 | 1;
+/** Above this altitude (km) the view uses the spherical globe directly, so local 48 km rebakes can wait until descent. */
+const ORBITAL_SKIP_BAKE_KM = 55;
 
 interface Programs extends TerrainPrograms {
   readonly noise: ShaderProgram;
@@ -44,10 +47,15 @@ export class LandscapeRenderer {
   private readonly targets: AccumulationTargets;
   private readonly noiseVolume: WebGLTexture;
   private readonly blueNoiseTable: WebGLTexture;
+  private readonly earthDemTexture: WebGLTexture;
+  private hasBakedTerrain = false;
 
   readonly capabilities: GpuCapabilities;
 
-  private constructor(private readonly gl: WebGL2RenderingContext) {
+  private constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly earthDem: EarthDem,
+  ) {
     this.capabilities = probeCapabilities(gl);
     gl.disable(gl.DITHER);
     this.programs = {
@@ -62,13 +70,18 @@ export class LandscapeRenderer {
       noise: createProgram(gl, BAKE_NOISE_VOLUME, "Noise"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
-    this.terrain = new TerrainBake(gl, this.capabilities.surfaceFormat, this.programs);
+    this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
+    this.terrain = new TerrainBake(gl, {
+      surfaceFormat: this.capabilities.surfaceFormat,
+      programs: this.programs,
+      earthDemTexture: this.earthDemTexture,
+    });
     this.targets = new AccumulationTargets(gl, this.capabilities);
     this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
   }
 
-  static create(canvas: HTMLCanvasElement): LandscapeRenderer {
+  static create(canvas: HTMLCanvasElement, earthDem: EarthDem): LandscapeRenderer {
     const gl = canvas.getContext("webgl2", {
       alpha: false,
       depth: false,
@@ -77,7 +90,7 @@ export class LandscapeRenderer {
       powerPreference: "high-performance",
     });
     if (!gl) throw new Error("Landscape Lab needs WebGL 2. Turn on graphics acceleration and reload.");
-    return new LandscapeRenderer(gl);
+    return new LandscapeRenderer(gl, earthDem);
   }
 
   /**
@@ -109,7 +122,9 @@ export class LandscapeRenderer {
 
   /** Bakes terrain and sun visibility when the scene needs it. Cheap when nothing changed. */
   prepare(scene: ResolvedScene): void {
+    bindTexture(this.gl, UNIT.earthDem, this.gl.TEXTURE_2D, this.earthDemTexture);
     this.terrain.prepare(scene);
+    this.hasBakedTerrain = true;
   }
 
   /** Ground height (km) near a point, never below the rendered surface. */
@@ -121,8 +136,17 @@ export class LandscapeRenderer {
     return Math.max(this.groundHeight(x, z), scene.waterLevel);
   }
 
+  private surfaceLevelForFrame(frame: Frame): number {
+    if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
+      const lat = frame.camera.lat ?? frame.scene.earth.latDeg;
+      const lon = frame.camera.lon ?? frame.scene.earth.lonDeg;
+      return Math.max(sampleEarthDem(this.earthDem, lat, lon).elevationKm, frame.scene.waterLevel);
+    }
+    return this.surfaceLevel(frame.scene, frame.camera.x, frame.camera.z);
+  }
+
   basis(frame: Frame): CameraBasis {
-    return cameraBasis(frame.camera, this.surfaceLevel(frame.scene, frame.camera.x, frame.camera.z));
+    return cameraBasis(frame.camera, this.surfaceLevelForFrame(frame));
   }
 
   createTarget(width: number, height: number): AccumulationTarget {
@@ -140,11 +164,16 @@ export class LandscapeRenderer {
   /** Adds one jittered sample. With regions, call once per region, then `completeSample`. */
   accumulate(target: AccumulationTarget, frame: Frame, quality: Quality, region?: Region): void {
     const gl = this.gl;
-    this.prepare(frame.scene);
+    if (!this.hasBakedTerrain || frame.camera.altitude < ORBITAL_SKIP_BAKE_KM) {
+      this.prepare(frame.scene);
+    }
     const write = slot(target.samples);
     const read = slot(target.samples + 1);
     const sample = target.samples;
     const basis = this.basis(frame);
+    const viewLat = frame.camera.lat ?? frame.scene.earth.latDeg;
+    const viewLon = frame.camera.lon ?? frame.scene.earth.lonDeg;
+    const enu = enuFrameAt(viewLat, viewLon);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
     gl.viewport(0, 0, target.width, target.height);
     this.setScissor(region);
@@ -158,6 +187,11 @@ export class LandscapeRenderer {
       shadowTex: UNIT.shadow,
       noiseTex: UNIT.noise,
       blueNoiseTex: UNIT.blueNoise,
+      earthDemTex: UNIT.earthDem,
+      earthEast: enu.east,
+      earthUp: enu.up,
+      earthNorth: enu.north,
+      cameraAltitudeKm: frame.camera.altitude,
       blueSequence: [(sample * 0.8191725134) % 1, (sample * 0.6710436067) % 1, (sample * 0.5497004779) % 1],
       history: UNIT.history,
       accumQuantized: this.accumQuantized,
@@ -251,5 +285,6 @@ export class LandscapeRenderer {
     this.terrain.bindTextures();
     bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
     bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
+    bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
   }
 }

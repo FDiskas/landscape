@@ -31,9 +31,10 @@ export function useBirds(controller: ViewportController | null, overlayRef: RefO
         overlay.width = width;
         overlay.height = height;
       }
+      context.clearRect(0, 0, width, height);
+      if (controller.camera.altitude >= 10) return;
       const view = controller.birdView(width, height);
       if (playingRef.current) flock.step(dt, view);
-      context.clearRect(0, 0, width, height);
       flock.draw(context, view);
     });
     return () => cancelAnimationFrame(animation);

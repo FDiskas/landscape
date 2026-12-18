@@ -13,6 +13,13 @@ import {
   type FlightControls,
 } from "../engine/cameraFlight";
 import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
+import {
+  cameraEarthCoords,
+  sampleEarthDem,
+  seedToEarthLocation,
+  type EarthDem,
+  type EarthLocation,
+} from "../engine/earthDem";
 import { GpuAllocationError } from "../engine/gl";
 import type { AccumulationTarget } from "../engine/accumulationTarget";
 import { QUALITY, type Frame, type Region } from "../engine/frame";
@@ -65,6 +72,8 @@ const TARGET_FRAME_MS = 50;
 const SUN_DRAG_BEARING = 0.25;
 const SUN_DRAG_ELEVATION = 0.15;
 const SUN_ELEVATION_RANGE = [-8, 75] as const;
+const LOCAL_RECENTER_RADIUS_KM = 14;
+const ORBITAL_RECENTER_ALTITUDE_KM = 35;
 const STEER_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 const MOVE_KEYS = new Set([...STEER_KEYS, "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
@@ -115,8 +124,27 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * Connects the renderer to a canvas: sizing, pointer and keyboard camera
  * control, progressive refinement while idle, and tiled still renders.
  */
+function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: CameraState): EarthLocation {
+  if (camera.lat !== undefined && camera.lon !== undefined) {
+    const sample = sampleEarthDem(dem, camera.lat, camera.lon);
+    return { latDeg: camera.lat, lonDeg: camera.lon, ...sample, localReliefKm: 0 };
+  }
+  return seedToEarthLocation(dem, settings.seed);
+}
+
+/** Shifts local (x, z) displacement into geographic (lat, lon) once the camera nears the patch edge or orbits high. */
+function recenterCameraOnEarth(camera: CameraState, origin: EarthLocation): CameraState {
+  const distanceKm = Math.hypot(camera.x, camera.z);
+  const threshold = camera.altitude >= ORBITAL_RECENTER_ALTITUDE_KM ? 0.001 : LOCAL_RECENTER_RADIUS_KM;
+  if (distanceKm < threshold) return camera;
+  const baseOrigin = { latDeg: camera.lat ?? origin.latDeg, lonDeg: camera.lon ?? origin.lonDeg };
+  const nextCoords = cameraEarthCoords(baseOrigin, camera);
+  return { ...camera, x: 0, z: 0, lat: nextCoords.latDeg, lon: nextCoords.lonDeg };
+}
+
 export class ViewportController {
   private readonly renderer: LandscapeRenderer;
+  private readonly earthDem: EarthDem;
   private settings: SceneSettings;
   private scene: ResolvedScene;
   private cameraState: CameraState;
@@ -139,19 +167,25 @@ export class ViewportController {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
+    earthDem: EarthDem,
     settings: SceneSettings,
     camera: CameraState,
     private readonly listener: ViewportListener,
   ) {
-    this.renderer = LandscapeRenderer.create(canvas);
+    this.earthDem = earthDem;
+    this.renderer = LandscapeRenderer.create(canvas, earthDem);
     this.settings = settings;
-    this.scene = resolveScene(settings);
     this.cameraState = camera;
+    this.scene = resolveScene(settings, resolveEarthLocation(earthDem, settings, camera));
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
     this.resize();
     this.attachInput();
     this.animation = requestAnimationFrame(this.tick);
+  }
+
+  get earthLocation(): EarthLocation {
+    return resolveEarthLocation(this.earthDem, this.settings, this.cameraState);
   }
 
   get camera(): CameraState {
@@ -212,7 +246,7 @@ export class ViewportController {
 
   setSettings(settings: SceneSettings): void {
     this.settings = settings;
-    this.scene = resolveScene(settings);
+    this.scene = resolveScene(settings, resolveEarthLocation(this.earthDem, settings, this.cameraState));
     this.touch();
   }
 
@@ -242,7 +276,13 @@ export class ViewportController {
   }
 
   setCamera(camera: CameraState): void {
-    this.cameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
+    const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
+    const next = recenterCameraOnEarth(clamped, this.scene.earth);
+    const originChanged = next.lat !== this.cameraState.lat || next.lon !== this.cameraState.lon;
+    this.cameraState = next;
+    if (originChanged) {
+      this.scene = resolveScene(this.settings, resolveEarthLocation(this.earthDem, this.settings, next));
+    }
     this.touch();
   }
 
@@ -257,7 +297,7 @@ export class ViewportController {
   }
 
   private async renderStillNow(request: StillRequest): Promise<ImageData> {
-    const scene = resolveScene(request.settings);
+    const scene = resolveScene(request.settings, resolveEarthLocation(this.earthDem, request.settings, request.camera));
     while (!this.renderer.isReady(scene)) await nextFrame();
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
@@ -466,10 +506,15 @@ export class ViewportController {
     event.preventDefault();
     const camera = this.cameraState;
     const distance = -event.deltaY * 0.0006 * (0.25 + camera.altitude * 2);
+    const cosPitch = Math.cos(camera.pitch);
+    const deltaX = Math.sin(camera.yaw) * cosPitch * distance;
+    const deltaY = Math.sin(camera.pitch) * distance;
+    const deltaZ = Math.cos(camera.yaw) * cosPitch * distance;
     this.setCamera({
       ...camera,
-      x: camera.x + Math.sin(camera.yaw) * distance,
-      z: camera.z + Math.cos(camera.yaw) * distance,
+      x: camera.x + deltaX,
+      z: camera.z + deltaZ,
+      altitude: clampAltitude(camera.altitude + deltaY),
     });
     this.listener.onCameraChange(this.cameraState);
   };

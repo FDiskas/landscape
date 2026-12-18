@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import earthDemUrl from "../assets/earth-dem.bin.gz";
 import type { CameraState } from "../engine/camera";
+import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { ViewState } from "./urlState";
 import { ViewportController, type SunAngles } from "./viewport";
 
@@ -15,15 +17,17 @@ export interface Refinement {
 
 export interface ViewportHandle {
   readonly controller: ViewportController | null;
+  readonly earthDem: EarthDem | null;
   readonly error: string | null;
   readonly refinement: Refinement | null;
   /** True once the first view has fully refined; stays true afterwards. */
   readonly settled: boolean;
 }
 
-/** Creates the renderer for a canvas once and reports its progress. */
+/** Loads the bundled Earth DEM, creates the renderer for a canvas once, and reports its progress. */
 export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, initial: ViewState, handlers: ViewportHandlers): ViewportHandle {
   const [controller, setController] = useState<ViewportController | null>(null);
+  const [earthDem, setEarthDem] = useState<EarthDem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refinement, setRefinement] = useState<Refinement | null>(null);
   const [settled, setSettled] = useState(false);
@@ -34,23 +38,31 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let cancelled = false;
     let created: ViewportController | null = null;
-    try {
-      created = new ViewportController(canvas, initialRef.current.settings, initialRef.current.camera, {
-        onSunDrag: (angles) => handlersRef.current.onSunDrag(angles),
-        onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
-        onConverge: (samples, total) => {
-          setRefinement((previous) => (previous?.samples === samples && previous.total === total ? previous : { samples, total }));
-          if (samples >= total && total > 1) setSettled(true);
-        },
-        onError: setError,
+    loadEarthDem(earthDemUrl)
+      .then((dem) => {
+        if (cancelled) return;
+        setEarthDem(dem);
+        created = new ViewportController(canvas, dem, initialRef.current.settings, initialRef.current.camera, {
+          onSunDrag: (angles) => handlersRef.current.onSunDrag(angles),
+          onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
+          onConverge: (samples, total) => {
+            setRefinement((previous) => (previous?.samples === samples && previous.total === total ? previous : { samples, total }));
+            if (samples >= total && total > 1) setSettled(true);
+          },
+          onError: setError,
+        });
+        setController(created);
+      })
+      .catch((problem: unknown) => {
+        if (!cancelled) setError(problem instanceof Error ? problem.message : String(problem));
       });
-      setController(created);
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
-    }
-    return () => created?.dispose();
+    return () => {
+      cancelled = true;
+      created?.dispose();
+    };
   }, [canvasRef]);
 
-  return { controller, error, refinement, settled };
+  return { controller, earthDem, error, refinement, settled };
 }

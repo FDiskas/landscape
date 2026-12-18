@@ -8,6 +8,7 @@ import {
   type Vec3,
 } from "./catalog";
 import { CUMULONIMBUS_SHELL_KM, resolveCloudSky, resolveManualCloudShell, type CloudTypeSelection } from "./cloudGenera";
+import { enuFrameAt, type EarthLocation } from "./earthDem";
 import type { UniformValues } from "./gl";
 import { mix, smoothstep } from "./mathUtil";
 
@@ -223,6 +224,7 @@ export interface ResolvedScene {
   readonly terrainKey: string;
   readonly shadowKey: string;
   readonly crowns: CrownModel;
+  readonly earth: EarthLocation;
   readonly terrain: UniformValues;
   readonly erosion: ErosionParams;
   readonly sunDir: Vec3;
@@ -244,9 +246,20 @@ export interface ResolvedScene {
   readonly grade: UniformValues;
 }
 
-const SNOW_LINE_SHIFT = 0.16;
-const WATER_STEP = 0.08;
+const SNOW_LINE_SHIFT = 0.65;
+const SEA_LEVEL_STEP_KM = 0.12;
 const CLOUD_DRIFT_KM = 97;
+const DEFAULT_EARTH_LOCATION: EarthLocation = {
+  latDeg: 46.55,
+  lonDeg: 7.98,
+  elevationKm: 1.6,
+  waterMask: 0,
+  localReliefKm: 1.4,
+};
+const EQUATOR_SNOW_LINE_KM = 4.9;
+const POLAR_SNOW_LINE_KM = 0.15;
+const POLAR_SNOW_LAT_DEG = 75;
+const TREE_TO_SNOW_RATIO = 0.68;
 /** Condensation level: the thermals' air cools about 8 C per km while its dew point falls 1.8 C, so a degree of spread is 125 m. */
 const KM_PER_DEW_SPREAD_DEGREE = 0.125;
 /** Valley fog and cloud are one weather: from this Fog value the air is damp enough for sheets, at the second it is saturated and nothing but sheet forms. */
@@ -291,26 +304,44 @@ export function cloudWeather(type: LightingRig["cloudType"], fog: number): Cloud
     dark: mix(type.dark, Math.max(type.dark, SHEET_DARKNESS), saturated),
   };
 }
-/** The default camera looks north along the basin from its southern end. */
-const BASIN_CENTER = [0, 0] as const;
+/** Climatic snow line (km) by latitude, falling from tropical glaciers (~4.9 km) to polar ice (~0.15 km). */
+function climaticSnowLineKm(latDeg: number): number {
+  const latitudeShare = smoothstep(0, POLAR_SNOW_LAT_DEG, Math.abs(latDeg)) ** 1.35;
+  return mix(EQUATOR_SNOW_LINE_KM, POLAR_SNOW_LINE_KM, latitudeShare);
+}
 
-export function resolveScene(settings: SceneSettings): ResolvedScene {
+export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEFAULT_EARTH_LOCATION): ResolvedScene {
   const land = LANDSCAPES[settings.landscape];
   const preset = LIGHTING[settings.lighting];
   const rig = rigAtElevation(preset, settings.elevation);
   const reliefKm = land.shape.reliefKm * settings.relief;
-  const peakKm = reliefKm * (1 + land.shape.ringHeight);
-  const waterLevel = reliefKm * (land.waterFraction + settings.water * WATER_STEP);
+  const waterLevel = settings.water * SEA_LEVEL_STEP_KM;
   const sunDir = sunDirection(settings.bearing, settings.elevation);
-  const terrain = {
-    ...land.shape,
-    basinCenter: BASIN_CENTER,
+  const originLat = Number(earth.latDeg.toFixed(4));
+  const originLon = Number(earth.lonDeg.toFixed(4));
+  const enu = enuFrameAt(originLat, originLon);
+  const terrain: UniformValues = {
+    baseCells: land.shape.baseCells,
+    octaves: land.shape.octaves,
+    ridge: land.shape.ridge,
+    warp: land.shape.warp,
+    sharpness: land.shape.sharpness,
+    terrace: land.shape.terrace,
+    reliefScale: settings.relief,
     reliefKm,
     erosion: land.shape.erosion * settings.erosion,
     seed: settings.seed,
+    earthEast: enu.east,
+    earthUp: enu.up,
+    earthNorth: enu.north,
   };
-  const erosion = { strength: land.fluvial * settings.erosion, baseLevel: reliefKm * land.waterFraction };
-  const terrainKey = JSON.stringify({ terrain, erosion });
+  const erosion = { strength: land.fluvial * settings.erosion, baseLevel: waterLevel };
+  const terrainKey = JSON.stringify({ terrain, erosion, originLat, originLon });
+  const baseSnowKm = climaticSnowLineKm(earth.latDeg);
+  const presetSnowBias = Math.min(land.snowFraction / 0.55, 1.8);
+  const snowLine = Math.max(0.08, baseSnowKm * presetSnowBias - (settings.snow - 1) * SNOW_LINE_SHIFT);
+  const treeLine = Math.max(0.05, baseSnowKm * TREE_TO_SNOW_RATIO * (0.7 + land.treeFraction * 0.7));
+  const fogFloor = Math.max(waterLevel, earth.elevationKm - 0.15);
   const haze = settings.haze * rig.mist;
   const weather = cloudWeather(preset.cloudType, settings.fog);
   const sky = resolveCloudSky({
@@ -325,6 +356,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
   return {
     terrainKey,
     crowns: settings.crowns,
+    earth,
     shadowKey: `${terrainKey}|${sunDir.join()}`,
     terrain,
     erosion,
@@ -349,8 +381,8 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       halo: rig.halo,
       stars: rig.stars,
       waterLevel,
-      snowLine: peakKm * (land.snowFraction - (settings.snow - 1) * SNOW_LINE_SHIFT),
-      treeLine: peakKm * land.treeFraction,
+      snowLine,
+      treeLine,
       snow: Math.min(settings.snow, 1),
       greenery: settings.greenery * land.lushness,
       forest: land.forest * settings.forest,
@@ -358,8 +390,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       ripples: settings.ripples,
       haze,
       fog: settings.fog,
-      // The fog lies on the valley floor, which the lake level stands for.
-      fogFloor: reliefKm * land.waterFraction,
+      fogFloor,
       fogHeight: settings.fogHeight,
       rockTint: land.rock,
       waterAbsorb: land.waterAbsorb,

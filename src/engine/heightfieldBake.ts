@@ -41,6 +41,7 @@ export class HeightfieldBake {
   constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly programs: HeightfieldPrograms,
+    private readonly earthDemTexture: WebGLTexture,
   ) {}
 
   /** Writes the eroded heightfield into `target`, the framebuffer of the height texture. */
@@ -48,7 +49,14 @@ export class HeightfieldBake {
     const gl = this.gl;
     const scratch = this.createScratch();
     try {
-      this.programs.terrain.use({ ...terrain, texSize: [HEIGHTMAP_SIZE, HEIGHTMAP_SIZE], tileSize: TILE_KM });
+      // Bind after scratch creation because createTexture2D rebinds the active texture unit.
+      bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
+      this.programs.terrain.use({
+        ...terrain,
+        earthDemTex: UNIT.earthDem,
+        texSize: [HEIGHTMAP_SIZE, HEIGHTMAP_SIZE],
+        tileSize: TILE_KM,
+      });
       drawInStrips(gl, scratch.source.framebuffer, HEIGHTMAP_SIZE);
       this.seed(scratch);
       this.erode(scratch.state, erosion);
@@ -71,7 +79,7 @@ export class HeightfieldBake {
     const gl = this.gl;
     const coarse = () => createRenderTexture(gl, gl.RGBA32F, EROSION_SIZE);
     return {
-      source: createRenderTexture(gl, gl.RG32F, HEIGHTMAP_SIZE),
+      source: createRenderTexture(gl, gl.RGBA32F, HEIGHTMAP_SIZE),
       original: coarse(),
       state: [coarse(), coarse()],
     };

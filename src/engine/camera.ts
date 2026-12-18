@@ -8,6 +8,9 @@ export interface CameraState {
   readonly yaw: number;
   readonly pitch: number;
   readonly fov: number;
+  /** Real-world latitude and longitude (degrees) of the local tangent origin; falls back to seed when omitted. */
+  readonly lat?: number;
+  readonly lon?: number;
 }
 
 export interface CameraBasis {
@@ -20,7 +23,8 @@ export interface CameraBasis {
 
 export const DEG = Math.PI / 180;
 export const MIN_ALTITUDE_KM = 0.004;
-const MAX_PITCH = 80 * DEG;
+export const MAX_ALTITUDE_KM = 30_000;
+export const MAX_PITCH = 89 * DEG;
 const YAW_VARIATION = 12 * DEG;
 
 export function defaultCamera(landscape: LandscapeId, seed: number): CameraState {
@@ -41,7 +45,7 @@ export function clampPitch(pitch: number): number {
 }
 
 export function clampAltitude(altitude: number): number {
-  return Number.isFinite(altitude) ? Math.max(MIN_ALTITUDE_KM, altitude) : MIN_ALTITUDE_KM;
+  return Number.isFinite(altitude) ? Math.min(MAX_ALTITUDE_KM, Math.max(MIN_ALTITUDE_KM, altitude)) : MIN_ALTITUDE_KM;
 }
 
 export function cameraBasis(camera: CameraState, surfaceY: number): CameraBasis {

@@ -52,8 +52,12 @@ export const BOOST_SPEED_SCALE = 4;
 
 const BASE_FLY_SPEED_KM_PER_SEC = 0.12;
 const ALTITUDE_SPEED_FACTOR = 1.5;
-export const MAX_SPEED_ALTITUDE_KM = 12;
+export const MAX_SPEED_ALTITUDE_KM = 20_000;
 const MANUAL_CLIMB_RATE = 1.4;
+const ORBIT_PITCH_START_KM = 25;
+const ORBIT_PITCH_FULL_KM = 800;
+const ORBIT_TARGET_PITCH = -84 * (Math.PI / 180);
+const ORBIT_PITCH_EASE_RATE = 1.8;
 const ZERO_STEERING: SteeringRates = { yawRate: 0, pitchRate: 0 };
 
 function clampUnit(value: number): number {
@@ -107,7 +111,7 @@ export function stepCameraFlight(camera: CameraState, controls: FlightControls, 
 
   const { yawRate, pitchRate } = computeSteeringRates(controls.steering);
   const yaw = camera.yaw + yawRate * deltaSeconds;
-  const pitch = clampPitch(camera.pitch + pitchRate * deltaSeconds);
+  let pitch = clampPitch(camera.pitch + pitchRate * deltaSeconds);
 
   const { forward, strafe } = normalizeHorizontalInputs(controls.forward, controls.strafe);
   const distance = flightSpeed(camera.altitude, controls.speedScale) * deltaSeconds;
@@ -132,6 +136,16 @@ export function stepCameraFlight(camera: CameraState, controls: FlightControls, 
     climb: controls.climb,
     deltaSeconds,
   });
+
+  // While climbing into space without manual pitch steering, tilt smoothly downward so the globe stays framed.
+  if (controls.climb > 0 && pitchRate === 0 && altitude > ORBIT_PITCH_START_KM) {
+    const orbitShare = Math.min(1, Math.log(altitude / ORBIT_PITCH_START_KM) / Math.log(ORBIT_PITCH_FULL_KM / ORBIT_PITCH_START_KM));
+    const desiredPitch = ORBIT_TARGET_PITCH * orbitShare;
+    if (pitch > desiredPitch) {
+      const blend = 1 - Math.exp(-ORBIT_PITCH_EASE_RATE * deltaSeconds);
+      pitch = clampPitch(pitch + (desiredPitch - pitch) * blend);
+    }
+  }
 
   return { ...camera, x: nextX, z: nextZ, altitude, yaw, pitch };
 }

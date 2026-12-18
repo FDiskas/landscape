@@ -1,12 +1,13 @@
 /** Inputs of the camera pass: textures, camera, sun, sky, weather and water uniforms. */
 export const UNIFORMS = /* glsl */ `
-uniform sampler2D heightTex, surfaceTex, shadowTex, history, blueNoiseTex;
+uniform sampler2D heightTex, surfaceTex, shadowTex, history, blueNoiseTex, earthDemTex;
 uniform sampler3D noiseTex;
 uniform vec2 resolution, subpixel;
 uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
-uniform float tanHalfFov;
+uniform vec3 earthEast, earthUp, earthNorth;
+uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
 uniform float halo, stars;
 uniform float tileSize, maxHeight, waterLevel, snowLine, treeLine;

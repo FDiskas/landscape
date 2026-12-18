@@ -10,3 +10,4 @@
 - [tree-structure-and-ecology](tree-structure-and-ecology.md) — conifer branch stars and sky holes, broadleaf limbs, buried trunk flare, shore and flank gates, forest floor; rejected options. tags: trees, conifer, ecology, trunk
 - [cloud-model-and-costs](cloud-model-and-costs.md) — base height from dew spread, type per preset and per Fog (sheets vs puffs), cirrus streaks, powder, evolution; cost and luma; probe gotchas. tags: clouds, fog, performance, lighting, probe
 - [cloud-genera-model](cloud-genera-model.md) — ten WMO genera table, manual cloudType selector, volumetric shape/lighting upgrades, dome veils, reserved-word traps. tags: clouds, genera, cloudType, optical depth, anvil, shadows, lighting
+- [real-earth-globe](real-earth-globe.md) — bundled offline Earth DEM (EDEM0001), real-elevation terrain bake, ENU-to-ECEF spherical globe, texture-unit bind gotcha. tags: earth, dem, globe, orbit, rivers, lakes, seed, enu, ecef

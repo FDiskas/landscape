@@ -18,22 +18,37 @@ interface AdjustPanelProps {
 }
 
 const METRES_PER_KM = 1000;
-const ALTITUDE_CURVE = 3;
-const SLIDER_MAX_ALTITUDE_KM = 3;
+const SLIDER_MAX_ALTITUDE_KM = 25_000;
+const ALTITUDE_LOG_SPAN = Math.log(SLIDER_MAX_ALTITUDE_KM / MIN_ALTITUDE_KM);
+const ORBIT_AUTO_TILT_START_KM = 30;
+const ORBIT_AUTO_TILT_FULL_KM = 1_200;
+const ORBIT_AUTO_TILT_RAD = (-85 * Math.PI) / 180;
 
-/** Altitude slider runs on a cubic scale so low, near-ground heights get most of the travel. */
+/** Logarithmic altitude slider spans 4 m (ground) to 25,000 km (full Earth globe in space). */
 function altitudeToSlider(km: number): number {
   const clamped = Math.min(SLIDER_MAX_ALTITUDE_KM, Math.max(MIN_ALTITUDE_KM, km));
-  return Math.cbrt((clamped - MIN_ALTITUDE_KM) / (SLIDER_MAX_ALTITUDE_KM - MIN_ALTITUDE_KM));
+  return Math.log(clamped / MIN_ALTITUDE_KM) / ALTITUDE_LOG_SPAN;
 }
 
 function sliderToAltitude(position: number): number {
-  return MIN_ALTITUDE_KM + position ** ALTITUDE_CURVE * (SLIDER_MAX_ALTITUDE_KM - MIN_ALTITUDE_KM);
+  return MIN_ALTITUDE_KM * Math.exp(Math.max(0, Math.min(1, position)) * ALTITUDE_LOG_SPAN);
 }
 
 function formatAltitudeKm(km: number): string {
   const metres = km * METRES_PER_KM;
-  return metres >= METRES_PER_KM ? `${km.toFixed(2)} km` : `${Math.round(metres)} m`;
+  if (metres < METRES_PER_KM) return `${Math.round(metres)} m`;
+  if (km < 100) return `${km.toFixed(2)} km`;
+  return `${Math.round(km).toLocaleString("en-US")} km`;
+}
+
+function cameraForAltitudeSlider(camera: CameraState, nextAltitude: number): CameraState {
+  if (nextAltitude <= ORBIT_AUTO_TILT_START_KM) return { ...camera, altitude: nextAltitude };
+  const share = Math.min(
+    1,
+    Math.log(nextAltitude / ORBIT_AUTO_TILT_START_KM) / Math.log(ORBIT_AUTO_TILT_FULL_KM / ORBIT_AUTO_TILT_START_KM),
+  );
+  const desiredPitch = ORBIT_AUTO_TILT_RAD * share;
+  return { ...camera, altitude: nextAltitude, pitch: Math.min(camera.pitch, desiredPitch) };
 }
 
 const CROWN_OPTIONS = Object.entries(CROWN_MODELS) as [CrownModel, string][];
@@ -223,7 +238,7 @@ export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType
           step: 0.001,
           value: altitudeToSlider(camera.altitude),
           format: () => formatAltitudeKm(camera.altitude),
-          onChange: (position) => onCamera({ ...camera, altitude: sliderToAltitude(position) }),
+          onChange: (position) => onCamera(cameraForAltitudeSlider(camera, sliderToAltitude(position))),
         },
         {
           kind: "slider",
@@ -240,8 +255,8 @@ export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType
           kind: "slider",
           id: "tilt",
           label: "Tilt",
-          min: -30,
-          max: 40,
+          min: -89,
+          max: 45,
           step: 0.5,
           unit: "°",
           value: (camera.pitch * 180) / Math.PI,

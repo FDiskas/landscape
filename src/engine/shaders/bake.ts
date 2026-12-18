@@ -1,21 +1,59 @@
 import { COMMON, CUBIC_SAMPLE, PERIODIC_NOISE } from "./common";
 
 /**
- * Builds the tileable heightfield before stream-power erosion: height (km)
- * in R and a drainage area of one cell in G.
- * Shape: warped ridged fbm, a composed basin for the lake and a ring of
- * taller ranges, then gully noise that follows the local slope.
+ * Builds the local 48 km heightfield anchored to the real Earth DEM before
+ * stream-power erosion: height (km) in R, drainage area of one cell in G,
+ * and real inland water mask (lakes/rivers) in B.
+ * Real DEM sets continents, oceans, coastlines, valleys and mountain belts;
+ * the active preset's ridged noise and gullies add sub-10 km mountain detail.
  */
 export const BAKE_TERRAIN = /* glsl */ `
 ${COMMON}
 ${PERIODIC_NOISE}
+uniform sampler2D earthDemTex;
+uniform vec3 earthEast, earthUp, earthNorth;
 uniform vec2 texSize;
 uniform uint seed;
 uniform int baseCells, octaves;
-uniform float ridge, warp, sharpness, terrace, basinDepth, basinFloor, ringHeight;
+uniform float ridge, warp, sharpness, terrace, reliefScale;
 uniform float erosion, reliefKm, tileSize;
-uniform vec2 basinRadius, basinCenter, ringRadius;
 out vec4 frag;
+
+const float EARTH_RADIUS_KM=6371.;
+
+vec2 earthUvAt(vec2 relKm){
+  vec3 local=normalize(vec3(relKm.x,EARTH_RADIUS_KM,relKm.y));
+  vec3 ecef=local.x*earthEast+local.y*earthUp+local.z*earthNorth;
+  float lat=asin(clamp(ecef.y,-1.,1.));
+  float lon=atan(ecef.z,ecef.x);
+  return vec2(lon/TAU+.5,.5-lat/PI);
+}
+
+/** Catmull-Rom cubic sample of the global equirectangular DEM so ~10 km texels never look faceted. */
+vec2 cubicEarthDem(vec2 uv){
+  vec2 size=vec2(textureSize(earthDemTex,0));
+  vec2 p=uv*size-.5;
+  vec2 i=floor(p);
+  vec2 f=p-i;
+  vec2 f2=f*f,f3=f2*f;
+  vec4 wx=vec4(-.5*f3.x+f2.x-.5*f.x,1.5*f3.x-2.5*f2.x+1.,-1.5*f3.x+2.*f2.x+.5*f.x,.5*f3.x-.5*f2.x);
+  vec4 wy=vec4(-.5*f3.y+f2.y-.5*f.y,1.5*f3.y-2.5*f2.y+1.,-1.5*f3.y+2.*f2.y+.5*f.y,.5*f3.y-.5*f2.y);
+  vec2 sum=vec2(0);
+  for(int y=-1;y<=2;y++){
+    float ty=clamp((i.y+float(y)+.5)/size.y,.5/size.y,1.-.5/size.y);
+    vec2 row=vec2(0);
+    for(int x=-1;x<=2;x++){
+      float tx=fract((i.x+float(x)+.5)/size.x);
+      row+=textureLod(earthDemTex,vec2(tx,ty),0.).rg*wx[x+1];
+    }
+    sum+=row*wy[y+1];
+  }
+  return vec2(sum.x,sat(sum.y));
+}
+
+vec2 sampleEarth(vec2 relKm){
+  return cubicEarthDem(earthUvAt(relKm));
+}
 
 float layeredShape(vec2 uv){
   vec2 p=uv*float(baseCells);
@@ -29,8 +67,6 @@ float layeredShape(vec2 uv){
     vec3 n=gradientNoise(p*freq+vec2(float(i)*13.,float(i)*7.),cells,seed+uint(i)*31u)*1.45;
     float crest=1.-abs(n.x);
     float value=mix(n.x*.5+.5,crest*crest,ridge);
-    // Accumulated slope damps later octaves: smooth flanks, detailed crests and floors.
-    // Use the smooth noise gradient; the ridged one flips sign on crests and tears the surface.
     slope+=n.yz*.5;
     float weight=i==0?1.:1./(1.+dot(slope,slope)*.45);
     sum+=amp*value*weight;
@@ -40,24 +76,16 @@ float layeredShape(vec2 uv){
   return pow(max(sum/norm,0.),sharpness);
 }
 
-vec2 relativeToBasin(vec2 uv){
-  vec2 rel=uv*tileSize-basinCenter;
-  return rel-tileSize*round(rel/tileSize);
+vec2 relKmOf(vec2 uv){
+  return (fract(uv+.5)-.5)*tileSize;
 }
 
-float composedShape(vec2 uv){
+float presetMountainField(vec2 uv){
   float h=layeredShape(uv);
-  vec2 rel=relativeToBasin(uv);
-  float dist=length(rel);
-  float ring=smoothstep(ringRadius.x,ringRadius.y,dist);
-  h*=1.+ringHeight*ring;
   float steps=7.;
   float level=h*steps;
   float stepped=(floor(level)+pow(fract(level),3.))/steps;
-  h=mix(h,stepped,terrace);
-  vec2 q=rel/basinRadius;
-  float basin=1.-smoothstep(.55,1.25,length(q));
-  return mix(h,basinFloor+h*.1,basin*basinDepth);
+  return mix(h,stepped,terrace);
 }
 
 vec3 gullies(vec2 p,vec2 dir,int period,uint salt){
@@ -79,9 +107,20 @@ vec3 gullies(vec2 p,vec2 dir,int period,uint salt){
 
 void main(){
   vec2 uv=gl_FragCoord.xy/texSize;
+  vec2 relKm=relKmOf(uv);
+  vec2 dem=sampleEarth(relKm);
+  float realElevKm=dem.x;
+  float inlandWater=dem.y;
+
+  // Measure macro slope of the real Earth DEM over 3 km to detect mountains, canyons and fjords.
+  float probeKm=3.;
+  float dxDem=sampleEarth(relKm+vec2(probeKm,0)).x-sampleEarth(relKm-vec2(probeKm,0)).x;
+  float dzDem=sampleEarth(relKm+vec2(0,probeKm)).x-sampleEarth(relKm-vec2(0,probeKm)).x;
+  float realSlope=length(vec2(dxDem,dzDem))/(2.*probeKm);
+
   float e=.5/texSize.x;
-  float h=composedShape(uv);
-  vec2 grad=vec2(composedShape(uv+vec2(e,0))-h,composedShape(uv+vec2(0,e))-h)/(e*float(baseCells));
+  float h=presetMountainField(uv);
+  vec2 grad=vec2(presetMountainField(uv+vec2(e,0))-h,presetMountainField(uv+vec2(0,e))-h)/(e*float(baseCells));
   vec2 slope=grad/max(1.,length(grad));
   vec2 dir=vec2(slope.y,-slope.x)*2.6;
   float slopeMask=smoothstep(.015,.22,length(grad));
@@ -93,8 +132,28 @@ void main(){
     amp*=.5; freq*=2.; period*=2;
   }
   float carved=(acc.x-.25)*erosion*slopeMask;
-  // State for the erosion passes: height (km) and a drainage area of one cell.
-  frag=vec4((h+carved)*reliefKm,1,0,0);
+
+  // Fade procedural synthesis near the outer margin so the 48 km patch joins the global sphere cleanly.
+  float edgeDist=max(abs(relKm.x),abs(relKm.y));
+  float patchFade=1.-smoothstep(tileSize*.36,tileSize*.47,edgeDist);
+
+  // Land stays true to real coastlines; mountains amplify procedural ridges, plains stay gentle.
+  float land=smoothstep(-.03,.08,realElevKm);
+  float elevRough=smoothstep(.12,1.9,realElevKm);
+  float slopeRough=smoothstep(.005,.06,realSlope);
+  float mountainShare=sat(max(elevRough,slopeRough*1.3));
+  float detailAmpKm=mix(.12,max(reliefKm,1.15)*1.15,mountainShare)*reliefScale;
+  float dry=1.-smoothstep(.15,.65,inlandWater);
+
+  // Zero-mean procedural offset plus carved gullies, anchored to real elevation.
+  float centered=(h-.30)+carved;
+  float detailKm=centered*detailAmpKm*land*dry*patchFade;
+  // Real rivers and lakes sit in softly incised beds so water surfaces remain continuous.
+  float waterCarve=smoothstep(.2,.85,inlandWater)*.04*land*patchFade;
+  float heightKm=realElevKm+detailKm-waterCarve;
+  if(realElevKm>.02)heightKm=max(heightKm,.004);
+
+  frag=vec4(heightKm,1.,inlandWater,realElevKm);
 }
 `;
 
@@ -173,9 +232,12 @@ void main(){
     neighbourSum+=n.x;
   }
   float next=h;
-  if(h>baseLevel){
+  vec2 uv=(gl_FragCoord.xy)/vec2(textureSize(state,0));
+  vec2 rel=abs(fract(uv+.5)-.5);
+  float patchEdge=1.-smoothstep(.36,.46,max(rel.x,rel.y));
+  if(h>baseLevel&&patchEdge>0.){
     // Fading near the shore keeps valley floors sloping into the water instead of planing flat shelves at its level.
-    float rate=strength*pow(area,AREA_EXPONENT)*smoothstep(0.,SHORE_FADE_KM,h-baseLevel);
+    float rate=strength*patchEdge*pow(area,AREA_EXPONENT)*smoothstep(0.,SHORE_FADE_KM,h-baseLevel);
     if(steepest>0.){
       float e=rate/run;
       next=(h+e*receiver)/(1.+e);
@@ -221,11 +283,15 @@ const float DRAINAGE_LOG_RANGE=16.;
 
 void main(){
   vec2 uv=gl_FragCoord.xy/vec2(textureSize(source,0));
-  float h=texelFetch(source,ivec2(gl_FragCoord.xy),0).r;
+  vec4 src=texelFetch(source,ivec2(gl_FragCoord.xy),0);
+  float h=src.r;
   vec4 after=cubicSample(eroded,uv);
   float before=cubicSample(original,uv).r;
   float drainage=sat(log2(max(after.y*areaScale,1.))/DRAINAGE_LOG_RANGE);
-  frag=vec4(h+after.x-before,drainage,0,1);
+  float heightKm=h+after.x-before;
+  float stream=smoothstep(.64,.86,drainage)*smoothstep(.02,.08,heightKm);
+  float inlandWater=max(src.b,stream*.85);
+  frag=vec4(heightKm,drainage,inlandWater,src.a);
 }
 `;
 

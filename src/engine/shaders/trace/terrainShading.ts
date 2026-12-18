@@ -298,6 +298,27 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
   float glint=smoothstep(.55,.9,solidNoise(p,.0035,fp).g);
   color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
+
+  // Real inland lakes and rivers sit at their true local elevation above sea level.
+  float riverLake=inlandWaterAt(xz);
+  float waterMask=smoothstep(.26,.62,riverLake)*smoothstep(.58,.88,nBase.y)*smoothstep(0.,.008,rel);
+  if(waterMask>.01){
+    float wetEdge=smoothstep(.16,.38,riverLake)*(1.-waterMask);
+    color*=mix(1.,.55,wetEdge);
+    vec4 rippleSample=detailNoise(xz,.035,.61,fp);
+    vec2 tilt=(rippleSample.gb-.5)*(.025+.06*ripples);
+    vec3 wn=normalize(vec3(tilt.x,1.,tilt.y));
+    float cosTheta=max(dot(-rd,wn),0.);
+    float fresnel=.02+.98*pow(1.-cosTheta,5.);
+    vec3 reflDir=reflect(rd,wn);
+    vec3 reflAir;
+    vec3 skyRefl=skyRadiance(normalize(vec3(reflDir.x,max(reflDir.y,.02),reflDir.z)),dot(reflDir,sunDir),reflAir);
+    vec3 bodyCol=waterScatter*(sky*.9+sunColor*max(sunDir.y,0.)*sunVis*.45);
+    vec3 whv=normalize(sunDir-rd);
+    float spec=pow(max(dot(wn,whv),0.),140.)*max(sunDir.y,0.)*sunVis;
+    vec3 riverCol=mix(bodyCol,skyRefl,fresnel)+sunColor*spec*.85;
+    color=mix(color,riverCol,waterMask);
+  }
   return color;
 }
 `;

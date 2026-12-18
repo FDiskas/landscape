@@ -21,6 +21,12 @@ export interface TerrainPrograms extends HeightfieldPrograms {
   readonly probe: ShaderProgram;
 }
 
+export interface TerrainBakeConfig {
+  readonly surfaceFormat: number;
+  readonly programs: TerrainPrograms;
+  readonly earthDemTexture: WebGLTexture;
+}
+
 /**
  * The baked terrain: the heightfield, the surface layers and the sun's
  * visibility, rebuilt only when the scene's terrain or sun changes. It also
@@ -33,18 +39,19 @@ export class TerrainBake {
   private readonly framebuffers: Record<"height" | "surface" | "shadow" | "probe", WebGLFramebuffer>;
   private readonly heightfield: HeightfieldBake;
   private readonly heightProbe = new Float32Array(PROBE_SIZE * PROBE_SIZE * 4);
+  private readonly programs: TerrainPrograms;
   private terrainKey = "";
   private shadowKey = "";
   private peak = 1;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
-    surfaceFormat: number,
-    private readonly programs: TerrainPrograms,
+    config: TerrainBakeConfig,
   ) {
+    this.programs = config.programs;
     const size = HEIGHTMAP_SIZE;
-    this.height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true, mipmaps: true });
-    this.surface = createTexture2D(gl, { internalFormat: surfaceFormat, width: size, height: size, repeat: true });
+    this.height = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: size, height: size, repeat: true, mipmaps: true });
+    this.surface = createTexture2D(gl, { internalFormat: config.surfaceFormat, width: size, height: size, repeat: true });
     this.shadow = createTexture2D(gl, { internalFormat: gl.R8, width: size, height: size, repeat: true });
     const probe = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: PROBE_SIZE, height: PROBE_SIZE });
     this.framebuffers = {
@@ -53,7 +60,7 @@ export class TerrainBake {
       shadow: createFramebuffer(gl, this.shadow),
       probe: createFramebuffer(gl, probe),
     };
-    this.heightfield = new HeightfieldBake(gl, programs);
+    this.heightfield = new HeightfieldBake(gl, config.programs, config.earthDemTexture);
   }
 
   /** Height (km) of the highest peak. */
@@ -137,7 +144,12 @@ export class TerrainBake {
     drawFullscreenTriangle(gl);
     gl.readPixels(0, 0, PROBE_SIZE, PROBE_SIZE, gl.RGBA, gl.FLOAT, this.heightProbe);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.peak = this.heightProbe.reduce((peak, height) => Math.max(peak, height), 0);
+    let highest = 0;
+    for (let i = 0; i < this.heightProbe.length; i++) {
+      const value = this.heightProbe[i] ?? 0;
+      if (value > highest) highest = value;
+    }
+    this.peak = highest;
   }
 
   private bakeShadow(scene: ResolvedScene): void {

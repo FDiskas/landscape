@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEG, MIN_ALTITUDE_KM, clampAltitude, type CameraState } from "./camera";
+import { DEG, MAX_ALTITUDE_KM, MAX_PITCH, MIN_ALTITUDE_KM, clampAltitude, type CameraState } from "./camera";
 import {
   BOOST_SPEED_SCALE,
   MAX_PITCH_RATE_RAD_PER_SEC,
@@ -190,13 +190,13 @@ describe("stepCameraFlight", () => {
   });
 
   test("clamps pitch within camera limits during sustained upward steering", () => {
-    const nearTop: CameraState = { ...LEVEL_CAMERA, pitch: 79 * DEG };
+    const nearTop: CameraState = { ...LEVEL_CAMERA, pitch: 88 * DEG };
     const next = stepCameraFlight(
       nearTop,
       { ...IDLE_CONTROLS, forward: 1, steering: { x: 0, y: 1 } },
       { deltaSeconds: 1, surfaceLevel: flatGround },
     );
-    expect(next.pitch).toBeCloseTo(80 * DEG, 6);
+    expect(next.pitch).toBeCloseTo(MAX_PITCH, 6);
   });
 
   test("preserves world height when flying level over a dropping valley", () => {
@@ -224,14 +224,23 @@ describe("stepCameraFlight", () => {
 
   test("caps speed scaling above high altitude so flight remains controllable", () => {
     const atCap: CameraState = { ...LEVEL_CAMERA, altitude: MAX_SPEED_ALTITUDE_KM };
-    const farAboveCap: CameraState = { ...LEVEL_CAMERA, altitude: MAX_SPEED_ALTITUDE_KM * 10 };
+    const farAboveCap: CameraState = { ...LEVEL_CAMERA, altitude: MAX_ALTITUDE_KM };
     const stepAtCap = stepCameraFlight(atCap, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.25, surfaceLevel: flatGround });
     const stepFarAbove = stepCameraFlight(farAboveCap, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.25, surfaceLevel: flatGround });
     expect(stepFarAbove.z).toBeCloseTo(stepAtCap.z, 6);
   });
 
-  test("clampAltitude preserves high altitudes and enforces the ground floor", () => {
+  test("tilts pitch downward toward the globe when climbing past orbital transition", () => {
+    const highLevel: CameraState = { ...LEVEL_CAMERA, altitude: 120, pitch: 0 };
+    const climbed = stepCameraFlight(highLevel, { ...IDLE_CONTROLS, climb: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(climbed.altitude).toBeGreaterThan(120);
+    expect(climbed.pitch).toBeLessThan(0);
+  });
+
+  test("clampAltitude preserves orbital altitudes and enforces bounds", () => {
     expect(clampAltitude(25)).toBe(25);
+    expect(clampAltitude(15_000)).toBe(15_000);
+    expect(clampAltitude(MAX_ALTITUDE_KM * 2)).toBe(MAX_ALTITUDE_KM);
     expect(clampAltitude(-1)).toBe(MIN_ALTITUDE_KM);
     expect(clampAltitude(Number.NaN)).toBe(MIN_ALTITUDE_KM);
   });

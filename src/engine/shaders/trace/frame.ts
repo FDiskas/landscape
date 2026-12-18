@@ -1,13 +1,17 @@
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
 // ---------------------------------------------------------------- frame
-vec4 renderView(vec3 ro,vec3 rd,float jitter){
+vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
   vec3 color=skyRadiance(rd,dot(rd,sunDir),air);
   float tWater=waterDistance(ro,rd);
   int steps=quality==0?220:quality==1?360:560;
   PlantProbe plants;
   float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
+  if(tHit>0.){
+    vec3 hitPos=ro+rd*tHit;
+    if(max(abs(hitPos.x),abs(hitPos.z))>GLOBE_LOCAL_LIMIT_KM)tHit=-1.;
+  }
 #ifdef FOLIAGE_VOLUME
   FoliageView leaves=plants.view;
   vec3 foliage=foliageSeen(leaves)?foliageLight(ro,rd,plants,air):vec3(0);
@@ -32,13 +36,20 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     clinging=slopeMist(ro+rd*tHit,rd,tHit,air);
     color=color*clinging.a+clinging.rgb;
     tEnd=tHit;
-  }else if(tWater<MAX_DIST){
-    // The lake sits under the same air as its shores, so it fades with them.
+  }else if(tWater<MAX_DIST&&max(abs((ro+rd*tWater).x),abs((ro+rd*tWater).z))<=GLOBE_LOCAL_LIMIT_KM){
+    // The lake or sea sits under the same air as its shores, so it fades with them.
     color=shadeWater(ro+rd*tWater,rd,tWater,jitter);
     tEnd=tWater;
   }else{
-    open=1.;
-    veil=1.-smoothstep(.0,.12,rd.y);
+    float tExit=max(0.,(GLOBE_LOCAL_LIMIT_KM-max(abs(ro.x),abs(ro.z)))/max(length(rd.xz),.01));
+    float tGlobe=intersectGlobe(ro,rd,tExit);
+    if(tGlobe>0.){
+      color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
+      tEnd=min(tGlobe,MAX_DIST);
+    }else{
+      open=1.;
+      veil=1.-smoothstep(.0,.12,rd.y);
+    }
   }
 #ifdef FOLIAGE_VOLUME
   foliage=foliage*clinging.a+clinging.rgb*(1.-leaves.transmittance);
@@ -82,6 +93,14 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   float clear=open*cloud.a*mist.a;
   return vec4(veiled+behind,clear*leaves.transmittance);
 #endif
+}
+
+vec4 renderView(vec3 ro,vec3 rd,float jitter){
+  if(cameraAltitudeKm>=65.)return renderOrbitalView(ro,rd);
+  vec4 local=renderLocalView(ro,rd,jitter);
+  float globeBlend=smoothstep(12.,65.,cameraAltitudeKm);
+  if(globeBlend<=0.)return local;
+  return mix(local,renderOrbitalView(ro,rd),globeBlend);
 }
 
 /**

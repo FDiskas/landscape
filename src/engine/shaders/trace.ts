@@ -23,6 +23,7 @@ import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
 import { WATER } from "./trace/water";
+import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
 
 /**
@@ -63,6 +64,7 @@ const TRACE = [
   MEADOW,
   TERRAIN_SHADING,
   WATER,
+  GLOBE,
   FRAME,
 ].join("");
 
