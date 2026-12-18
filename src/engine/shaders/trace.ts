@@ -121,7 +121,7 @@ const float CLOUD_EXTINCTION=75.;
 // banks' and veils' noise scales (km), how many veils stack per km of height, and the
 // march: its steps and how far (km) it reaches.
 const float FOG_EXTINCTION=4.5;
-const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14.;
+const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14., FOG_STREAK_KM=1.;
 const float FOG_LAYERS=7.;
 // The fog thins out below its height and ends at most at this multiple of it.
 const float FOG_CEILING=1.2;
@@ -1524,14 +1524,25 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
 // The warp of the plan at the point being sampled; it varies over kilometres, so the sun's path reuses it.
 vec2 fogWarp;
 
-/** Vertical profile (x) and gaps (y) of the bank at a plan point q and relative height u, with the noise they share. */
-vec2 fogBody(vec2 q,float u,float footprint,out vec4 bank,out vec2 turned){
+/** Contrast about the middle of a noise value: the fog's patches and tops need wide swings, not the noise's narrow bell. */
+float fogContrast(float n){return sat((n-.5)*2.4+.5);}
+
+/** Share of the plan the fog covers at a density: it fills in with the slider but never to a solid slab, so patches stay at any value. */
+float fogCoverage(){return .3+.4*(1.-exp(-1.1*fog));}
+
+/**
+ * Vertical profile (x) and gaps (y) of the bank at a plan point q and relative height u, with the noise they share.
+ * Two lattices, turned against each other at an unrelated angle and at scales whose ratio is not a whole number,
+ * set where the fog is thick and how high its top lies, so valleys fill first and ridges of air stand clear.
+ */
+vec2 fogBody(vec2 q,float u,float footprint,out vec4 bank,out vec2 turned,out float swell){
   bank=planarNoise(q,FOG_BANK_KM,.63,footprint);
+  swell=smoothstep(.25,.75,planarNoise(q+vec2(11.3,4.7),FOG_SWELL_KM,.91,footprint*.3).g);
   turned=vec2(q.x*.8+q.y*.6,q.y*.8-q.x*.6);
   vec4 mid=planarNoise(turned+vec2(3.3,1.9),FOG_BANK_KM*.33,.21,footprint);
-  float top=.7+.3*bank.g+.15*mid.g;
+  float top=(.42+.62*fogContrast(bank.g)+.3*fogContrast(mid.g))*mix(.55,1.12,swell);
   float x=sat(1.-u/top);
-  float coverage=sat(.3+.28*fog);
+  float coverage=fogCoverage();
   float field=bank.r*.5+bank.g*.2+mid.g*.3;
   return vec2(pow(x,1.4),sat(remap(field,.95-coverage*.9,1.1-coverage*.55,0.,1.)));
 }
@@ -1543,8 +1554,8 @@ vec2 fogDensity(vec3 p,float footprint){
   fogWarp=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*1.9;
   q+=fogWarp;
   float u=h/fogHeight;
-  vec4 bank;vec2 turned;
-  vec2 shape=fogBody(q,u,footprint,bank,turned);
+  vec4 bank;vec2 turned;float swell;
+  vec2 shape=fogBody(q,u,footprint,bank,turned,swell);
   float body=shape.x*shape.y;
   if(body<=0.)return vec2(0);
   // Layers: thin veils with clearer air between, longer along the ground than they are tall.
@@ -1553,11 +1564,16 @@ vec2 fogDensity(vec3 p,float footprint){
   float d=body*mix(.2,1.3,layers);
   // Fog lies on the ground, not on a plane: over a slope it thins with height above the slope as well as above
   // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
-  float above=max(p.y-max(baseHeight(p.xz),fogFloor),0.);
+  float ground=max(baseHeight(p.xz),fogFloor);
+  float above=max(p.y-ground,0.);
   d*=mix(.3,1.,exp(-above/(fogHeight*.7)));
+  // Cold air pools over the lake and thins out over the warmer slopes; streaks of it creep up the land and
+  // across the water, long in one direction and narrow in the other, so the bank ends in tendrils, not in an edge.
+  float slope=smoothstep(0.,.6,(ground-fogFloor)/fogHeight);
+  float streaks=planarNoise(vec2(turned.x*.45,turned.y*1.7),FOG_STREAK_KM,.27,footprint).g;
+  d*=mix(1.,.5,slope)*mix(1.,mix(.35,1.35,smoothstep(.25,.75,streaks)),mix(.45,1.,slope));
   // Slow, very large swells in density (tens of kilometres), so the bank is never one even cream.
-  float swell=planarNoise(p.xz+cloudShift*.1,FOG_SWELL_KM,.91,footprint*.3).g;
-  d*=mix(.45,1.3,smoothstep(.3,.7,swell));
+  d*=mix(.45,1.3,swell);
   // Far banks thin out: the sight line through a layer is the whole sight line, and would end in a wall.
   float reach=distance(p,eye);
   d*=mix(1.,.28,smoothstep(.8,8.,reach))*mix(.55,1.,smoothstep(.1,1.4,reach));
@@ -1568,8 +1584,8 @@ vec2 fogDensity(vec3 p,float footprint){
 float fogCoarse(vec3 p){
   float h=p.y-fogFloor;
   if(h<=0.||h>=fogHeight*FOG_CEILING)return 0.;
-  vec4 bank;vec2 turned;
-  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogHeight,.04,bank,turned);
+  vec4 bank;vec2 turned;float swell;
+  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogHeight,.04,bank,turned,swell);
   return shape.x*shape.y;
 }
 
