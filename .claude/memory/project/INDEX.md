@@ -7,4 +7,4 @@
 - [fog-model-and-tests](fog-model-and-tests.md) — fog film, slope mist, soft shadow, breathing; band and streak causes; rejected perf ideas; fog test method. tags: fog, bands, shadow, export, performance
 - [vegetation-model-and-costs](vegetation-model-and-costs.md) — crownColour, groves, conifer branch stars and sky holes, buried trunk flare, shore and flank gates, forest floor; cost split and ablation; rejected ideas. tags: trees, groves, shrubs, wind, performance
 - [tree-structure-and-ecology](tree-structure-and-ecology.md) — conifer branch stars and sky holes, broadleaf limbs, buried trunk flare, shore and flank gates, forest floor; rejected options. tags: trees, conifer, ecology, trunk
-- [cloud-model-and-costs](cloud-model-and-costs.md) — base height from dew spread, type per preset, streets, powder, evolution, march skip; cost split; probe and timing gotchas. tags: clouds, performance, lighting, probe
+- [cloud-model-and-costs](cloud-model-and-costs.md) — base height from dew spread, type per preset and per Fog (sheets vs puffs), cirrus streaks, powder, evolution; cost and luma; probe gotchas. tags: clouds, fog, performance, lighting, probe

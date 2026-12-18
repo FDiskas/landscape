@@ -32,7 +32,7 @@ uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
-uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudDark;
+uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudLayer, cloudDark;
 uniform vec2 cloudShift;
 uniform float cloudEvolve;
 uniform int quality;
@@ -1395,10 +1395,13 @@ vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
   air=color;
   if(rd.y>0.&&cirrus>0.){
     float lift=rd.y+.09;
-    vec2 dome=rd.xz/lift;
-    vec2 q=vec2(dome.x*.08+dome.y*.03,dome.y*.028-dome.x*.01)+cloudShift*.004;
+    // Ice streaks: long along the wind, narrow across it, bent into hooks by a slow warp.
+    vec2 dome=rd.xz/lift+cloudShift*.05;
+    vec2 streak=vec2(dot(dome,CLOUD_WIND),dot(dome,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));
     float fp=pixelAngle/(lift*lift);
-    float wisp=planarNoise(q,1.,.83,fp*.08).r*.6+planarNoise(q*3.1,1.,.29,fp*.25).g*.4;
+    vec2 q=streak*vec2(.03,.11);
+    q+=(planarNoise(q*.4,1.,.41,fp*.1).rg-.5)*vec2(.05,.22);
+    float wisp=planarNoise(q,1.,.83,fp*.08).r*.6+planarNoise(q*vec2(2.2,3.4),1.,.29,fp*.25).g*.4;
     float veil=smoothstep(.6,.88,wisp)*cirrus*smoothstep(0.,.18,rd.y);
     color+=veil*(sunColor*(.04+.3*exp(-7.*a))+skyLight*.5);
   }
@@ -1529,15 +1532,17 @@ vec2 cloudBody(vec3 q,float footprint){
   vec4 local=planarNoise(alongWind,WEATHER_KM*.29,.47,0.);
   // Clear gaps and cloud streets: a contrasty weather map, not an even sprinkle.
   float weather=smoothstep(.3,.75,broad.r*.55+local.g*.45);
-  float coverage=sat(cloudCoverage*(.15+1.7*weather));
+  // A sheet (stratocumulus, stratus) is not a sprinkle of puffs: the weather map only thins it, so gaps are few and broken.
+  float coverage=sat(cloudCoverage*mix(.15+1.7*weather,.7+.8*weather,cloudLayer));
   if(coverage<=.01)return vec2(0,h);
   // Flat bases at the condensation level; towers grow where the air is most unstable.
   float tower=sat((broad.b*.5+local.r*.5-.3)/.45)*mix(.55,1.,coverage);
   tower=sat(tower+(cloudTower-FAIR_WEATHER_TOWER)*.9);
-  float top=mix(.22,1.,tower);
+  // A sheet is some hundred metres deep, its top rising and falling in broad swells; puffs grow from a flat base to their own tops.
+  float top=mix(mix(.22,.5,cloudLayer)+cloudLayer*(local.r-.5)*.25,1.,tower);
   // One condensation level for the whole field: bases differ by a few tens of metres and fade in sharply.
   float base=(local.b-.5)*.03;
-  float gradient=smoothstep(base,base+.06,h)*(1.-smoothstep(top*.4,top,h));
+  float gradient=smoothstep(base,base+.06,h)*(1.-smoothstep(top*mix(.4,.2,cloudLayer),top,h));
   if(gradient<=0.)return vec2(0,h);
   // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
   // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.
@@ -1546,7 +1551,9 @@ vec2 cloudBody(vec3 q,float footprint){
   vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.37,footprint);
   float cells=shape.g*.625+shape.b*.25+shape.a*.125;
   float cellsOther=other.g*.625+other.b*.25+other.a*.125;
-  float body=(sat((shape.r-.66)/.32)*.35+sat((other.r-.66)/.32)*.25)+(sat((cells-.25)/.45)*.22+sat((cellsOther-.25)/.45)*.18);
+  float puffs=(sat((shape.r-.66)/.32)*.35+sat((other.r-.66)/.32)*.25)+(sat((cells-.25)/.45)*.22+sat((cellsOther-.25)/.45)*.18);
+  float sheet=sat((cells*.6+cellsOther*.4-.28)/.32);
+  float body=mix(puffs,sheet,cloudLayer);
   return vec2(sat(remap(body*gradient,1.-coverage,1.,0.,1.)),h);
 }
 
@@ -1558,16 +1565,17 @@ float cloudDetail(vec3 q,vec2 body,float footprint,out float cavity){
   vec4 b=ditheredNoise(q+vec3(0,-body.y*.3+cloudEvolve*2.5,0),CLOUD_BILLOW_KM,footprint);
   float billow=b.g*.625+b.b*.25+b.a*.125;
   float upper=sat(body.y*5.);
-  float carve=mix(billow*.4,1.-billow,upper);
+  // A sheet has soft swells and not cauliflower lobes.
+  float carve=mix(billow*.4,1.-billow,upper)*(1.-.3*cloudLayer);
   // The billow field stands in for self-shadow: lobes catch light, the creases between them are shaded.
-  cavity=mix(.5,billow,upper);
+  cavity=mix(.5,billow,upper*(1.-.5*cloudLayer));
   float d=sat(remap(body.x,carve*.6,1.,0.,1.));
   if(d<=0.)return 0.;
   vec4 w=ditheredNoise(q+(b.gba-.5)*.35+vec3(0,cloudEvolve*6.,0),CLOUD_WISP_KM,footprint);
   float wisp=w.g*.6+w.b*.4;
   // A steep ramp past the carved edge gives the crisp rims of a growing cumulus;
   // the base, seen edge-on, stays smooth instead of streaked.
-  return min(sat(remap(d,(1.-wisp)*mix(.08,.22,upper),1.,0.,1.))*2.2,1.);
+  return min(sat(remap(d,(1.-wisp)*mix(.08,.22,upper)*(1.-.3*cloudLayer),1.,0.,1.))*mix(2.2,1.8,cloudLayer),1.);
 }
 
 vec3 cloudSpace(vec3 p){return vec3(p.x+cloudShift.x,p.y,p.z+cloudShift.y);}

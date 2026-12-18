@@ -231,6 +231,10 @@ export interface ResolvedScene {
   readonly cloudLift: number;
   /** Height (km) of the condensation level above the valley floor, from the preset's dew-point spread. */
   readonly condensationKm: number;
+  /** Thickness (km) of the layer the clouds grow in: shallow for sheets and fair-weather puffs, deep for towers. */
+  readonly cloudThicknessKm: number;
+  /** Lowest the cloud base may stand, as a share of the highest peak. */
+  readonly cloudPeakShare: number;
   /** Offset (km) of the cloud field: each seed has its own sky. */
   readonly cloudShift: readonly [number, number];
   readonly shading: UniformValues;
@@ -242,6 +246,53 @@ const WATER_STEP = 0.08;
 const CLOUD_DRIFT_KM = 97;
 /** Condensation level: the thermals' air cools about 8 C per km while its dew point falls 1.8 C, so a degree of spread is 125 m. */
 const KM_PER_DEW_SPREAD_DEGREE = 0.125;
+/** Valley fog and cloud are one weather: from this Fog value the air is damp enough for sheets, at the second it is saturated and nothing but sheet forms. */
+const FOG_SHEET_FROM = 0.25;
+const FOG_SHEET_FULL = 1.1;
+/** Dew-point spread of saturated air (degrees C): its cloud base lies just above the fog. */
+const SATURATED_DEW_SPREAD = 1.5;
+/** Cloud layer depth (km): a sheet, a fair-weather puff field, and the extra depth a full tower needs. */
+const SHEET_DEPTH_KM = 0.8, PUFF_DEPTH_KM = 2.0, TOWER_EXTRA_DEPTH_KM = 0.6;
+/** Lowest cloud base as a share of the highest peak: cumulus stay above the peaks, a sheet may lie among them. */
+const PEAK_SHARE_CUMULUS = 0.72, PEAK_SHARE_SHEET = 0.6;
+/** Bases of a saturated sheet are at least this dark and grey. */
+const SHEET_DARKNESS = 0.55;
+
+export interface CloudWeather {
+  readonly condensationKm: number;
+  readonly thicknessKm: number;
+  readonly peakShare: number;
+  readonly tower: number;
+  readonly layer: number;
+  readonly dark: number;
+}
+
+const mix = (from: number, to: number, t: number) => from + (to - from) * t;
+
+const smoothstep = (from: number, to: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The clouds a preset's weather makes, changed by the Fog setting: fog is air at its dew point, so with fog the
+ * clouds above it are stratus or stratocumulus (never cumulus), grey, and their base lies low, near the fog.
+ */
+export function cloudWeather(type: LightingRig["cloudType"], fog: number): CloudWeather {
+  const saturated = smoothstep(FOG_SHEET_FROM, FOG_SHEET_FULL, fog);
+  const layer = Math.max(type.layer, saturated);
+  const tower = type.tower * (1 - saturated);
+  const dewSpread = mix(type.dewSpread, SATURATED_DEW_SPREAD, saturated);
+  const puffDepth = PUFF_DEPTH_KM + TOWER_EXTRA_DEPTH_KM * tower;
+  return {
+    condensationKm: dewSpread * KM_PER_DEW_SPREAD_DEGREE,
+    thicknessKm: mix(puffDepth, SHEET_DEPTH_KM, layer),
+    peakShare: mix(PEAK_SHARE_CUMULUS, PEAK_SHARE_SHEET, layer),
+    tower,
+    layer,
+    dark: mix(type.dark, Math.max(type.dark, SHEET_DARKNESS), saturated),
+  };
+}
 /** The default camera looks north along the basin from its southern end. */
 const BASIN_CENTER = [0, 0] as const;
 
@@ -263,6 +314,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
   const erosion = { strength: land.fluvial * settings.erosion, baseLevel: reliefKm * land.waterFraction };
   const terrainKey = JSON.stringify({ terrain, erosion });
   const haze = settings.haze * rig.mist;
+  const weather = cloudWeather(preset.cloudType, settings.fog);
   return {
     terrainKey,
     crowns: settings.crowns,
@@ -275,7 +327,9 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     haloStrength: rig.halo,
     haze,
     cloudLift: settings.cloudHeight,
-    condensationKm: preset.cloudType.dewSpread * KM_PER_DEW_SPREAD_DEGREE,
+    condensationKm: weather.condensationKm,
+    cloudThicknessKm: weather.thicknessKm,
+    cloudPeakShare: weather.peakShare,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
     shading: {
       sunDir,
@@ -305,8 +359,9 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
       cloudCoverage: settings.clouds,
-      cloudTower: preset.cloudType.tower,
-      cloudDark: preset.cloudType.dark,
+      cloudTower: weather.tower,
+      cloudLayer: weather.layer,
+      cloudDark: weather.dark,
     },
     grade: {
       // The slider holds the preset's exposure; a sun moved off the preset's height adds its own compensation.

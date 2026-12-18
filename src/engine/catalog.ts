@@ -149,9 +149,10 @@ export interface LightingRig {
   /**
    * Which clouds the preset's weather makes. `dewSpread`: air temperature minus dew point (degrees C); every thermal
    * condenses about 125 m higher per degree, so a damp morning has low bases and a dry noon high ones. `tower`: 0 is
-   * a flat fair-weather or stratocumulus layer, 1 is congestus. `dark`: how dark and blue-grey the bases are.
+   * a flat fair-weather cumulus humilis, 1 is congestus. `layer`: how much of the cloud is a sheet and not puffs: 0 is
+   * cumulus, 0.6 a broken stratocumulus layer, 1 stratus. `dark`: how dark and blue-grey the bases are.
    */
-  readonly cloudType: { readonly dewSpread: number; readonly tower: number; readonly dark: number };
+  readonly cloudType: { readonly dewSpread: number; readonly tower: number; readonly layer: number; readonly dark: number };
   /** Film look of the preset: tint of the shadows and of the highlights (1 = neutral), and extra mid-tone contrast. */
   readonly grade: { readonly shadows: Vec3; readonly highlights: Vec3; readonly punch: number };
 }
@@ -162,7 +163,7 @@ export const LIGHTING = {
     zenith: [0.049, 0.135, 0.38], horizon: [1.35, 0.77, 0.62], below: [0.167, 0.137, 0.29],
     direct: [3.45, 1.49, 0.93], sky: [0.5, 0.45, 0.75], bounce: [0.21, 0.147, 0.24],
     mist: 1.1, halo: 0.67, clouds: 0.3, fog: 0.8, cirrus: 0.55, stars: 0, exposure: 0.1,
-    cloudType: { dewSpread: 3, tower: 0.1, dark: 0.2 },
+    cloudType: { dewSpread: 3, tower: 0.1, layer: 0.65, dark: 0.2 },
     grade: { shadows: [0.94, 0.96, 1.08], highlights: [1.06, 1.0, 0.94], punch: -0.02 },
   },
   morning: {
@@ -170,7 +171,7 @@ export const LIGHTING = {
     zenith: [0.006, 0.062, 0.215], horizon: [0.52, 0.89, 1.32], below: [0.076, 0.22, 0.47],
     direct: [2.68, 2.53, 2.32], sky: [0.3, 0.48, 0.8], bounce: [0.13, 0.16, 0.2],
     mist: 0.7, halo: 0.32, clouds: 0.42, fog: 0.5, cirrus: 0.3, stars: 0, exposure: -0.1,
-    cloudType: { dewSpread: 8, tower: 0.35, dark: 0.3 },
+    cloudType: { dewSpread: 8, tower: 0.15, layer: 0, dark: 0.3 },
     grade: { shadows: [0.96, 0.99, 1.05], highlights: [1.03, 1.01, 0.97], punch: 0.04 },
   },
   noon: {
@@ -178,7 +179,7 @@ export const LIGHTING = {
     zenith: [0.01, 0.07, 0.25], horizon: [0.6, 0.95, 1.35], below: [0.1, 0.25, 0.5],
     direct: [3, 2.9, 2.75], sky: [0.33, 0.52, 0.88], bounce: [0.15, 0.17, 0.2],
     mist: 0.6, halo: 0.25, clouds: 0.5, fog: 0, cirrus: 0.2, stars: 0, exposure: -0.3,
-    cloudType: { dewSpread: 12, tower: 0.4, dark: 0.3 },
+    cloudType: { dewSpread: 12, tower: 0.15, layer: 0, dark: 0.3 },
     grade: { shadows: [0.97, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.02 },
   },
   golden: {
@@ -186,7 +187,7 @@ export const LIGHTING = {
     zenith: [0.009, 0.061, 0.185], horizon: [0.96, 0.69, 0.49], below: [0.047, 0.121, 0.248],
     direct: [4.84, 2.27, 0.89], sky: [0.3, 0.46, 0.8], bounce: [0.15, 0.115, 0.1],
     mist: 1.04, halo: 0.92, clouds: 0.45, fog: 0, cirrus: 0.45, stars: 0, exposure: 0,
-    cloudType: { dewSpread: 9, tower: 0.4, dark: 0.3 },
+    cloudType: { dewSpread: 9, tower: 0.15, layer: 0.55, dark: 0.3 },
     grade: { shadows: [0.9, 0.96, 1.1], highlights: [1.1, 1.0, 0.86], punch: 0.06 },
   },
   sunset: {
@@ -194,7 +195,7 @@ export const LIGHTING = {
     zenith: [0.012, 0.015, 0.056], horizon: [1.17, 0.228, 0.071], below: [0.061, 0.024, 0.064],
     direct: [5.85, 1.04, 0.25], sky: [0.255, 0.153, 0.34], bounce: [0.112, 0.039, 0.056],
     mist: 1.15, halo: 1.14, clouds: 0.4, fog: 0, cirrus: 0.6, stars: 0, exposure: 0.2,
-    cloudType: { dewSpread: 7, tower: 0.3, dark: 0.4 },
+    cloudType: { dewSpread: 7, tower: 0.2, layer: 0.35, dark: 0.4 },
     grade: { shadows: [0.92, 0.94, 1.12], highlights: [1.1, 0.98, 0.88], punch: 0.05 },
   },
   bluehour: {
@@ -202,7 +203,7 @@ export const LIGHTING = {
     zenith: [0.01, 0.025, 0.09], horizon: [0.3, 0.22, 0.32], below: [0.04, 0.05, 0.11],
     direct: [0.6, 0.3, 0.25], sky: [0.16, 0.2, 0.4], bounce: [0.04, 0.04, 0.07],
     mist: 0.9, halo: 0.6, clouds: 0.3, fog: 0, cirrus: 0.4, stars: 0.25, exposure: 0.7,
-    cloudType: { dewSpread: 5, tower: 0.25, dark: 0.4 },
+    cloudType: { dewSpread: 5, tower: 0.2, layer: 0.5, dark: 0.4 },
     grade: { shadows: [0.94, 0.98, 1.1], highlights: [1.04, 0.98, 1.0], punch: 0 },
   },
   storm: {
@@ -210,7 +211,7 @@ export const LIGHTING = {
     zenith: [0.01, 0.025, 0.041], horizon: [0.257, 0.334, 0.34], below: [0.022, 0.051, 0.077],
     direct: [1.71, 1.64, 1.29], sky: [0.11, 0.19, 0.26], bounce: [0.056, 0.076, 0.1],
     mist: 1.32, halo: 0.745, clouds: 0.85, fog: 0, cirrus: 0, stars: 0, exposure: 0.35,
-    cloudType: { dewSpread: 2, tower: 0.95, dark: 1.0 },
+    cloudType: { dewSpread: 2, tower: 0.95, layer: 0, dark: 1.0 },
     grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.08 },
   },
   night: {
@@ -218,7 +219,7 @@ export const LIGHTING = {
     zenith: [0.002, 0.004, 0.016], horizon: [0.037, 0.08, 0.16], below: [0.003, 0.009, 0.034],
     direct: [0.292, 0.51, 0.84], sky: [0.047, 0.093, 0.2], bounce: [0.011, 0.021, 0.041],
     mist: 0.78, halo: 0.52, clouds: 0.25, fog: 0, cirrus: 0.2, stars: 1, exposure: 1.4,
-    cloudType: { dewSpread: 6, tower: 0.3, dark: 0.4 },
+    cloudType: { dewSpread: 6, tower: 0.2, layer: 0.3, dark: 0.4 },
     grade: { shadows: [0.92, 0.98, 1.12], highlights: [0.98, 1.0, 1.04], punch: 0 },
   },
 } as const satisfies Record<string, LightingRig>;

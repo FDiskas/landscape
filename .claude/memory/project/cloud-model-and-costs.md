@@ -1,6 +1,6 @@
 ---
 name: cloud-model-and-costs
-description: How the cloud layer is built now (base height, type per preset, streets, lighting, evolution, march skip), what each part cost, what was rejected, how clouds were timed on this Mac
+description: How the cloud layer is built now (base height, type per preset and per Fog value, sheets vs puffs, cirrus streaks, lighting, evolution), what it cost, what was rejected, how clouds were timed on this Mac
 keywords: [clouds, cloudBody, traceClouds, base height, dew spread, cloudType, powder, streets, evolution, performance, probe]
 source: user cloud task, 2026-12-18 (clouds against nature rules)
 updated: 2026-12-18
@@ -8,7 +8,10 @@ updated: 2026-12-18
 
 ### Rule / Fact
 - Cloud code is in `src/engine/shaders/trace.ts`, section "clouds" (`cloudBody`, `cloudDetail`, `traceClouds`, `sunOpticalDepth`, `cloudShadow`). Layer height is in `renderer.ts` `cloudLayer`.
-- One shell, 2.6 km thick. Base = `min(old height, max(valley floor + dewSpread*125 m, 0.72*peak))` + the Cloud height slider. `dewSpread`, `tower` (0 flat layer, 1 congestus) and `dark` are per preset in `LightingRig.cloudType` (catalog.ts). Dawn is a low flat layer, storm is tall and dark.
+- Cloud weather = `cloudWeather(preset.cloudType, settings.fog)` in settings.ts. Preset `dewSpread`, `tower` (0 humilis, 1 congestus), `layer` (0 cumulus, .6 stratocumulus, 1 stratus), `dark`. Fog value is air at its dew point: `smoothstep(.25, 1.1, fog)` pushes `layer` up (max with the preset), `tower` to 0, dewSpread to 1.5 (low base), bases grey (dark >= .55). So high Fog = stratus whatever the Cloud slider says; the slider only sets amount.
+- Shell depth per weather (not fixed): sheet 0.8 km, puffs 2.0 + 0.6*tower km. Base = `min(old height, max(valley floor + dewSpread*125 m, share*peak))`, share .72 for cumulus, .6 for sheets, + the Cloud height slider.
+- Shader (`cloudBody`, `cloudDetail`, uniform `cloudLayer`): layer mixes the coverage map (few gaps), a broad soft `sheet` body in place of isolated puffs, a deeper top (.5 of shell, swelling), softer carve and rim. Presets: dawn .65, golden .55, bluehour .5, sunset .35, night .3, others 0; morning/noon tower .15 (humilis).
+- Cirrus is a sky-dome veil in `skyRadiance`: streaks along the wind, 4x narrower across it, warped into hooks.
 - Weather map: `local` noise is stretched 2.2x along the wind (streets). Tops come from the map and `cloudTower`; the base stays level (offset 40 m).
 - Light: powder (darkens thin sun-facing edges), multiple scatter paler than the beam, blue-grey cool fill in the lowest 22 % of the layer.
 - Shape evolves with `cloudEvolve` (km of vertical noise slide per second of animation); at time 0 it is a no-op, so stills are unchanged.
@@ -17,6 +20,9 @@ updated: 2026-12-18
 - Bases at 0.4 and 0.6 of the peak height filled the sky with a dark lid and moved landing/alpine brightness by -15 %/+14 %. 0.72 (about 0.45 km lower than before) was kept; landing still reads -7 %, because the flat bases are darker.
 - Cost (trace pass per sample, 1600x900, Mac Metal): clouds are 14-34 % of the pass. Primary march 13-20 %, reflected clouds 3-14 % (water-heavy views), cloud shadow 0-3 %. Even at Clouds 0.12 (almost clear sky) the march cost 17 % in the fjord: empty-sky steps are the waste.
 - Cool fill coefficient is sensitive: .25+.3*dark made storm +13 % brighter, .11+.13*dark gave -1 %.
+
+- Humilis needs a shell about 2 km deep: at 1.4 km the billows (1.9 km noise) were wider than the cloud was tall and the cauliflower tops went smooth. A sheet needs only carve x(1-.3 layer): x(1-.65) gave smooth lens shapes.
+- Measured (A/B, 4 rounds, 1600x900 highlands, min ms): humilis, sheet and fog scenes 10-25 % faster (shallower shell); storm unchanged. Mean luma: morning -10 % (fewer cloud mass, bluer sky), dawn +11 %, fog-high overcast +19 %, summer +4 %, storm 0, golden +1.5 %.
 
 - Rejected (no gain, A/B 2 rounds x 5 scenes, -2.4 % to +2.2 %): skipping the empty air above each column's cloud top, and a 6-step sun light march. The cost is in the dense steps and the light march, not in empty air.
 
