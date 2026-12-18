@@ -129,6 +129,10 @@ const float FOG_CEILING=1.2;
 const float FOG_FILM=.12, FOG_FILM_FULL=.45, FOG_FILM_BOOST=2.2;
 const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
+// Shadows in fog: the share of the beam that reaches fog in a ridge's shadow, and how far (of the distance to the ridge) its edge is smeared.
+const float FOG_SHADOW_FLOOR=.12, FOG_SHADOW_SMEAR=.12;
+// Least share of the beam that cloud shade leaves in fog: the shade of a cloud is soft, a dimming and not a cut.
+const float FOG_CLOUD_SHADE=.45;
 // Ground mist on slopes: plan noise scale (km), how many layers' heights it climbs, and its vertical optical depth.
 const float SLOPE_MIST_KM=.9, SLOPE_MIST_REACH=6.;
 const float SLOPE_MIST_DENSITY=.6;
@@ -1607,16 +1611,24 @@ float fogShadow(vec3 p){
   return exp(-depth*FOG_EXTINCTION*.6);
 }
 
-/** Share of the sun that reaches a point of the fog: ridges shade it, which cuts shafts and shadows into the banks. */
+/**
+ * Share of the sun that reaches a point of the fog: ridges shade it, which cuts shafts and shadows into the banks.
+ * A ridge's shadow in fog is a soft glow-and-dim, never a wedge: the edge widens with the distance to the ridge,
+ * is smeared sideways by a different jitter for every sample, and the shade is never black, since the fog around
+ * it scatters light in.
+ */
 float fogSunlight(vec3 p){
   float up=sunRise();
   if(up<=0.)return 0.;
   float vis=1.;
   for(int i=0;i<3;i++){
-    vec3 q=p+sunDir*(i==0?.2:i==1?.7:2.1);
-    vis*=smoothstep(-.025,.05,q.y-baseHeight(q.xz));
+    float reach=i==0?.2:i==1?.7:2.1;
+    vec3 smear=vec3(fract(lightJitter*7.31+float(i)*.382)-.5,0.,fract(lightJitter*3.77+float(i)*.618)-.5)*reach*FOG_SHADOW_SMEAR;
+    vec3 q=p+sunDir*reach+smear;
+    vis*=smoothstep(-.04*reach,.1*reach,q.y-baseHeight(q.xz));
   }
-  return vis*farRidgeVisibility(p)*up;
+  vis*=farRidgeVisibility(p);
+  return mix(FOG_SHADOW_FLOOR,1.,vis)*up;
 }
 
 /**
@@ -1641,6 +1653,8 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   return beam+ambient*(.55+.45*u);
 }
 
+float cloudShadow(vec3 p);
+
 /**
  * Valley fog in front of the eye up to tEnd: light (premultiplied) and
  * transmittance, and its mean depth (km). Steps grow with the square of
@@ -1660,6 +1674,7 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);
   vec3 fogAir=mix(air,fogHorizonAir(rd),.7);
+  float cloudShade=-1.;
   // Fewer steps while the camera moves: the picture is rough anyway, and the fog is the costliest layer.
   int steps=quality==0?FOG_STEPS_MOTION:FOG_STEPS;
   for(int i=0;i<FOG_STEPS;i++){
@@ -1673,7 +1688,13 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
     if(d<=.001)continue;
     float stepT=exp(-d*FOG_EXTINCTION*ds);
     float absorbed=transmittance*(1.-stepT);
-    gathered+=fogLight(rd,fogAir,d>.02?fogSunlight(p)*fogShadow(p):0.,fogHere.y)*absorbed;
+    float beam=0.;
+    if(d>.02){
+      // Cloud shade varies over kilometres, so it is read once per ray, at the first lit point of the fog.
+      if(cloudShade<0.)cloudShade=mix(FOG_CLOUD_SHADE,1.,cloudShadow(p));
+      beam=fogSunlight(p)*fogShadow(p)*cloudShade;
+    }
+    gathered+=fogLight(rd,fogAir,beam,fogHere.y)*absorbed;
     weight+=absorbed;weightedT+=absorbed*t;
     transmittance*=stepT;
     if(transmittance<.01)break;
