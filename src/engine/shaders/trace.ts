@@ -34,6 +34,7 @@ uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
 uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudDark;
 uniform vec2 cloudShift;
+uniform float cloudEvolve;
 uniform int quality;
 out vec4 frag;
 
@@ -1540,8 +1541,8 @@ vec2 cloudBody(vec3 q,float footprint){
   if(gradient<=0.)return vec2(0,h);
   // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
   // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.
-  vec4 shape=ditheredNoise(q,CLOUD_SHAPE_KM,footprint);
-  vec3 turned=vec3(q.x*.8+q.z*.6+7.3,q.y+.9,q.z*.8-q.x*.6+3.1);
+  vec4 shape=ditheredNoise(q+vec3(0,cloudEvolve,0),CLOUD_SHAPE_KM,footprint);
+  vec3 turned=vec3(q.x*.8+q.z*.6+7.3,q.y+.9-cloudEvolve*.8,q.z*.8-q.x*.6+3.1);
   vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.37,footprint);
   float cells=shape.g*.625+shape.b*.25+shape.a*.125;
   float cellsOther=other.g*.625+other.b*.25+other.a*.125;
@@ -1554,7 +1555,7 @@ vec2 cloudBody(vec3 q,float footprint){
  * the upper cloud, and inverted billows tear the base into ragged wisps.
  */
 float cloudDetail(vec3 q,vec2 body,float footprint,out float cavity){
-  vec4 b=ditheredNoise(q+vec3(0,-body.y*.3,0),CLOUD_BILLOW_KM,footprint);
+  vec4 b=ditheredNoise(q+vec3(0,-body.y*.3+cloudEvolve*2.5,0),CLOUD_BILLOW_KM,footprint);
   float billow=b.g*.625+b.b*.25+b.a*.125;
   float upper=sat(body.y*5.);
   float carve=mix(billow*.4,1.-billow,upper);
@@ -1562,7 +1563,7 @@ float cloudDetail(vec3 q,vec2 body,float footprint,out float cavity){
   cavity=mix(.5,billow,upper);
   float d=sat(remap(body.x,carve*.6,1.,0.,1.));
   if(d<=0.)return 0.;
-  vec4 w=ditheredNoise(q+(b.gba-.5)*.35,CLOUD_WISP_KM,footprint);
+  vec4 w=ditheredNoise(q+(b.gba-.5)*.35+vec3(0,cloudEvolve*6.,0),CLOUD_WISP_KM,footprint);
   float wisp=w.g*.6+w.b*.4;
   // A steep ramp past the carved edge gives the crisp rims of a growing cumulus;
   // the base, seen edge-on, stays smooth instead of streaked.

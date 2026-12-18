@@ -80,6 +80,8 @@ const CLOUD_THICKNESS_KM = 2.6;
 const CLOUD_LOWEST_KM = 0.3;
 /** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
 const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
+/** Cloud shapes change as they drift: how far (km per second of animation) the noise that shapes them slides through its volume. */
+const CLOUD_EVOLVE_KM_PER_S = 0.004;
 /** Fog breathing (radians per second of animation): one breath in about 45 s. */
 const FOG_BREATH_RAD_PER_S = 0.14;
 /** Wind sway of the trees (radians per second of animation): one swing in about four seconds. */
@@ -454,7 +456,7 @@ export class LandscapeRenderer {
     const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
     const [shiftX, shiftZ] = scene.cloudShift;
     const [windX, windZ] = CLOUD_WIND_KM_PER_S;
-    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM, cloudShift: [shiftX + windX * time, shiftZ + windZ * time], fogPhase: FOG_BREATH_RAD_PER_S * time, windPhase: WIND_SWAY_RAD_PER_S * time };
+    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM, cloudShift: [shiftX + windX * time, shiftZ + windZ * time], cloudEvolve: CLOUD_EVOLVE_KM_PER_S * time, fogPhase: FOG_BREATH_RAD_PER_S * time, windPhase: WIND_SWAY_RAD_PER_S * time };
   }
 
   private sunShafts(frame: Frame, aspect: number): UniformValues {
