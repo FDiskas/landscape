@@ -1269,6 +1269,24 @@ float sunRise(){
   return smoothstep(-.06,.04,sunDir.y);
 }
 
+/** Distances (km) toward the sun at which a far range can still stand in front of a low sun. */
+const float FAR_RIDGE_NEAR_KM=11.,FAR_RIDGE_FAR_KM=24.;
+
+/**
+ * Whether ranges far toward the sun leave it visible from a point: near taps stop at a few km, but a low sun
+ * sits behind a range tens of km off, and the air and fog in front of that range are then in its shadow.
+ * The shadow's edge widens with distance, as the sun's disc does.
+ */
+float farRidgeVisibility(vec3 p){
+  float vis=1.;
+  for(int i=0;i<2;i++){
+    float reach=i==0?FAR_RIDGE_NEAR_KM:FAR_RIDGE_FAR_KM;
+    vec3 q=p+sunDir*reach;
+    vis*=smoothstep(-.02*reach,.04*reach,q.y-baseHeight(q.xz));
+  }
+  return vis;
+}
+
 /**
  * Share of the air along a ray that the sun reaches. Each sample looks toward the sun over
  * the heightfield, as the fog does, so that valleys in the lee of a range hold dark air and
@@ -1289,6 +1307,7 @@ float airSunShare(vec3 ro,vec3 rd,float t){
       vec3 q=p+sunDir*(j==0?.3:j==1?1.3:4.5);
       vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
     }
+    vis*=farRidgeVisibility(p);
     lit+=weight*vis;total+=weight;
   }
   return total>1e-5?lit/total:1.;
@@ -1569,7 +1588,7 @@ float fogSunlight(vec3 p){
     vec3 q=p+sunDir*(i==0?.2:i==1?.7:2.1);
     vis*=smoothstep(-.025,.05,q.y-baseHeight(q.xz));
   }
-  return vis*up;
+  return vis*farRidgeVisibility(p)*up;
 }
 
 /**

@@ -23,4 +23,28 @@ export const GALLERY: readonly GalleryItem[] = [
     "Sunlit water under a wooded rock wall and layered clouds",
     "#landscape=fjord&seed=51147&crowns=solid&relief=1&erosion=1&water=0&snow=1&greenery=1&forest=1&flowers=1&ripples=0.3&haze=1&fogHeight=0.15&cloudHeight=0&contrast=0.12&saturation=1.05&warmth=0&bloom=1&grain=0.3&vignette=0.35&lighting=golden&bearing=60&elevation=7&clouds=0.45&fog=0&exposure=0&c.x=-0.8481&c.z=-8.9194&c.altitude=0.1&c.yaw=0.1&c.pitch=-0.05&c.fov=60",
   ),
+  item(
+    "dolomites-sunset",
+    "Dolomites, sunset",
+    "Warm light on pale rock towers above a darkening forest",
+    "#landscape=dolomites&seed=29681&crowns=solid&relief=1.1&erosion=1&water=0&snow=1&greenery=0.9&forest=0.85&flowers=0.4&ripples=0.12&haze=0.85&fogHeight=0.2&cloudHeight=0.35&contrast=0.08&saturation=0.86&warmth=-0.03&bloom=0.45&grain=0.15&vignette=0.3&lighting=sunset&bearing=-32&elevation=4&clouds=0.18&fog=0.3&exposure=0&c.x=0.1978&c.z=-3.4&c.altitude=0.16&c.yaw=0.08&c.pitch=0.05&c.fov=48",
+  ),
+  item(
+    "highlands-storm",
+    "Highlands, storm",
+    "Heavy cloud over green moorland and rolling ridges",
+    "#landscape=highlands&seed=66773&crowns=solid&relief=1.15&erosion=1.1&water=0&snow=0.7&greenery=0.9&forest=0.8&flowers=0.3&ripples=0.35&haze=0.9&fogHeight=0.25&cloudHeight=0.2&contrast=0.1&saturation=0.92&warmth=-0.05&bloom=0.4&grain=0.2&vignette=0.35&lighting=storm&bearing=40&elevation=14&clouds=0.78&fog=0.35&exposure=0.05&c.x=-0.1662&c.z=-4.2&c.altitude=0.12&c.yaw=-0.0661&c.pitch=0.06&c.fov=52",
+  ),
+  item(
+    "fjord-dawn",
+    "Fjord, dawn",
+    "Still water and low mist between steep walls at first light",
+    "#landscape=fjord&seed=51147&crowns=solid&relief=1&erosion=1&water=0&snow=1&greenery=1&forest=0.9&flowers=0.5&ripples=0.15&haze=0.9&fogHeight=0.2&cloudHeight=0.45&contrast=0.06&saturation=0.98&warmth=0&bloom=0.5&grain=0.15&vignette=0.25&lighting=dawn&bearing=-48&elevation=6&clouds=0.12&fog=0.55&exposure=0&c.x=0.1&c.z=-9.2&c.altitude=0.16&c.yaw=-0.02&c.pitch=-0.01&c.fov=55",
+  ),
+  item(
+    "alpine-golden",
+    "Alps, golden hour",
+    "Snow peaks and meadows in low golden light",
+    "#landscape=alpine&seed=10202&crowns=solid&relief=1.1&erosion=1&water=0&snow=1&greenery=1&forest=0.9&flowers=0.6&ripples=0.15&haze=0.8&fogHeight=0.15&cloudHeight=0.45&contrast=0.08&saturation=1&warmth=0.05&bloom=0.6&grain=0.15&vignette=0.25&lighting=golden&bearing=34&elevation=11&clouds=0.12&fog=0.25&exposure=-0.08&c.x=-0.0556&c.z=-6.5&c.altitude=0.22&c.yaw=-0.0143&c.pitch=-0.02&c.fov=55",
+  ),
 ];

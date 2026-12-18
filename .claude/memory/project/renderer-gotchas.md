@@ -3,7 +3,7 @@ name: renderer-gotchas
 description: Non-obvious rules of the WebGL landscape renderer (erosion, trees, clouds, grass, water) and how to test visuals headlessly
 keywords: [webgl, glsl, erosion, trees, clouds, grass, water, camera, screenshot, cdp, cloud-lab, attribution, jitter, banding]
 source: user requests (Cloud Lab-style landscape wallpaper app; realism passes vs. Tatra, Rockies and Patagonia reference photos)
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 ### Rule / Fact
@@ -47,4 +47,4 @@ updated: 2026-12-17
 ## Low sun hidden by terrain (sun glow and glitter must obey far ridges)
 - `airSunShare` (trace.ts) returned "fully lit" for `sunDir.y<=0`, but `sunRise()` (the old `smoothstep(-.06,.04,sunDir.y)`) is still about .6 at -0.3°. Air in front of the mountains glowed through them. It now tests shade until `sunRise()` is 0.
 - `BAKE_SHADOW` (bake.ts) marched 96 steps (x1.075) = about 11 km toward the sun. A low sun hidden behind a ridge farther than that still lit the water (glitter column on the fjord, seed 51147, sun 1.3°). It now marches 128 steps (about 100 km; the tile repeats every 48 km, and the march stops above `maxHeight`). Scenes with the sun behind the camera are pixel-identical.
-- Still short-ranged by design: `airSunShare` (4.5 km) and `fogSunlight` (2.1 km) look only that far toward the sun.
+- `airSunShare` (4.5 km) and `fogSunlight` (2.1 km) look only that far with their own taps, so both also multiply in `farRidgeVisibility` (trace.ts: taps at 11 and 24 km, edge widens with distance). Without it a low sun (4°) behind a range 10-30 km away still lit the valley fog and haze in front of the range (seed 29681 Dolomites afterglow, fog .3). Sun-high scenes are unchanged: the extra taps see open sky.
