@@ -37,96 +37,112 @@ vec2 cloudBody(vec3 q,float footprint){
   float undulation=((local.b-.5)*.06+(local.a-.5)*.04+(broad.a-.5)*.05)*mix(1.,.5,layer);
   float base=max(CLOUD_BASE_RISE+undulation+ridge*CLOUD_RIDGE_LIFT-humid*.03,0.)*tall;
   float fade=(.06+.05*humid)*tall;
-  // Virga: where the cloud is thick, columns of its bottom hang down toward the shell's floor.
+  // Virga and rain curtains: under thick towers or nimbostratus, soft precipitation veils hang below the base.
   float virga=0.;
   if(h<base+fade){
     float streak=planarNoise(q.xz,CLOUD_VIRGA_KM,.73,footprint).g;
-    virga=smoothstep(.6,.88,streak)*sat(.3+.7*tower+cloudDark)*(1.-.6*layer)*(1.-cloudSolid);
+    float rainStrength=sat(.2+.55*tower+cloudDark*.45+cloudAnvil*.25);
+    virga=smoothstep(.62,.92,streak)*rainStrength*(1.-.45*layer*(1.-cloudSolid))*.65;
   }
   float lower=base*(1.-virga);
+  float baseFade=fade*(1.+1.4*virga);
   // Walls and the ground thin the cloud, raggedly, instead of cutting it off along the cliff.
   float wall=smoothstep(0.,CLOUD_WALL_CLEARANCE_KM*(.6+.8*local.g),clearance);
-  float gradient=smoothstep(lower,lower+fade,h)*(1.-smoothstep(top*mix(.4,.2,layer),top,h))*wall;
-  // The anvil: the top of a cumulonimbus spreads out sideways into a flat slab of ice cloud.
+  float topSoft=mix(.48,.22,layer);
+  float gradient=smoothstep(lower,lower+baseFade,h)*(1.-smoothstep(top*topSoft,top,h))*wall;
+  // The anvil: the glaciated top of a cumulonimbus spreads downwind into a fibrous ice slab near the tropopause.
   float slab=cloudAnvil*smoothstep(CLOUD_ANVIL_FROM,CLOUD_ANVIL_FROM+.08,h)*(1.-smoothstep(CLOUD_ANVIL_TO-.08,CLOUD_ANVIL_TO,h));
   if(gradient<=0.&&slab<=0.)return vec2(0,h);
+  // Wind shear tilts rising turrets gently downwind and pulls a cumulonimbus anvil far ahead of its tower.
+  vec2 windOffset=CLOUD_WIND*(h*CLOUD_WIND_SHEAR_KM*(1.-.5*layer)+max(h-CLOUD_ANVIL_FROM,0.)*CLOUD_ANVIL_SHEAR_KM*cloudAnvil);
+  vec3 sheared=vec3(q.x-windOffset.x,q.y,q.z-windOffset.y);
   // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
   // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.
   float size=cloudSize();
-  vec4 shape=ditheredNoise(q+vec3(0,cloudEvolve,0),CLOUD_SHAPE_KM*size,footprint);
-  vec3 turned=vec3(q.x*.8+q.z*.6+7.3,q.y+.9-cloudEvolve*.8,q.z*.8-q.x*.6+3.1);
+  vec4 shape=ditheredNoise(sheared+vec3(0,cloudEvolve,0),CLOUD_SHAPE_KM*size,footprint);
+  vec3 turned=vec3(sheared.x*.8+sheared.z*.6+7.3,sheared.y+.9-cloudEvolve*.8,sheared.z*.8-sheared.x*.6+3.1);
   vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.37*size,footprint);
   float cells=shape.g*.625+shape.b*.25+shape.a*.125;
   float cellsOther=other.g*.625+other.b*.25+other.a*.125;
-  // Not one loaf at every scale: some regions of the sky are made of broad lobes, others of small cells.
-  float smallRegion=smoothstep(.35,.65,broad.g*.6+local.a*.4);
-  float lobes=mix(.85,.3,smallRegion);
-  float puffs=lobes*(sat((shape.r-.66)/.32)*.58+sat((other.r-.66)/.32)*.42)+(1.-lobes)*(sat((cells-.25)/.45)*.55+sat((cellsOther-.25)/.45)*.45);
+  // Mix multi-lobed convective clusters with smaller broken cells so clouds build turrets instead of smooth single loaves.
+  float smallRegion=smoothstep(.3,.68,broad.g*.55+local.a*.45);
+  float lobes=mix(.62,.22,smallRegion);
+  float puffs=lobes*(sat((shape.r-.64)/.34)*.58+sat((other.r-.64)/.34)*.42)+(1.-lobes)*(sat((cells-.24)/.46)*.55+sat((cellsOther-.24)/.46)*.45);
   // A sheet with less than full cover is broken: its cells are cut higher, so the sky shows between them.
   float sheetCut=.28+.3*(1.-cloudCoverage)*(1.-cloudSolid);
   float sheet=sat((cells*.6+cellsOther*.4-sheetCut)/.32);
   float body=mix(mix(puffs,sheet,layer),.85+.15*sheet,cloudSolid);
   float density=sat(remap(body*gradient,1.-coverage,1.,0.,1.));
-  return vec2(max(density,slab*sat(coverage*1.3)*(.55+.45*sheet)),h);
+  float anvilDensity=slab*sat(coverage*1.35)*(.48+.52*sheet);
+  return vec2(max(density,anvilDensity),h);
 }
 
 /**
- * Cumulus after the Nubis model: billows carve rounded cauliflower lobes into
- * the upper cloud, inverted billows tear the base into ragged wisps, and a fine
- * octave erodes the thin edges into tendrils and micro-billows.
+ * Multi-scale cumulus detail: continuous Worley cauliflower carving rises smoothly from the flat
+ * condensation base into crisp stacked turrets (no mid-cloud sign-flip seam), curling wisps add
+ * entrainment folds, and fine rim turbulence sculpts edges without detaching noisy specks.
  */
 float cloudDetail(vec3 q,vec2 body,float footprint,out float cavity){
   float layer=cloudLayer;
-  vec4 b=ditheredNoise(q+vec3(0,-body.y*.3+cloudEvolve*2.5,0),CLOUD_BILLOW_KM*cloudSize(),footprint);
+  float size=cloudSize();
+  vec4 b=ditheredNoise(q+vec3(0,-body.y*.28+cloudEvolve*2.5,0),CLOUD_BILLOW_KM*size,footprint);
   float billow=b.g*.625+b.b*.25+b.a*.125;
-  float upper=sat(body.y*5.);
-  // A sheet has soft swells and not cauliflower lobes.
-  float carve=mix(billow*.4,1.-billow,upper)*(1.-.3*layer)*(1.-.8*cloudSolid);
-  // The billow field stands in for self-shadow: lobes catch light, the creases between them are shaded.
-  cavity=mix(.5,billow,upper*(1.-.5*layer));
-  float d=sat(remap(body.x,carve*.6,1.,0.,1.));
+  float upper=smoothstep(.03,.28,body.y);
+  // Continuous convex carving from subtle base turbulence up to bold cauliflower turrets; sheets stay broader and softer.
+  float carveWeight=mix(.22,.62,upper)*(1.-.26*layer)*(1.-.78*cloudSolid);
+  float carve=(1.-billow)*carveWeight;
+  // Billow convexity drives local ambient occlusion and crease contrast on sunlit turrets.
+  cavity=mix(.46,billow,smoothstep(.02,.24,body.y)*(1.-.42*layer)*(1.-.6*cloudSolid));
+  float d=sat(remap(body.x,carve,1.,0.,1.));
   if(d<=0.)return 0.;
-  vec4 w=ditheredNoise(q+(b.gba-.5)*.35+vec3(0,cloudEvolve*6.,0),CLOUD_WISP_KM,footprint);
-  float wisp=w.g*.6+w.b*.4;
+  vec4 w=ditheredNoise(q+(b.gba-.5)*.28+vec3(0,cloudEvolve*5.5,0),CLOUD_WISP_KM*size,footprint);
+  float wisp=w.g*.62+w.b*.38;
+  float wispCut=(1.-wisp)*mix(.10,.26,upper)*(1.-.28*layer)*(1.-.78*cloudSolid);
+  d=sat(remap(d,wispCut,1.,0.,1.));
+  if(d<=0.)return 0.;
+  cavity=sat(cavity+(wisp-.5)*.45*upper*(1.-.4*layer));
   float finest=1.-smoothstep(CLOUD_MICRO_FADE_NEAR,CLOUD_MICRO_FADE_FAR,footprint);
   if(finest>0.){
-    vec4 m=ditheredNoise(q.zyx*vec3(1.,1.15,1.)+(w.gba-.5)*.12+vec3(7.7,0,3.1),CLOUD_MICRO_KM,footprint);
+    vec4 m=ditheredNoise(q.zyx*vec3(1.,1.15,1.)+(w.gba-.5)*.10+vec3(7.7,0,3.1),CLOUD_MICRO_KM,footprint);
     float micro=m.g*.6+m.b*.4;
-    // Subtracted, not multiplied: where the body is thin the bite splits it into separate shreds. Sparse skies are most broken, sheets least.
-    float broken=1.-smoothstep(.1,.4,cloudCoverage);
-    float edge=1.-smoothstep(0.,.55,body.x);
-    float bite=(.7+.3*upper)*(1.+.6*broken)*(1.-.4*layer)*(1.-cloudSolid)*finest;
-    d-=CLOUD_EDGE_ERODE*bite*edge*sat((.62-micro)*3.);
-    cavity=sat(cavity+(micro-.5)*.9*finest*upper);
+    // Sculpt only the true rim band so edges stay crisp without breaking into isolated stipple specks.
+    float rimBand=smoothstep(.02,.22,d)*(1.-smoothstep(.24,.68,d));
+    float bite=(.65+.35*upper)*(1.-.35*layer)*(1.-cloudSolid)*finest;
+    d-=CLOUD_EDGE_ERODE*bite*rimBand*sat((.58-micro)*2.4);
+    cavity=sat(cavity+(micro-.5)*.55*finest*upper);
     if(d<=0.)return 0.;
   }
-  // A steep ramp past the carved edge gives the crisp rims of a growing cumulus;
-  // the base, seen edge-on, stays smooth instead of streaked.
-  return min(sat(remap(d,(1.-wisp)*mix(.08,.22,upper)*(1.-.3*layer)*(1.-.8*cloudSolid),1.,0.,1.))*mix(2.2,1.8,layer),1.);
+  // Preserve internal optical density gradients while letting cores reach opacity promptly.
+  return sat(d*mix(1.72,1.45,layer));
 }
 
 vec3 cloudSpace(vec3 p){return vec3(p.x+cloudShift.x,p.y,p.z+cloudShift.y);}
 
-/** Undetailed density, for shadows and light paths; a fixed carve stands in for the billows. */
-float cloudCoarse(vec3 p,float footprint){
-  return sat(remap(cloudBody(cloudSpace(p),footprint).x,.18,1.,0.,1.));
-}
-
 /**
- * Optical depth toward the sun. Trilinear noise has creases at every voxel; a
- * jittered start spreads them over the accumulated samples, so they do not
- * print as bands of light and shade.
+ * Optical depth toward the sun. One call site of cloudBody keeps shader compile time low on D3D/ANGLE:
+ * the first step resolves billow-scale self-shadowing between turrets, while the outer five stretch
+ * out to ~4.4 km to catch whole-cloud bulk and neighbouring towers or anvil overhang.
  */
 float sunOpticalDepth(vec3 p,float jitter){
-  float depth=0.,len=.06*(.7+.6*jitter);
+  float depth=0.,len=.075*(.7+.6*jitter);
   float extinction=CLOUD_EXTINCTION*cloudDensity;
+  float size=cloudSize();
   vec3 q=p;
-  for(int i=0;i<7;i++){
+  for(int i=0;i<CLOUD_SUN_STEPS;i++){
     q+=sunDir*len;
-    depth+=cloudCoarse(q,len)*len;
-    // Deep in a dense cloud the beam is gone: the taps behind this one would add nothing the eye can see.
-    if(depth*extinction>CLOUD_SUN_DEPTH_CAP)break;
-    len*=1.6;
+    vec3 sq=cloudSpace(q);
+    vec2 body=cloudBody(sq,len);
+    if(body.x>0.){
+      float carve=.18;
+      if(i==0){
+        vec4 b=volumeNoise(sq+vec3(0,-body.y*.28+cloudEvolve*2.5,0),CLOUD_BILLOW_KM*size,len);
+        float billow=b.g*.625+b.b*.25+b.a*.125;
+        carve=(1.-billow)*mix(.22,.56,smoothstep(.03,.28,body.y))*(1.-.26*cloudLayer)*(1.-.78*cloudSolid);
+      }
+      depth+=sat(remap(body.x,carve,1.,0.,1.))*len;
+      if(depth*extinction>CLOUD_SUN_DEPTH_CAP)break;
+    }
+    len*=1.82;
   }
   return depth*extinction;
 }
@@ -163,18 +179,22 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
   t1=min(t1,min(tEnd,CLOUD_FAR));
   if(t1<=t0)return vec4(0,0,0,1);
   float mu=dot(rd,sunDir);
-  // Phase lobes and scattering orders follow Cloud Lab (github.com/lovisdotio/cloud-lab, MIT).
+  // Four-octave multiple-scattering lobes (dual-lobe Mie single scatter broadening into isotropic deep scatter).
   float humid=cloudHumidity();
-  // Humid air carries aerosol, which scatters forward: a wider glow about the sun.
-  float phase=.22+.335*hg(mu,.64)+.043*hg(mu,.89)+.13*hg(mu,-.28)+humid*.05*hg(mu,.8);
+  float phase0=.18+.32*hg(mu,.68)+.045*hg(mu,.89)+.14*hg(mu,-.30)+humid*.05*hg(mu,.80);
+  float phase1=.24+.22*hg(mu,.38);
+  float phase2=.22+.06*mu;
+  float phase3=.075;
   float backlit=smoothstep(.03,.91,-mu);
-  // Silver lining: a low sun lights the thin rims toward it warmly.
+  // Silver lining: strong Mie diffraction along translucent sun-facing cloud rims, warming at low sun.
   float lowSun=1.-smoothstep(.08,.5,sunDir.y);
-  float liningPhase=hg(mu,.93)*(.012+.04*lowSun);
-  vec3 liningColour=sunColor*mix(vec3(1),vec3(1.1,.88,.68),lowSun);
+  float liningPhase=hg(mu,.91)*(.016+.048*lowSun);
+  vec3 sunAtBase=cloudSunAt(cloudBase);
+  vec3 sunAtTop=cloudSunAt(cloudTop);
+  vec3 liningColour=mix(sunAtBase,sunAtTop,.6)*mix(vec3(1),vec3(1.12,.88,.66),lowSun);
   // Under the deck the light is the overcast dome, a slate blue; a base near a lake also sees the water's sky.
   float dark=cloudDark;
-  vec3 slate=mix(skyLight,overcastSky(1.),.5)*vec3(.85,.97,1.12);
+  vec3 slate=mix(skyLight,overcastSky(1.),.5)*vec3(.84,.96,1.14);
   float nearWater=1.-smoothstep(.2,1.6,cloudBase-waterLevel);
   vec3 groundLight=bounce*mix(vec3(1),vec3(.8,.94,1.14),.7*nearWater);
   // Lighting formulas are written for a standard shell: in a tower they read the height in its units.
@@ -202,30 +222,35 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
     float d=cloudDetail(q,body,fp,cavity);
     if(d>.002){
       float h=sat(body.y*shellScale);
-      float under=1.-smoothstep(0.,.22,h);
+      float under=1.-smoothstep(0.,.24,h);
       // Heavy decks are thicker toward their bases.
       float sigma=d*CLOUD_EXTINCTION*cloudDensity*smoothstep(CLOUD_HAZED_OUT,.45,seen)*(1.+.4*dark*under);
       // A hashed start, not the screen-space jitter: that one is correlated between
       // rows, and the light march is noisy enough at low sun to print it as stripes.
-      float tau=sunOpticalDepth(p,fract(lightJitter+float(i)*.618))*.75;
+      float tau=sunOpticalDepth(p,fract(lightJitter+float(i)*.618))*.78;
       float open=sat(h*1.15);
-      // Successive orders: shorter effective optical paths and broader lobes.
-      float multiple=(.406+.103*mu)*exp(-.32*tau)+(.221+.02*mu)*exp(-.094*tau)+.068*exp(-.034*tau);
-      // Sky light reaches the tops; the bases see mostly the darker ground.
-      vec3 fill=skyLight*(.03+.08*h+(.14+.36*h)*open)+groundLight*(.2+.16*(1.-h));
-      float shoulder=mix(1.,.49*mix(.42,1.,open)+.06,backlit);
+      // Altitude-dependent direct sunlight: tops catch cleaner, brighter dusk light; bases sit deeper in atmospheric glow or Earth shadow.
+      vec3 localSun=mix(sunAtBase,sunAtTop,body.y);
+      float iceTop=cloudAnvil*smoothstep(CLOUD_ANVIL_FROM,CLOUD_ANVIL_TO,body.y);
+      // Multi-octave scattering: direct Mie beam + three broadening multiple-scatter orders.
+      float powder=mix(1.,sat(1.-exp(-d*6.5)),.72*(1.-backlit));
+      float single=phase0*exp(-tau)*powder;
+      float multiple=phase1*exp(-tau*.36)+phase2*exp(-tau*.12)+phase3*exp(-tau*.038);
+      // Deep multiple-scattered light desaturates slightly and cools toward skylight; glaciated anvil tops stay crisper.
+      vec3 multiNeutral=vec3(dot(localSun,vec3(.2126,.7152,.0722)));
+      vec3 multipleColour=mix(localSun,multiNeutral*mix(vec3(.96,.98,1.03),vec3(.94,.98,1.08),iceTop),.46);
+      float baseShade=1.-under*(.32+.34*dark);
+      // Ambient skylight is occluded inside dense bellies and crevices, while ground bounce lifts the flat underside.
+      float skyOcc=exp(-d*(1.-h)*1.25)*(.62+.38*cavity);
+      vec3 fill=skyLight*(.03+.08*h+(.15+.36*h)*open)*skyOcc+groundLight*(.18+.2*(1.-h));
+      float shoulder=mix(1.,.50*mix(.44,1.,open)+.06,backlit);
       // Lobes face the sun and the sky; the creases between them are shaded, most in the cloud's upper half.
-      float cavityContrast=sat((cavity-.5)*1.5+.5);
-      float lobe=mix(1.,.3+1.4*cavityContrast,smoothstep(.08,.4,h)*(1.-.4*cloudLayer));
-      // Powder (Beer-Powder): thin sun-facing edges scatter little, so they are darker than the thicker cloud behind them.
-      float powder=mix(1.,sat(1.-exp(-d*7.)),.75*(1.-backlit));
-      // The cloud's own multiple scatter is paler than the beam, and a base is shaded blue-grey by the sky, not lit orange by it.
-      vec3 multipleColour=mix(sunColor,vec3(dot(sunColor,vec3(.3333))),.45);
-      float baseShade=1.-under*(.3+.35*dark);
+      float cavityContrast=sat((cavity-.5)*1.45+.5);
+      float lobe=mix(1.,.38+1.24*cavityContrast,smoothstep(.06,.36,h)*(1.-.38*cloudLayer));
       vec3 coolFill=slate*under*(.12+.14*dark);
-      float rim=1.-sat(d*1.3);
-      vec3 lining=liningColour*liningPhase*rim*exp(-tau*.5);
-      vec3 radiance=(sunColor*phase*exp(-tau)*powder+multipleColour*multiple*baseShade+fill+coolFill)*shoulder*lobe+lining;
+      float rim=smoothstep(.01,.22,d)*(1.-smoothstep(.20,.76,d));
+      vec3 lining=liningColour*liningPhase*rim*exp(-tau*.55);
+      vec3 radiance=(localSun*single+multipleColour*multiple*baseShade+fill+coolFill)*shoulder*lobe+lining;
       float stepT=exp(-sigma*ds);
       float absorbed=transmittance*(1.-stepT);
       light+=radiance*absorbed;

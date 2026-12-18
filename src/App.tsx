@@ -182,6 +182,7 @@ export function App() {
             camera={camera}
             onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
             onCrowns={(crowns) => setSettings({ ...settings, crowns })}
+            onCloudType={(cloudType) => setSettings({ ...settings, cloudType })}
             onCamera={updateCamera}
             onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
             onClose={() => setPanel(null)}

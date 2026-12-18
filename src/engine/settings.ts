@@ -7,7 +7,7 @@ import {
   type LightingRig,
   type Vec3,
 } from "./catalog";
-import { CUMULONIMBUS_SHELL_KM, resolveCloudSky } from "./cloudGenera";
+import { CUMULONIMBUS_SHELL_KM, resolveCloudSky, resolveManualCloudShell, type CloudTypeSelection } from "./cloudGenera";
 import type { UniformValues } from "./gl";
 import { mix, smoothstep } from "./mathUtil";
 
@@ -16,6 +16,7 @@ export interface SceneSettings {
   readonly lighting: LightingId;
   readonly seed: number;
   readonly crowns: CrownModel;
+  readonly cloudType: CloudTypeSelection;
   readonly relief: number;
   readonly erosion: number;
   readonly water: number;
@@ -42,7 +43,7 @@ export interface SceneSettings {
   readonly vignette: number;
 }
 
-export type AdjustableKey = Exclude<keyof SceneSettings, "landscape" | "lighting" | "seed" | "crowns">;
+export type AdjustableKey = Exclude<keyof SceneSettings, "landscape" | "lighting" | "seed" | "crowns" | "cloudType">;
 
 export interface SliderSpec {
   readonly key: AdjustableKey;
@@ -188,7 +189,7 @@ export function lightingDefaults(id: LightingId) {
 }
 
 export function defaultSettings(landscape: LandscapeId = "alpine", lighting: LightingId = "golden"): SceneSettings {
-  return { landscape, seed: DEFAULT_SEED, crowns: "solid", ...NEUTRAL_ADJUSTMENTS, ...lightingDefaults(lighting) };
+  return { landscape, seed: DEFAULT_SEED, crowns: "solid", cloudType: "auto", ...NEUTRAL_ADJUSTMENTS, ...lightingDefaults(lighting) };
 }
 
 export function withLighting(settings: SceneSettings, id: LightingId): SceneSettings {
@@ -318,7 +319,9 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     layer: weather.layer,
     tower: weather.tower,
     dark: weather.dark,
+    selected: settings.cloudType,
   });
+  const manualShell = resolveManualCloudShell(settings.cloudType);
   return {
     terrainKey,
     crowns: settings.crowns,
@@ -331,9 +334,9 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     haloStrength: rig.halo,
     haze,
     cloudLift: settings.cloudHeight,
-    condensationKm: weather.condensationKm,
-    cloudThicknessKm: mix(weather.thicknessKm, CUMULONIMBUS_SHELL_KM, sky.low.cumulonimbus),
-    cloudPeakShare: weather.peakShare,
+    condensationKm: manualShell ? manualShell.condensationKm : weather.condensationKm,
+    cloudThicknessKm: manualShell ? manualShell.thicknessKm : mix(weather.thicknessKm, CUMULONIMBUS_SHELL_KM, sky.low.cumulonimbus),
+    cloudPeakShare: manualShell ? manualShell.peakShare : weather.peakShare,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
     shading: {
       sunDir,

@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   CLOUD_GENERA,
+  CLOUD_GENUS_IDS,
   ambientReduction,
   directLight,
+  isCloudTypeSelection,
   limitCoverage,
   opticalDepth,
   resolveCloudSky,
+  resolveManualCloudShell,
   shadowSharpness,
   type CloudSkyInput,
 } from "./cloudGenera";
@@ -183,5 +186,57 @@ describe("a resolved sky", () => {
     expect(sky.coverage.cirrostratus).toBeGreaterThan(0);
     expect(sky.coverage.altostratus).toBe(0);
     expect(sky.sunDiffusion).toBe(0);
+  });
+});
+
+describe("manual cloud type selection", () => {
+  test("accepts auto and every WMO genus id, rejects unknown values", () => {
+    expect(isCloudTypeSelection("auto")).toBe(true);
+    for (const id of CLOUD_GENUS_IDS) expect(isCloudTypeSelection(id)).toBe(true);
+    expect(isCloudTypeSelection("unknown")).toBe(false);
+    expect(isCloudTypeSelection(null)).toBe(false);
+  });
+
+  test("selecting cirrus clears the low volume shell and clamps to cirrus range", () => {
+    const sky = resolveCloudSky({ ...STORM, selected: "cirrus", cover: 0.9 });
+    expect(sky.low.coverage).toBe(0);
+    expect(sky.coverage.cirrus).toBe(CLOUD_GENERA.cirrus.coverage[1]);
+    expect(sky.coverage.cumulonimbus).toBe(0);
+  });
+
+  test("selecting altostratus diffuses shadows and disables the low shell", () => {
+    const sky = resolveCloudSky({ ...FAIR_WEATHER, selected: "altostratus", cover: 0.5 });
+    expect(sky.low.coverage).toBe(0);
+    expect(sky.coverage.altostratus).toBe(CLOUD_GENERA.altostratus.coverage[0]);
+    expect(sky.sunDiffusion).toBeGreaterThan(0.7);
+  });
+
+  test("selecting cumulonimbus builds an anvil shell and clears dome veils", () => {
+    const sky = resolveCloudSky({ ...FAIR_WEATHER, selected: "cumulonimbus", cover: 0.65 });
+    expect(sky.low.cumulonimbus).toBe(1);
+    expect(sky.low.layer).toBe(0);
+    expect(sky.ice).toEqual([0, 0, 0]);
+    expect(sky.mid).toEqual([0, 0]);
+  });
+
+  test("selecting stratus forces full solid cover with no sky gap", () => {
+    const sky = resolveCloudSky({ ...FAIR_WEATHER, selected: "stratus", cover: 0.25 });
+    expect(sky.low.coverage).toBe(1);
+    expect(sky.low.solid).toBe(1);
+  });
+
+  test("zero cover leaves the sky clear even when a genus is selected", () => {
+    const sky = resolveCloudSky({ ...FAIR_WEATHER, selected: "nimbostratus", cover: 0 });
+    expect(sky.low.coverage).toBe(0);
+    expect(sky.coverage.nimbostratus).toBe(0);
+  });
+
+  test("manual shell geometry returns altitude profile only for volume genera", () => {
+    expect(resolveManualCloudShell("auto")).toBeNull();
+    expect(resolveManualCloudShell("cirrus")).toBeNull();
+    expect(resolveManualCloudShell("altocumulus")).toBeNull();
+    const cb = resolveManualCloudShell("cumulonimbus");
+    const st = resolveManualCloudShell("stratus");
+    expect(cb?.thicknessKm).toBeGreaterThan(st?.thicknessKm ?? 0);
   });
 });

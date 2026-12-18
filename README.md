@@ -22,7 +22,7 @@ Test switches in the page address: `?accum=f16|f32|u8` forces the accumulation f
 | Action | How |
 | --- | --- |
 | Look around | Drag in **Look** mode |
-| Move | Mouse wheel, or `W A S D` / arrows, `Q` `E` for height, `Shift` for speed |
+| Move | Mouse wheel, or `W A S D` (3D flight steering toward cursor) / arrows, `Q` `E` for height, `Shift` for speed |
 | Move the sun | Drag in **Sun** mode, or right-drag |
 | New landscape | Dice button or `N` (new seed) |
 | Fine-tune | **Adjust**: relief, erosion, water level, forest, flowers, snow, clouds, haze, film look, camera |

@@ -11,16 +11,21 @@ export const CLOUD_CONSTANTS = /* glsl */ `
 const float CLOUD_EXTINCTION=75.;
 // The sun light march stops once the optical depth toward the sun passes this: the beam is gone.
 const float CLOUD_SUN_DEPTH_CAP=40.;
+const int CLOUD_SUN_STEPS=6;
 const float CLOUD_FAR=MAX_DIST;
 // Weather map, cloud body, billow and wisp scales (km).
-const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.9, CLOUD_WISP_KM=.55;
+const float WEATHER_KM=30., CLOUD_SHAPE_KM=10., CLOUD_BILLOW_KM=1.25, CLOUD_WISP_KM=.42;
 // Cloud streets: the local weather map is this many times longer along the wind than across it. The wind is the cloud drift (renderer.ts).
 const float STREET_STRETCH=2.2;
 const vec2 CLOUD_WIND=vec2(.914,.406);
+// Downwind lean of cumulus turrets and stronger upper-level wind shear of a cumulonimbus anvil (km).
+const float CLOUD_WIND_SHEAR_KM=.42, CLOUD_ANVIL_SHEAR_KM=3.2;
+// Half-width (km) of Earth's curved shadow edge on clouds at twilight.
+const float CLOUD_EARTH_SHADOW_SOFT_KM=1.4;
 // Tower height of a fair-weather cumulus field; presets with a larger cloudTower grow taller clouds, smaller ones flat layers.
 const float FAIR_WEATHER_TOWER=.4;
-// Edge erosion: a fine octave (km) bites ragged tendrils into thin cloud. It fades out as a pixel (km) spans several of its texels.
-const float CLOUD_MICRO_KM=.15, CLOUD_MICRO_FADE_NEAR=.002, CLOUD_MICRO_FADE_FAR=.008, CLOUD_EDGE_ERODE=.55;
+// Edge erosion: a fine octave (km) sculpts turbulent rims into thin cloud. It fades out as a pixel (km) spans several of its texels.
+const float CLOUD_MICRO_KM=.16, CLOUD_MICRO_FADE_NEAR=.003, CLOUD_MICRO_FADE_FAR=.012, CLOUD_EDGE_ERODE=.34;
 // Cloud base: the layer's bottom edge sits this share of the shell up, so virga can hang below it; its undulation, and the virga columns (km).
 const float CLOUD_BASE_RISE=.05, CLOUD_VIRGA_KM=.7;
 // Terrain: ridges up to CLOUD_RIDGE_REACH_KM below the base lift it by CLOUD_RIDGE_LIFT of the shell. Cloud thins within

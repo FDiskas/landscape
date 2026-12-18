@@ -1,5 +1,6 @@
 import { clampAltitude, clampPitch, defaultCamera, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, LANDSCAPES, LIGHTING, type CrownModel, type LandscapeId, type LightingId } from "../engine/catalog";
+import { isCloudTypeSelection } from "../engine/cloudGenera";
 import { clampSeed, defaultSettings, type SceneSettings } from "../engine/settings";
 
 export interface ViewState {
@@ -40,7 +41,12 @@ export function readViewState(hash: string): ViewState {
   const lighting = params.get("lighting");
   const base = defaultSettings(isLandscape(landscape) ? landscape : undefined, isLighting(lighting) ? lighting : undefined);
   const crowns = params.get("crowns");
-  const settings = { ...readNumbers(params, base, ""), crowns: isCrownModel(crowns) ? crowns : base.crowns };
+  const cloudType = params.get("cloudType");
+  const settings = {
+    ...readNumbers(params, base, ""),
+    crowns: isCrownModel(crowns) ? crowns : base.crowns,
+    cloudType: isCloudTypeSelection(cloudType) ? cloudType : base.cloudType,
+  };
   const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
   return {
     settings: { ...settings, seed: clampSeed(settings.seed) },

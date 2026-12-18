@@ -1,0 +1,248 @@
+import { describe, expect, test } from "bun:test";
+import { DEG, MIN_ALTITUDE_KM, clampAltitude, type CameraState } from "./camera";
+import {
+  BOOST_SPEED_SCALE,
+  MAX_PITCH_RATE_RAD_PER_SEC,
+  MAX_SPEED_ALTITUDE_KM,
+  MAX_YAW_RATE_RAD_PER_SEC,
+  STEERING_DEADZONE,
+  computeSteeringRates,
+  normalizeCursorOffset,
+  stepCameraFlight,
+  type FlightControls,
+  type ViewportRect,
+} from "./cameraFlight";
+
+const VIEWPORT: ViewportRect = { left: 100, top: 50, width: 800, height: 400 };
+
+const LEVEL_CAMERA: CameraState = {
+  x: 0,
+  z: 0,
+  altitude: 0.5,
+  yaw: 0,
+  pitch: 0,
+  fov: 55,
+};
+
+const IDLE_CONTROLS: FlightControls = {
+  forward: 0,
+  strafe: 0,
+  climb: 0,
+  speedScale: 1,
+  steering: null,
+};
+
+const flatGround = () => 0;
+
+describe("normalizeCursorOffset", () => {
+  test("maps the viewport center to zero offset", () => {
+    expect(normalizeCursorOffset({ x: 500, y: 250 }, VIEWPORT)).toEqual({ x: 0, y: 0 });
+  });
+
+  test("maps the right and top edges to +1", () => {
+    expect(normalizeCursorOffset({ x: 900, y: 50 }, VIEWPORT)).toEqual({ x: 1, y: 1 });
+  });
+
+  test("maps the left and bottom edges to -1", () => {
+    expect(normalizeCursorOffset({ x: 100, y: 450 }, VIEWPORT)).toEqual({ x: -1, y: -1 });
+  });
+
+  test("clamps pointer positions outside the viewport to [-1, 1]", () => {
+    expect(normalizeCursorOffset({ x: 1400, y: -200 }, VIEWPORT)).toEqual({ x: 1, y: 1 });
+    expect(normalizeCursorOffset({ x: -50, y: 900 }, VIEWPORT)).toEqual({ x: -1, y: -1 });
+  });
+
+  test("returns null for degenerate viewport dimensions", () => {
+    expect(normalizeCursorOffset({ x: 0, y: 0 }, { left: 0, top: 0, width: 0, height: 400 })).toBeNull();
+    expect(normalizeCursorOffset({ x: 0, y: 0 }, { left: 0, top: 0, width: 800, height: -10 })).toBeNull();
+  });
+});
+
+describe("computeSteeringRates", () => {
+  test("returns zero rates when cursor offset is null", () => {
+    expect(computeSteeringRates(null)).toEqual({ yawRate: 0, pitchRate: 0 });
+  });
+
+  test("returns zero rates inside the center deadzone", () => {
+    const inside = STEERING_DEADZONE * 0.5;
+    expect(computeSteeringRates({ x: inside, y: inside })).toEqual({ yawRate: 0, pitchRate: 0 });
+  });
+
+  test("returns zero rates right on the deadzone boundary", () => {
+    expect(computeSteeringRates({ x: STEERING_DEADZONE, y: 0 })).toEqual({ yawRate: 0, pitchRate: 0 });
+  });
+
+  test("steers right at maximum yaw rate on the right edge", () => {
+    const rates = computeSteeringRates({ x: 1, y: 0 });
+    expect(rates.yawRate).toBeCloseTo(MAX_YAW_RATE_RAD_PER_SEC, 6);
+    expect(rates.pitchRate).toBe(0);
+  });
+
+  test("steers left with negative yaw rate on the left edge", () => {
+    const rates = computeSteeringRates({ x: -1, y: 0 });
+    expect(rates.yawRate).toBeCloseTo(-MAX_YAW_RATE_RAD_PER_SEC, 6);
+  });
+
+  test("pitches up at maximum pitch rate on the top edge", () => {
+    const rates = computeSteeringRates({ x: 0, y: 1 });
+    expect(rates.pitchRate).toBeCloseTo(MAX_PITCH_RATE_RAD_PER_SEC, 6);
+    expect(rates.yawRate).toBe(0);
+  });
+
+  test("pitches down with negative pitch rate on the bottom edge", () => {
+    const rates = computeSteeringRates({ x: 0, y: -1 });
+    expect(rates.pitchRate).toBeCloseTo(-MAX_PITCH_RATE_RAD_PER_SEC, 6);
+  });
+
+  test("clamps diagonal corners to the circular speed cap", () => {
+    const corner = computeSteeringRates({ x: 1, y: 1 });
+    expect(corner.yawRate).toBeCloseTo(MAX_YAW_RATE_RAD_PER_SEC * Math.SQRT1_2, 6);
+    expect(corner.pitchRate).toBeCloseTo(MAX_PITCH_RATE_RAD_PER_SEC * Math.SQRT1_2, 6);
+  });
+
+  test("increases turn rate smoothly as the cursor moves farther from center", () => {
+    const near = computeSteeringRates({ x: 0.3, y: 0 }).yawRate;
+    const far = computeSteeringRates({ x: 0.7, y: 0 }).yawRate;
+    expect(near).toBeGreaterThan(0);
+    expect(far).toBeGreaterThan(near);
+  });
+});
+
+describe("stepCameraFlight", () => {
+  test("leaves the camera unchanged when deltaSeconds is zero or negative", () => {
+    const controls: FlightControls = { ...IDLE_CONTROLS, forward: 1, steering: { x: 1, y: 1 } };
+    expect(stepCameraFlight(LEVEL_CAMERA, controls, { deltaSeconds: 0, surfaceLevel: flatGround })).toEqual(LEVEL_CAMERA);
+    expect(stepCameraFlight(LEVEL_CAMERA, controls, { deltaSeconds: -0.1, surfaceLevel: flatGround })).toEqual(LEVEL_CAMERA);
+  });
+
+  test("moves straight forward along +z when level at yaw zero", () => {
+    const next = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.z).toBeGreaterThan(0);
+    expect(next.x).toBeCloseTo(0, 6);
+    expect(next.altitude).toBeCloseTo(LEVEL_CAMERA.altitude, 6);
+  });
+
+  test("climbs when flying forward with positive pitch", () => {
+    const pitchedUp: CameraState = { ...LEVEL_CAMERA, pitch: 30 * DEG };
+    const next = stepCameraFlight(pitchedUp, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.altitude).toBeGreaterThan(pitchedUp.altitude);
+    expect(next.z).toBeGreaterThan(0);
+  });
+
+  test("dives when flying forward with negative pitch and stops above ground", () => {
+    const lowDiving: CameraState = { ...LEVEL_CAMERA, altitude: 0.05, pitch: -45 * DEG };
+    const next = stepCameraFlight(lowDiving, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 1, surfaceLevel: flatGround });
+    expect(next.altitude).toBe(MIN_ALTITUDE_KM);
+  });
+
+  test("descends when flying backward with positive pitch", () => {
+    const pitchedUp: CameraState = { ...LEVEL_CAMERA, pitch: 30 * DEG };
+    const next = stepCameraFlight(pitchedUp, { ...IDLE_CONTROLS, forward: -1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.altitude).toBeLessThan(pitchedUp.altitude);
+    expect(next.z).toBeLessThan(0);
+  });
+
+  test("climbs when flying backward while pointing downward", () => {
+    const pitchedDown: CameraState = { ...LEVEL_CAMERA, pitch: -30 * DEG };
+    const next = stepCameraFlight(pitchedDown, { ...IDLE_CONTROLS, forward: -1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.altitude).toBeGreaterThan(pitchedDown.altitude);
+    expect(next.z).toBeLessThan(0);
+  });
+
+  test("climbs without an upper altitude limit when backing up while pointing downward", () => {
+    const highDownward: CameraState = { ...LEVEL_CAMERA, altitude: 10, pitch: -45 * DEG };
+    const next = stepCameraFlight(highDownward, { ...IDLE_CONTROLS, forward: -1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.altitude).toBeGreaterThan(10);
+  });
+
+  test("strafes right along +x without changing altitude on flat ground", () => {
+    const next = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, strafe: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(next.x).toBeGreaterThan(0);
+    expect(next.z).toBeCloseTo(0, 6);
+    expect(next.altitude).toBeCloseTo(LEVEL_CAMERA.altitude, 6);
+  });
+
+  test("normalizes diagonal forward and strafe input to match single-axis distance", () => {
+    const straight = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    const diagonal = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1, strafe: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(Math.hypot(diagonal.x, diagonal.z)).toBeCloseTo(straight.z, 6);
+  });
+
+  test("steers yaw rightward and curves flight toward the cursor", () => {
+    const next = stepCameraFlight(
+      LEVEL_CAMERA,
+      { ...IDLE_CONTROLS, forward: 1, steering: { x: 0.8, y: 0 } },
+      { deltaSeconds: 0.25, surfaceLevel: flatGround },
+    );
+    expect(next.yaw).toBeGreaterThan(0);
+    expect(next.x).toBeGreaterThan(0);
+    expect(next.z).toBeGreaterThan(0);
+  });
+
+  test("pitches upward and climbs when the cursor is above center", () => {
+    const next = stepCameraFlight(
+      LEVEL_CAMERA,
+      { ...IDLE_CONTROLS, forward: 1, steering: { x: 0, y: 0.8 } },
+      { deltaSeconds: 0.25, surfaceLevel: flatGround },
+    );
+    expect(next.pitch).toBeGreaterThan(0);
+    expect(next.altitude).toBeGreaterThan(LEVEL_CAMERA.altitude);
+  });
+
+  test("clamps pitch within camera limits during sustained upward steering", () => {
+    const nearTop: CameraState = { ...LEVEL_CAMERA, pitch: 79 * DEG };
+    const next = stepCameraFlight(
+      nearTop,
+      { ...IDLE_CONTROLS, forward: 1, steering: { x: 0, y: 1 } },
+      { deltaSeconds: 1, surfaceLevel: flatGround },
+    );
+    expect(next.pitch).toBeCloseTo(80 * DEG, 6);
+  });
+
+  test("preserves world height when flying level over a dropping valley", () => {
+    const valley = (_x: number, z: number) => (z > 0.1 ? 0.2 : 0.8);
+    const next = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.5, surfaceLevel: valley });
+    const startWorldY = valley(LEVEL_CAMERA.x, LEVEL_CAMERA.z) + LEVEL_CAMERA.altitude;
+    const endWorldY = valley(next.x, next.z) + next.altitude;
+    expect(endWorldY).toBeCloseTo(startWorldY, 6);
+  });
+
+  test("clamps altitude safely above a steeply rising ridge", () => {
+    const cliff = (_x: number, z: number) => (z > 0.1 ? 2.5 : 0);
+    const next = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.5, surfaceLevel: cliff });
+    expect(next.altitude).toBe(MIN_ALTITUDE_KM);
+  });
+
+  test("allows manual climb past former ceiling and stops descent at minimum altitude", () => {
+    const highCamera: CameraState = { ...LEVEL_CAMERA, altitude: 5 };
+    const climbed = stepCameraFlight(highCamera, { ...IDLE_CONTROLS, climb: 1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    const lowCamera: CameraState = { ...LEVEL_CAMERA, altitude: MIN_ALTITUDE_KM };
+    const descended = stepCameraFlight(lowCamera, { ...IDLE_CONTROLS, climb: -1 }, { deltaSeconds: 0.5, surfaceLevel: flatGround });
+    expect(climbed.altitude).toBeGreaterThan(5);
+    expect(descended.altitude).toBe(MIN_ALTITUDE_KM);
+  });
+
+  test("caps speed scaling above high altitude so flight remains controllable", () => {
+    const atCap: CameraState = { ...LEVEL_CAMERA, altitude: MAX_SPEED_ALTITUDE_KM };
+    const farAboveCap: CameraState = { ...LEVEL_CAMERA, altitude: MAX_SPEED_ALTITUDE_KM * 10 };
+    const stepAtCap = stepCameraFlight(atCap, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.25, surfaceLevel: flatGround });
+    const stepFarAbove = stepCameraFlight(farAboveCap, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.25, surfaceLevel: flatGround });
+    expect(stepFarAbove.z).toBeCloseTo(stepAtCap.z, 6);
+  });
+
+  test("clampAltitude preserves high altitudes and enforces the ground floor", () => {
+    expect(clampAltitude(25)).toBe(25);
+    expect(clampAltitude(-1)).toBe(MIN_ALTITUDE_KM);
+    expect(clampAltitude(Number.NaN)).toBe(MIN_ALTITUDE_KM);
+  });
+
+  test("multiplies travel distance by speedScale when boosted", () => {
+    const normal = stepCameraFlight(LEVEL_CAMERA, { ...IDLE_CONTROLS, forward: 1 }, { deltaSeconds: 0.25, surfaceLevel: flatGround });
+    const boosted = stepCameraFlight(
+      LEVEL_CAMERA,
+      { ...IDLE_CONTROLS, forward: 1, speedScale: BOOST_SPEED_SCALE },
+      { deltaSeconds: 0.25, surfaceLevel: flatGround },
+    );
+    expect(boosted.z).toBeCloseTo(normal.z * BOOST_SPEED_SCALE, 6);
+  });
+});

@@ -20,7 +20,6 @@ export interface CameraBasis {
 
 export const DEG = Math.PI / 180;
 export const MIN_ALTITUDE_KM = 0.004;
-export const MAX_ALTITUDE_KM = 3;
 const MAX_PITCH = 80 * DEG;
 const YAW_VARIATION = 12 * DEG;
 
@@ -42,7 +41,7 @@ export function clampPitch(pitch: number): number {
 }
 
 export function clampAltitude(altitude: number): number {
-  return Math.max(MIN_ALTITUDE_KM, Math.min(MAX_ALTITUDE_KM, altitude));
+  return Number.isFinite(altitude) ? Math.max(MIN_ALTITUDE_KM, altitude) : MIN_ALTITUDE_KM;
 }
 
 export function cameraBasis(camera: CameraState, surfaceY: number): CameraBasis {

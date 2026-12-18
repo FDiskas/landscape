@@ -16,7 +16,7 @@ function decimalsOf(step: number): number {
 }
 
 export function Slider({ label, min, max, step, value, unit = "", format, onChange }: SliderProps) {
-  const fill = ((value - min) / (max - min)) * 100;
+  const fill = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   const shown = format ? format(value) : `${value.toFixed(decimalsOf(step))}${unit}`;
   return (
     <label className="slider">

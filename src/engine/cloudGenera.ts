@@ -12,6 +12,8 @@ export type CloudGenusId =
   | "stratocumulus" | "stratus" | "nimbostratus"
   | "cumulus" | "cumulonimbus";
 
+export type CloudTypeSelection = "auto" | CloudGenusId;
+
 export type CloudLevel = "high" | "mid" | "low" | "vertical";
 export type CloudComposition = "ice" | "mixed" | "water";
 /** A dome genus is a veil in the sky shader; a shell genus is marched as a volume in the cloud layer. */
@@ -19,6 +21,8 @@ export type CloudRenderPath = "dome" | "shell";
 
 export interface CloudGenus {
   readonly code: string;
+  readonly name: string;
+  readonly summary: string;
   readonly level: CloudLevel;
   readonly composition: CloudComposition;
   readonly renderPath: CloudRenderPath;
@@ -42,48 +46,62 @@ export interface CloudGenus {
 
 export const CLOUD_GENERA: Readonly<Record<CloudGenusId, CloudGenus>> = {
   cirrus: {
-    code: "Ci", level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
+    code: "Ci", name: "Cirrus", summary: "6–12 km · fibrous ice streaks, no shadow",
+    level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
     extinction: 0.05, thicknessKm: 1.5, coverage: [0, 0.55], uniformSheet: false, castsShadow: false, darkensAmbient: false,
   },
   cirrocumulus: {
-    code: "Cc", level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
+    code: "Cc", name: "Cirrocumulus", summary: "6–12 km · rippled ice wavelets",
+    level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
     extinction: 0.08, thicknessKm: 0.5, coverage: [0, 0.5], uniformSheet: false, castsShadow: false, darkensAmbient: false,
   },
   cirrostratus: {
-    code: "Cs", level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
+    code: "Cs", name: "Cirrostratus", summary: "6–12 km · thin ice veil, 22° halo",
+    level: "high", composition: "ice", renderPath: "dome", baseKm: [6, 12],
     extinction: 0.12, thicknessKm: 1, coverage: [0, 1], uniformSheet: true, castsShadow: true, darkensAmbient: true,
   },
   altocumulus: {
-    code: "Ac", level: "mid", composition: "mixed", renderPath: "dome", baseKm: [2, 6],
+    code: "Ac", name: "Altocumulus", summary: "2–6 km · shaded mid-level cellular rolls",
+    level: "mid", composition: "mixed", renderPath: "dome", baseKm: [2, 6],
     extinction: 2.5, thicknessKm: 0.6, coverage: [0, 0.9], uniformSheet: false, castsShadow: true, darkensAmbient: false,
   },
   altostratus: {
-    code: "As", level: "mid", composition: "mixed", renderPath: "dome", baseKm: [2, 6],
+    code: "As", name: "Altostratus", summary: "2–6 km · grey sheet, diffused sun",
+    level: "mid", composition: "mixed", renderPath: "dome", baseKm: [2, 6],
     extinction: 2.5, thicknessKm: 0.8, coverage: [0.75, 1], uniformSheet: true, castsShadow: true, darkensAmbient: true,
   },
   stratocumulus: {
-    code: "Sc", level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
+    code: "Sc", name: "Stratocumulus", summary: "0–2 km · lumpy low rolls with sky gaps",
+    level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
     extinction: 75, thicknessKm: 0.6, coverage: [0.25, 1], uniformSheet: false, castsShadow: true, darkensAmbient: false,
   },
   stratus: {
-    code: "St", level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
+    code: "St", name: "Stratus", summary: "0–2 km · uniform low grey layer",
+    level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
     extinction: 30, thicknessKm: 0.3, coverage: [1, 1], uniformSheet: true, castsShadow: true, darkensAmbient: true,
   },
   nimbostratus: {
-    code: "Ns", level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
+    code: "Ns", name: "Nimbostratus", summary: "0–2 km · thick dark rain deck",
+    level: "low", composition: "water", renderPath: "shell", baseKm: [0, 2],
     extinction: 160, thicknessKm: 2, coverage: [1, 1], uniformSheet: true, castsShadow: true, darkensAmbient: true,
   },
   cumulus: {
-    code: "Cu", level: "vertical", composition: "water", renderPath: "shell", baseKm: [0.5, 2], topKm: [1, 5],
+    code: "Cu", name: "Cumulus", summary: "0.5–5 km · flat bases, cauliflower tops",
+    level: "vertical", composition: "water", renderPath: "shell", baseKm: [0.5, 2], topKm: [1, 5],
     extinction: 75, thicknessKm: 1.5, coverage: [0.03, 0.6], uniformSheet: false, castsShadow: true, darkensAmbient: false,
   },
   cumulonimbus: {
-    code: "Cb", level: "vertical", composition: "mixed", renderPath: "shell", baseKm: [0.5, 2], topKm: [12, 16],
+    code: "Cb", name: "Cumulonimbus", summary: "0.5–16 km · storm towers and ice anvil",
+    level: "vertical", composition: "mixed", renderPath: "shell", baseKm: [0.5, 2], topKm: [12, 16],
     extinction: 120, thicknessKm: 5, coverage: [0.25, 0.7], uniformSheet: false, castsShadow: true, darkensAmbient: true,
   },
 };
 
-const GENUS_IDS = Object.keys(CLOUD_GENERA) as CloudGenusId[];
+export const CLOUD_GENUS_IDS = Object.keys(CLOUD_GENERA) as CloudGenusId[];
+
+export function isCloudTypeSelection(value: string | null): value is CloudTypeSelection {
+  return value === "auto" || (value !== null && Object.hasOwn(CLOUD_GENERA, value));
+}
 
 /** The extinction the volume shader is tuned for (1/km); a shell genus scales it. */
 export const SHELL_EXTINCTION_PER_KM = 75;
@@ -136,6 +154,24 @@ export interface CloudSkyInput {
   readonly layer: number;
   readonly tower: number;
   readonly dark: number;
+  /** Explicit genus override, or `"auto"` to follow preset weather and sliders. */
+  readonly selected?: CloudTypeSelection;
+}
+
+/** Vertical placement of a manually selected volume genus. */
+export interface CloudShellGeometry {
+  readonly condensationKm: number;
+  readonly thicknessKm: number;
+  readonly peakShare: number;
+}
+
+interface ShellGenusProfile extends CloudShellGeometry {
+  readonly layer: number;
+  readonly tower: number;
+  readonly towerShift: number;
+  readonly dark: number;
+  readonly solid: number;
+  readonly cumulonimbus: number;
 }
 
 /** The shell layer, as the volume shader reads it. */
@@ -169,7 +205,45 @@ export interface CloudSky {
 const LOW_GENERA = ["cumulus", "stratocumulus", "stratus", "nimbostratus", "cumulonimbus"] as const satisfies readonly CloudGenusId[];
 type LowGenusId = (typeof LOW_GENERA)[number];
 
+const SHELL_GENUS_PROFILES: Readonly<Record<LowGenusId, ShellGenusProfile>> = {
+  cumulus: {
+    layer: 0, tower: 0.42, towerShift: 0.14, dark: 0.25, solid: 0, cumulonimbus: 0,
+    condensationKm: 1.1, thicknessKm: 2.3, peakShare: 0.72,
+  },
+  stratocumulus: {
+    layer: 0.62, tower: 0.12, towerShift: -0.1, dark: 0.45, solid: 0, cumulonimbus: 0,
+    condensationKm: 0.85, thicknessKm: 1.1, peakShare: 0.64,
+  },
+  stratus: {
+    layer: 1, tower: 0, towerShift: -0.3, dark: 0.52, solid: 1, cumulonimbus: 0,
+    condensationKm: 0.35, thicknessKm: 0.55, peakShare: 0.55,
+  },
+  nimbostratus: {
+    layer: 1, tower: 0, towerShift: -0.3, dark: 0.92, solid: 1, cumulonimbus: 0,
+    condensationKm: 0.45, thicknessKm: 2.1, peakShare: 0.58,
+  },
+  cumulonimbus: {
+    layer: 0, tower: 0.95, towerShift: 0.12, dark: 0.95, solid: 0, cumulonimbus: 1,
+    condensationKm: 0.65, thicknessKm: CUMULONIMBUS_SHELL_KM, peakShare: 0.65,
+  },
+};
+
+const EMPTY_LOW_CLOUD: LowCloud = {
+  coverage: 0, layer: 0, tower: 0, towerShift: 0, dark: 0, solid: 0, density: 1, cumulonimbus: 0,
+};
+
 const FAIR_WEATHER_COVER_GAIN = 0.85;
+
+function isLowGenusId(id: CloudGenusId): id is LowGenusId {
+  return CLOUD_GENERA[id].renderPath === "shell";
+}
+
+/** Vertical shell geometry when the user picks a specific volume genus, or null for auto/dome skies. */
+export function resolveManualCloudShell(selected: CloudTypeSelection): CloudShellGeometry | null {
+  if (selected === "auto" || !isLowGenusId(selected)) return null;
+  const { condensationKm, thicknessKm, peakShare } = SHELL_GENUS_PROFILES[selected];
+  return { condensationKm, thicknessKm, peakShare };
+}
 
 /**
  * Cover-driven part of the low layer's form: a heavy sky becomes a deck of dark thick bases, a sparse one small puffs.
@@ -188,8 +262,15 @@ function lowForm(input: CloudSkyInput, cumulonimbus: number) {
 
 const cumulonimbusWeight = (tower: number, cover: number) => smoothstep(0.6, 0.9, tower) * smoothstep(0.5, 0.8, cover);
 
+interface LowWeightInput {
+  readonly layer: number;
+  readonly dark: number;
+  readonly cover: number;
+  readonly cumulonimbus: number;
+}
+
 /** Which low genus the weather makes, as weights that sum to 1. */
-function lowWeights(layer: number, dark: number, cover: number, cumulonimbus: number): Record<LowGenusId, number> {
+function lowWeights({ layer, dark, cover, cumulonimbus }: LowWeightInput): Record<LowGenusId, number> {
   const rest = 1 - cumulonimbus;
   const nimbostratus = smoothstep(0.85, 1, layer) * smoothstep(0.8, 0.95, cover) * smoothstep(0.4, 0.6, dark) * rest;
   const stratus = smoothstep(0.75, 1, layer) * (rest - nimbostratus);
@@ -201,14 +282,45 @@ function lowWeights(layer: number, dark: number, cover: number, cumulonimbus: nu
 const weighted = (weights: Record<LowGenusId, number>, valueOf: (genus: CloudGenus) => number) =>
   LOW_GENERA.reduce((sum, id) => sum + weights[id] * valueOf(CLOUD_GENERA[id]), 0);
 
-/**
- * The cloud of each genus the weather makes, with every invalid combination clamped away: ice cloud never closes
- * the sky, a stratus deck never has a gap, a high veil never carries more opacity than its optical depth allows.
- */
-export function resolveCloudSky(input: CloudSkyInput): CloudSky {
+function buildCloudSky(coverage: Record<CloudGenusId, number>, low: LowCloud): CloudSky {
+  const sunDiffusion = CLOUD_GENUS_IDS.reduce((sum, id) => sum + coverage[id] * (1 - shadowSharpness(CLOUD_GENERA[id])), 0);
+  const ambientCut = CLOUD_GENUS_IDS.reduce((sum, id) => sum + coverage[id] * ambientReduction(CLOUD_GENERA[id]), 0);
+  return {
+    coverage,
+    low,
+    ice: [coverage.cirrus, coverage.cirrocumulus, coverage.cirrostratus],
+    mid: [coverage.altocumulus, coverage.altostratus],
+    sunDiffusion: clamp(sunDiffusion, 0, 1),
+    ambientCut: clamp(ambientCut, 0, AMBIENT_CUT_MAX),
+  };
+}
+
+function resolveManualCloudSky(selected: CloudGenusId, requestedCover: number): CloudSky {
+  const genus = CLOUD_GENERA[selected];
+  const clampedCover = limitCoverage(genus, requestedCover);
+  const coverage = Object.fromEntries(
+    CLOUD_GENUS_IDS.map((id) => [id, id === selected ? clampedCover : 0]),
+  ) as Record<CloudGenusId, number>;
+  if (!isLowGenusId(selected) || clampedCover <= 0) {
+    return buildCloudSky(coverage, EMPTY_LOW_CLOUD);
+  }
+  const profile = SHELL_GENUS_PROFILES[selected];
+  return buildCloudSky(coverage, {
+    coverage: clampedCover,
+    layer: profile.layer,
+    tower: profile.tower,
+    towerShift: profile.towerShift,
+    dark: profile.dark,
+    solid: profile.solid,
+    density: shellExtinctionScale(genus),
+    cumulonimbus: profile.cumulonimbus,
+  });
+}
+
+function resolveAutoCloudSky(input: CloudSkyInput): CloudSky {
   const cumulonimbus = cumulonimbusWeight(input.tower, input.cover);
   const form = lowForm(input, cumulonimbus);
-  const weights = lowWeights(form.layer, form.dark, input.cover, cumulonimbus);
+  const weights = lowWeights({ layer: form.layer, dark: form.dark, cover: input.cover, cumulonimbus });
   const lowCoverage = input.cover <= PRESENCE
     ? 0
     : clamp(input.cover, weighted(weights, (genus) => genus.coverage[0]), weighted(weights, (genus) => genus.coverage[1]));
@@ -228,24 +340,25 @@ export function resolveCloudSky(input: CloudSkyInput): CloudSky {
     cumulonimbus: lowCoverage * weights.cumulonimbus,
   } satisfies Record<CloudGenusId, number>;
 
-  const sunDiffusion = GENUS_IDS.reduce((sum, id) => sum + coverage[id] * (1 - shadowSharpness(CLOUD_GENERA[id])), 0);
-  const ambientCut = GENUS_IDS.reduce((sum, id) => sum + coverage[id] * ambientReduction(CLOUD_GENERA[id]), 0);
+  return buildCloudSky(coverage, {
+    coverage: lowCoverage,
+    layer: form.layer,
+    tower: input.tower,
+    towerShift: form.towerShift,
+    dark: form.dark,
+    solid: weights.stratus + weights.nimbostratus,
+    density: weighted(weights, shellExtinctionScale),
+    cumulonimbus: weights.cumulonimbus,
+  });
+}
 
-  return {
-    coverage,
-    low: {
-      coverage: lowCoverage,
-      layer: form.layer,
-      tower: input.tower,
-      towerShift: form.towerShift,
-      dark: form.dark,
-      solid: weights.stratus + weights.nimbostratus,
-      density: weighted(weights, shellExtinctionScale),
-      cumulonimbus: weights.cumulonimbus,
-    },
-    ice: [coverage.cirrus, coverage.cirrocumulus, coverage.cirrostratus],
-    mid: [coverage.altocumulus, coverage.altostratus],
-    sunDiffusion: clamp(sunDiffusion, 0, 1),
-    ambientCut: clamp(ambientCut, 0, AMBIENT_CUT_MAX),
-  };
+/**
+ * The cloud of each genus the weather makes, with every invalid combination clamped away: ice cloud never closes
+ * the sky, a stratus deck never has a gap, a high veil never carries more opacity than its optical depth allows.
+ */
+export function resolveCloudSky(input: CloudSkyInput): CloudSky {
+  if (input.selected && input.selected !== "auto") {
+    return resolveManualCloudSky(input.selected, input.cover);
+  }
+  return resolveAutoCloudSky(input);
 }

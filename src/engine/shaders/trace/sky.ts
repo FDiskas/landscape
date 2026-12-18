@@ -31,28 +31,44 @@ float skyCover(float field,float cover){
 
 vec2 acrossWind(vec2 dome){return vec2(dot(dome,CLOUD_WIND),dot(dome,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));}
 
-/** Cirrus: ice streaks, long along the wind, narrow across it, bent into hooks by a slow warp. */
+/**
+ * Direct sunlight reaching a cloud at altitudeKm: lower air reddens and dims a low sun more than high air,
+ * and once the sun dips below the horizon Earth's curved shadow rises from the ground upward while high clouds stay lit.
+ */
+vec3 cloudSunAt(float altitudeKm){
+  float low=1.-smoothstep(.04,.26,sunDir.y);
+  float dip=sunDir.y<0.?.5*EARTH_RADIUS*sunDir.y*sunDir.y:0.;
+  float earthShadow=smoothstep(-CLOUD_EARTH_SHADOW_SOFT_KM,CLOUD_EARTH_SHADOW_SOFT_KM,altitudeKm-dip);
+  float dAlt=clamp((altitudeKm-2.)*.22,-.35,1.);
+  vec3 tint=mix(vec3(1),max(vec3(.45),vec3(1.+.10*dAlt,1.+.22*dAlt,1.+.34*dAlt)),low*.65);
+  return sunColor*tint*earthShadow;
+}
+
+/** Cirrus: mare's-tail ice filaments in curved clusters along the wind, with clear sky between groups. */
 float cirrusDepth(vec3 rd){
   if(cloudIce.x<=0.||rd.y<=0.)return 0.;
   float lift=domeLift(rd,CIRRUS_KM);
   vec2 streak=acrossWind(rd.xz/lift+cloudShift*.05);
   float fp=pixelAngle/(lift*lift);
-  vec2 q=streak*vec2(.03,.11);
-  q+=(planarNoise(q*.4,1.,.41,fp*.1).rg-.5)*vec2(.05,.22);
-  float wisp=planarNoise(q,1.,.83,fp*.08).r*.6+planarNoise(q*vec2(2.2,3.4),1.,.29,fp*.25).g*.4;
-  return skyCover(wisp,cloudIce.x)*(.4+.6*wisp)*CIRRUS_TAU*veilSlant(rd)*smoothstep(0.,.18,rd.y);
+  float group=planarNoise(streak*vec2(.009,.022)+vec2(1.7,4.3),1.,.19,fp*.05).r;
+  vec2 q=streak*vec2(.024,.115);
+  q+=(planarNoise(q*.36,1.,.41,fp*.1).rg-.5)*vec2(.14,.36);
+  float wisp=planarNoise(q,1.,.83,fp*.08).r*.58+planarNoise(q*vec2(2.4,3.8),1.,.29,fp*.25).g*.42;
+  float field=group*.45+wisp*.55;
+  return skyCover(field,cloudIce.x)*smoothstep(.36,.78,wisp)*CIRRUS_TAU*veilSlant(rd)*smoothstep(0.,.16,rd.y);
 }
 
-/** Cirrocumulus: small ripples in patches, with open sky between the patches. */
+/** Cirrocumulus: small mackerel-sky ripples in undulating bands, with open sky between patches. */
 float cirrocumulusDepth(vec3 rd){
   if(cloudIce.y<=0.||rd.y<=0.)return 0.;
   float lift=domeLift(rd,CIRROCUMULUS_KM);
   vec2 dome=rd.xz/lift+cloudShift*.06;
-  vec2 rows=acrossWind(dome)*vec2(.8,2.6);
+  vec2 rows=acrossWind(dome)*vec2(.75,2.7);
   float fp=pixelAngle/(lift*lift);
-  float ripples=planarNoise(rows*.6,1.,.52,fp*.2).g*.6+planarNoise(rows*1.7+vec2(3.1,1.3),1.,.66,fp*.4).b*.4;
-  float clump=planarNoise(dome*.04,1.,.35,fp*.1).r;
-  return skyCover(clump,cloudIce.y)*smoothstep(.42,.66,ripples)*CIRROCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.18,rd.y);
+  rows+=(planarNoise(rows*.12,1.,.27,fp*.1).rg-.5)*.45;
+  float ripples=planarNoise(rows*.62,1.,.52,fp*.2).g*.58+planarNoise(rows*1.85+vec2(3.1,1.3),1.,.66,fp*.4).b*.42;
+  float clump=planarNoise(dome*.038,1.,.35,fp*.1).r;
+  return skyCover(clump,cloudIce.y)*smoothstep(.40,.67,ripples)*CIRROCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.16,rd.y);
 }
 
 /** Cirrostratus: a smooth veil of faint fibres. It thins into gaps while its cover is under 1 and never gets thicker than its optical depth. */
@@ -66,30 +82,31 @@ float cirrostratusDepth(vec3 rd){
   return skyCover(extent,cloudIce.z)*(.7+.3*fibre)*CIRROSTRATUS_TAU*veilSlant(rd)*smoothstep(0.,.1,rd.y);
 }
 
-/** Altocumulus: rows of cells across the wind with narrow clear gaps between them. */
+/** Altocumulus: rows of rounded mid-level cells across the wind with clear lanes between them. */
 float altocumulusDepth(vec3 rd){
   if(cloudMid.x<=0.||rd.y<=0.)return 0.;
   float lift=domeLift(rd,ALTOCUMULUS_KM);
   vec2 dome=rd.xz/lift+cloudShift*.12;
-  vec2 rows=acrossWind(dome)*vec2(.5,1.7);
+  vec2 rows=acrossWind(dome)*vec2(.52,1.65);
   float fp=pixelAngle/(lift*lift);
-  vec2 cell=rows*.22;
-  cell+=(planarNoise(cell*.5,1.,.57,fp*.1).rg-.5)*.18;
-  float lumps=planarNoise(cell,1.,.12,fp*.1).g*.6+planarNoise(cell*2.7+vec2(3.1,1.3),1.,.66,fp*.3).b*.4;
-  float gather=planarNoise(dome*.05,1.,.31,fp*.1).r;
-  float cells=smoothstep(.45,.62,lumps)*skyCover(gather*.5+lumps*.5,cloudMid.x);
-  return cells*(.6+.4*smoothstep(.5,.9,lumps))*ALTOCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.1,rd.y);
+  vec2 cell=rows*.24;
+  cell+=(planarNoise(cell*.45,1.,.57,fp*.1).rg-.5)*.22;
+  float lumps=planarNoise(cell,1.,.12,fp*.1).g*.58+planarNoise(cell*2.6+vec2(3.1,1.3),1.,.66,fp*.3).b*.42;
+  float gather=planarNoise(dome*.048,1.,.31,fp*.1).r;
+  float cells=smoothstep(.44,.63,lumps)*skyCover(gather*.52+lumps*.48,cloudMid.x);
+  return cells*(.55+.45*smoothstep(.48,.88,lumps))*ALTOCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.09,rd.y);
 }
 
-/** Altostratus: a grey sheet with no features but slow swells in its thickness and a few thin spots. */
+/** Altostratus: a grey sheet with soft fibrous swells in its thickness and a few thin spots. */
 float altostratusDepth(vec3 rd){
   if(cloudMid.y<=0.||rd.y<=0.)return 0.;
   float lift=domeLift(rd,ALTOSTRATUS_KM);
   vec2 dome=rd.xz/lift+cloudShift*.1;
+  vec2 streak=acrossWind(dome);
   float fp=pixelAngle/(lift*lift);
-  float swell=planarNoise(dome*.03,1.,.23,fp*.05).r;
+  float swell=planarNoise(dome*.03,1.,.23,fp*.05).r*.7+planarNoise(streak*vec2(.04,.16),1.,.61,fp*.1).g*.3;
   float thin=planarNoise(dome*.012+vec2(5.3,1.9),1.,.77,fp*.05).g;
-  return skyCover(thin,cloudMid.y)*(.65+.35*swell)*ALTOSTRATUS_TAU*veilSlant(rd)*smoothstep(0.,.08,rd.y);
+  return skyCover(thin,cloudMid.y)*(.62+.38*swell)*ALTOSTRATUS_TAU*veilSlant(rd)*smoothstep(0.,.08,rd.y);
 }
 
 /**
@@ -114,29 +131,43 @@ SkyVeil withLayer(SkyVeil veil,float tau,vec3 lit){
 /** What the veils add to the sky behind them at a direction, and how much of that sky and of the sun they let through. */
 SkyVeil skyVeils(vec3 rd,float a){
   SkyVeil veil=SkyVeil(vec3(0),1.,1.);
-  float sunLit=smoothstep(-.06,.2,sunDir.y);
+  float sunLit=smoothstep(-.09,.16,sunDir.y);
   float lowSun=1.-smoothstep(.1,.5,sunDir.y);
   // The cool fill is bluer when the sun has gone and the veil is lit only from the sky.
-  vec3 fill=skyLight*mix(vec3(.45,.55,.8),vec3(.5),sunLit);
-  vec3 beam=sunColor*sunLit*(.04+.3*exp(-7.*a))*mix(1.,1.15,lowSun);
+  vec3 fill=skyLight*mix(vec3(.42,.54,.84),vec3(.5),sunLit);
+  vec3 midSun=cloudSunAt(ALTOCUMULUS_KM);
+  vec3 highSun=cloudSunAt(CIRRUS_KM);
+  vec3 midBeam=midSun*sunLit*(.045+.32*exp(-6.5*a))*mix(1.,1.18,lowSun);
+  vec3 highBeam=highSun*sunLit*(.045+.30*exp(-7.*a))*mix(1.,1.15,lowSun);
   float tau=altostratusDepth(rd);
   if(tau>0.){
-    // A thick sheet scatters the beam all over: the sun is a dim, wide glow, and the sheet's grey is the sky's own light.
-    vec3 lit=sunColor*sunLit*(.05+.2*exp(-3.5*a))+fill*.9;
+    // A thick sheet scatters the beam all over: the sun is a dim, wide watery glow, and the sheet's grey is skylight.
+    vec3 lit=midSun*sunLit*(.045+.24*exp(-3.2*a))+fill*.88;
     veil=withLayer(veil,tau,lit);
   }
   tau=altocumulusDepth(rd);
-  if(tau>0.)veil=withLayer(veil,tau,beam*.7+fill*.45);
+  if(tau>0.){
+    // Directional self-shading across each cell: sun-facing rims catch warm beam light, bellies drop into cool sky shade.
+    float tauSun=altocumulusDepth(normalize(rd+vec3(sunDir.x,0.,sunDir.z)*.022));
+    float sunEdge=sat(.55+(tau-tauSun)*1.1);
+    float bellyShade=exp(-tau*.32);
+    vec3 lit=midBeam*(.35+.85*sunEdge)*bellyShade+fill*(.38+.22*bellyShade);
+    veil=withLayer(veil,tau,lit);
+  }
   tau=cirrostratusDepth(rd);
   if(tau>0.){
-    // Ice crystals bend the light into a ring of 22 degrees about the sun.
-    float ring=exp(-pow((a-.0728)/.012,2.))*sunLit;
-    veil=withLayer(veil,tau,(beam+fill*.5+sunColor*ring*.18)*ICE_SCATTER);
+    // Hexagonal ice crystals refract light into a 22-degree halo with subtle spectral dispersion (warm inner, cool outer).
+    vec3 haloRing=vec3(
+      exp(-pow((a-.0685)/.009,2.)),
+      exp(-pow((a-.0728)/.011,2.)),
+      exp(-pow((a-.0775)/.013,2.))
+    )*sunLit;
+    veil=withLayer(veil,tau,(highBeam+fill*.48+highSun*haloRing*.22)*ICE_SCATTER);
   }
   tau=cirrocumulusDepth(rd);
-  if(tau>0.)veil=withLayer(veil,tau,(beam+fill*.5)*ICE_SCATTER);
+  if(tau>0.)veil=withLayer(veil,tau,(highBeam+fill*.48)*ICE_SCATTER);
   tau=cirrusDepth(rd);
-  if(tau>0.)veil=withLayer(veil,tau,(beam+fill*.5)*ICE_SCATTER);
+  if(tau>0.)veil=withLayer(veil,tau,(highBeam+fill*.45)*ICE_SCATTER);
   return veil;
 }
 

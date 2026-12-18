@@ -5,6 +5,13 @@ import {
   fovForAspect,
   type CameraState,
 } from "../engine/camera";
+import {
+  BOOST_SPEED_SCALE,
+  normalizeCursorOffset,
+  stepCameraFlight,
+  type CursorOffset,
+  type FlightControls,
+} from "../engine/cameraFlight";
 import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
 import { GpuAllocationError } from "../engine/gl";
 import type { AccumulationTarget } from "../engine/accumulationTarget";
@@ -58,7 +65,8 @@ const TARGET_FRAME_MS = 50;
 const SUN_DRAG_BEARING = 0.25;
 const SUN_DRAG_ELEVATION = 0.15;
 const SUN_ELEVATION_RANGE = [-8, 75] as const;
-const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+const STEER_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
+const MOVE_KEYS = new Set([...STEER_KEYS, "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 
@@ -118,6 +126,7 @@ export class ViewportController {
   private lastInteraction = 0;
   private lastTick = 0;
   private drag: { x: number; y: number; bearing: number; elevation: number } | null = null;
+  private cursorOffset: CursorOffset | null = null;
   private readonly keys = new Set<string>();
   private boost = false;
   private busy = false;
@@ -394,22 +403,28 @@ export class ViewportController {
     return this.target as AccumulationTarget;
   }
 
+  private hasSteeringKey(): boolean {
+    for (const code of STEER_KEYS) {
+      if (this.keys.has(code)) return true;
+    }
+    return false;
+  }
+
   private flyWithKeys(dt: number): void {
     if (this.keys.size === 0) return;
     const has = (...codes: string[]) => codes.some((code) => this.keys.has(code));
-    const forward = (has("KeyW", "ArrowUp") ? 1 : 0) - (has("KeyS", "ArrowDown") ? 1 : 0);
-    const strafe = (has("KeyD", "ArrowRight") ? 1 : 0) - (has("KeyA", "ArrowLeft") ? 1 : 0);
-    const climb = (has("KeyE") ? 1 : 0) - (has("KeyQ") ? 1 : 0);
-    const camera = this.cameraState;
-    const speed = (0.12 + camera.altitude * 1.5) * (this.boost ? 4 : 1) * dt;
-    const sin = Math.sin(camera.yaw);
-    const cos = Math.cos(camera.yaw);
-    this.setCamera({
-      ...camera,
-      x: camera.x + (sin * forward + cos * strafe) * speed,
-      z: camera.z + (cos * forward - sin * strafe) * speed,
-      altitude: camera.altitude * Math.exp(climb * dt * 1.4),
+    const controls: FlightControls = {
+      forward: (has("KeyW", "ArrowUp") ? 1 : 0) - (has("KeyS", "ArrowDown") ? 1 : 0),
+      strafe: (has("KeyD", "ArrowRight") ? 1 : 0) - (has("KeyA", "ArrowLeft") ? 1 : 0),
+      climb: (has("KeyE") ? 1 : 0) - (has("KeyQ") ? 1 : 0),
+      speedScale: this.boost ? BOOST_SPEED_SCALE : 1,
+      steering: this.drag === null && this.hasSteeringKey() ? this.cursorOffset : null,
+    };
+    const nextCamera = stepCameraFlight(this.cameraState, controls, {
+      deltaSeconds: dt,
+      surfaceLevel: (x, z) => this.renderer.surfaceLevel(this.scene, x, z),
     });
+    this.setCamera(nextCamera);
     this.listener.onCameraChange(this.cameraState);
   }
 
@@ -472,8 +487,19 @@ export class ViewportController {
     this.touch();
   };
 
+  private readonly onCursorMove = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") return;
+    this.cursorOffset = normalizeCursorOffset({ x: event.clientX, y: event.clientY }, this.canvas.getBoundingClientRect());
+  };
+
+  private readonly onCursorLeave = (): void => {
+    this.cursorOffset = null;
+  };
+
   private readonly onBlur = (): void => {
     this.keys.clear();
+    this.boost = false;
+    this.cursorOffset = null;
   };
 
   private readonly onContextMenu = (event: Event): void => event.preventDefault();
@@ -485,6 +511,8 @@ export class ViewportController {
     this.canvas.addEventListener("pointercancel", this.onPointerUp);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
+    addEventListener("pointermove", this.onCursorMove);
+    document.documentElement.addEventListener("pointerleave", this.onCursorLeave);
     addEventListener("keydown", this.onKeyDown);
     addEventListener("keyup", this.onKeyUp);
     addEventListener("blur", this.onBlur);
@@ -497,6 +525,8 @@ export class ViewportController {
     this.canvas.removeEventListener("pointercancel", this.onPointerUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+    removeEventListener("pointermove", this.onCursorMove);
+    document.documentElement.removeEventListener("pointerleave", this.onCursorLeave);
     removeEventListener("keydown", this.onKeyDown);
     removeEventListener("keyup", this.onKeyUp);
     removeEventListener("blur", this.onBlur);
