@@ -68,6 +68,8 @@ const vec2 WIND_DIRECTION=vec2(.915,.407);
 const float WIND_SWAY=.03, GUST_RAD_PER_KM=12.;
 // How far a crown reaches sideways from its trunk, as a share of the tree's height (leaning trunk and crown noise included).
 const float BROADLEAF_REACH=.72, CONIFER_REACH=.36;
+// A broadleaf crown is this much fuller on its heavy side than on average; its limbs climb at this slope (rise over run of unit direction y).
+const float BROADLEAF_LOPSIDE=.16, LIMB_CLIMB=.75;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
 // Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
@@ -684,6 +686,23 @@ vec4 snag(Plant tree){
   return vec4(min(trunk,stub),MAT_DEADWOOD,0,tree.seed.y);
 }
 
+/** Distance (m) to the three limbs that fork from a broadleaf trunk and climb into its crown, seen through the thin underside of the foliage. */
+float broadleafLimbs(Plant tree,float base,float crownCentre){
+  vec3 origin=vec3(0,base*.6,0);
+  float reach=(crownCentre-origin.y)/LIMB_CLIMB*.5;
+  float turn=fract(tree.seed.x*9.1)*TAU;
+  float nearest=1e3;
+  for(int k=0;k<3;k++){
+    float a=turn+float(k)*2.1+.5*sin(float(k)*5.+tree.seed.y*30.);
+    vec3 dir=normalize(vec3(cos(a)*.75,LIMB_CLIMB,sin(a)*.75));
+    vec3 rel=tree.local-origin;
+    float along=clamp(dot(rel,dir),0.,reach);
+    float radius=trunkBase(tree.height,origin.y)*.5*(1.-.7*along/reach);
+    nearest=min(nearest,distance(rel,dir*along)-radius);
+  }
+  return nearest;
+}
+
 #ifndef FOLIAGE_VOLUME
 /** A broadleaf tree: a dome of leaf clumps over a bare lower trunk. */
 vec4 broadleaf(Plant tree){
@@ -698,6 +717,8 @@ vec3 broadleaf(Plant tree){
   // Not a ball: the crown is a few lobes that swell and recede with height, off-centre over the trunk.
   float ang=atan(q.z,q.x);
   float lobes=1.+.26*sin(3.*ang+tree.seed.x*40.+q.y*.22)+.16*sin(5.*ang+tree.seed.z*30.-q.y*.31);
+  // One side of the crown is fuller, as the tree grows toward the light and away from its neighbours.
+  lobes*=1.+BROADLEAF_LOPSIDE*cos(ang-fract(tree.seed.z*13.7)*TAU);
   vec3 radii=vec3(width*lobes,(h-base)*.5,width*lobes);
   vec2 offset=vec2(cos(tree.seed.x*TAU*5.),sin(tree.seed.x*TAU*5.))*width*.3;
   vec3 centre=vec3(offset.x,h-radii.y,offset.y);
@@ -710,12 +731,15 @@ vec3 broadleaf(Plant tree){
     vec4 n=volumeNoise(tree.world,.008,fp);
     crown+=((.5-lobeNoise.g)*.5+(.55-(n.g*.65+n.b*.35))*.45)*width;
     // Thin foliage near the rim lets the sky through in holes a hand or two wide.
-    crown=max(crown,(n.r-.78)*width*1.2*smoothstep(-.4*width,-.1*width,crown));
+    // The underside is the thinner: more holes there.
+    float lowerHalf=1.-smoothstep(base,centre.y,q.y);
+    crown=max(crown,(n.r-mix(.78,.64,lowerHalf))*width*1.2*smoothstep(-.4*width,-.1*width,crown));
   }
   // The deeper pits make the distance an over-estimate: step a little short.
   crown*=.85;
   float bark=trunkBase(h,q.y)*(1.-.55*sat(q.y/h));
   float trunk=max(length(q.xz)-bark,q.y-centre.y);
+  if(q.y<centre.y&&dot(q.xz,q.xz)<width*width*2.)trunk=min(trunk,broadleafLimbs(tree,base,centre.y));
 #ifndef FOLIAGE_VOLUME
   return crown<trunk?vec4(crown,MAT_LEAVES,sat(1.-shell),tree.seed.y):vec4(trunk,MAT_BARK,0,tree.seed.y);
 #else
