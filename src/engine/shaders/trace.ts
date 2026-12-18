@@ -56,6 +56,10 @@ const float TREE_CELL=.0105, TREE_HEIGHT=.021, TALLEST_TREE=TREE_HEIGHT*1.4;
 const vec2 TREE_MODEL_RANGE=vec2(.28,.5);
 // No tree stands this close to the camera (km), so the view never starts inside a crown.
 const float TREE_CLEARING=.012;
+// Trees stand in groves some GROVE_KM across with open glades between: a tree's density is scaled by a factor between
+// these two (glade, grove), and a tree at the tree line stays this share of its height.
+const vec2 GROVE_DENSITY=vec2(.4,1.);
+const float GROVE_KM=.055, TREELINE_STUNT=.55;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
 // Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
@@ -268,8 +272,20 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
+/** Scale of tree density at a ground point: groves of close trees with glades between, fuller in hollows than on ribs. */
+float groveFactor(vec2 xz){
+  float noise=detailNoise(xz,GROVE_KM,.33,0.).g;
+  float convexity=surfaceAt(xz).w;
+  return mix(GROVE_DENSITY.x,GROVE_DENSITY.y,smoothstep(.3,.7,noise-convexity*.12));
+}
+
+/** Height (km) of a tree from its random, the share of it present and the ground it stands on: stunted toward the tree line. */
+float treeHeight(float random,float presence,float ground){
+  return TREE_HEIGHT*(.6+.8*random)*sqrt(presence)*mix(1.,TREELINE_STUNT,smoothstep(treeLine-.3,treeLine-.02,ground));
+}
+
 vec3 treeHash(vec2 cell){return hashCell(ivec3(ivec2(cell)+ivec2(1<<20),3),71u);}
-vec2 trunkPosition(vec2 cell,vec3 r){return (cell+.2+.6*r.xy)*TREE_CELL;}
+vec2 trunkPosition(vec2 cell,vec3 r){return (cell+.1+.8*r.xy)*TREE_CELL;}
 
 /** Randoms of a tree beyond its size: model switch (x), clearing (y), dead snag and crown shape (z). */
 vec3 treeTraits(vec2 cell){return hashCell(ivec3(ivec2(cell)+ivec2(1<<20),5),173u);}
@@ -336,6 +352,7 @@ vec3 crownColour(float species,float tone,float tips){
  */
 vec3 treeCanopy(vec3 site,float density){
   if(density<.02)return vec3(0);
+  density*=groveFactor(site.xz);
   vec2 i=floor(site.xz/TREE_CELL);
   vec3 top=vec3(0);
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
@@ -347,7 +364,7 @@ vec3 treeCanopy(vec3 site,float density){
     if(presence<=0.)continue;
     vec2 trunk=trunkPosition(cell,r);
     vec2 d=trunk-site.xz;
-    float height=TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence);
+    float height=treeHeight(r.x,presence,site.y);
     float species=treeSpecies(r.y,site.y);
     float leafy=species==BROADLEAF?1.:0.;
     float radius=height*(species==BROADLEAF?.46:species==LARCH?.25:.21);
@@ -759,10 +776,10 @@ void addTrees(vec3 p,Plot plot,inout PlantSample plants){
     vec3 traits=treeTraits(cell);
     vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
     if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
-    float presence=sat((forestDensity(trunk,foot.y,plot.normal.y)-r.z)*6.);
+    float presence=sat((forestDensity(trunk,foot.y,plot.normal.y)*groveFactor(trunk)-r.z)*6.);
     if(presence<=0.)continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),7),211u);
-    Plant tree=Plant((p-foot)*1000.,TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence)*1000.,seed,p);
+    Plant tree=Plant((p-foot)*1000.,treeHeight(r.x,presence,foot.y)*1000.,seed,p);
     tree.local.xz-=trunkSway(tree);
     float species=treeSpecies(r.y,foot.y);
 #ifndef FOLIAGE_VOLUME
@@ -871,13 +888,13 @@ float plantBounds(vec3 p,Plot plot){
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
       vec2 cell=i+vec2(x,y);
       vec3 r=treeHash(cell);
-      float presence=sat((woods-r.z)*6.);
+      float presence=sat((woods*GROVE_DENSITY.y-r.z)*6.);
       if(presence<=0.)continue;
       vec2 trunk=trunkPosition(cell,r);
       vec3 traits=treeTraits(cell);
       vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
       if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
-      float height=TREE_HEIGHT*(.6+.8*r.x)*sqrt(presence);
+      float height=treeHeight(r.x,presence,foot.y);
       float radial=distance(p.xz,trunk),rise=p.y-foot.y;
       float species=treeSpecies(r.y,foot.y);
       // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
