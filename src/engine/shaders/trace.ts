@@ -60,6 +60,8 @@ const float TREE_CLEARING=.012;
 // these two (glade, grove), and a tree at the tree line stays this share of its height.
 const vec2 GROVE_DENSITY=vec2(.4,1.);
 const float GROVE_KM=.055, TREELINE_STUNT=.55;
+// How far a crown reaches sideways from its trunk, as a share of the tree's height (leaning trunk and crown noise included).
+const float BROADLEAF_REACH=.72, CONIFER_REACH=.36;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
 // Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
@@ -272,6 +274,11 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
+/** Forest cover loosened to the reach of a crown, where trees are modelled (near the eye); 0 farther out. */
+float modelledWoods(vec3 p,float ground,float upness){
+  return distance(p,eye)<TREE_MODEL_RANGE.y+TREE_CELL*2.?forestCover(p.xz,ground,upness,.012):0.;
+}
+
 /** Scale of tree density at a ground point: groves of close trees with glades between, fuller in hollows than on ribs. */
 float groveFactor(vec2 xz){
   float noise=detailNoise(xz,GROVE_KM,.33,0.).g;
@@ -302,6 +309,16 @@ const float SPRUCE=0., BROADLEAF=1., LARCH=2.;
 /** Broadleaf share of the woods: valley floors are deciduous, slopes are conifer. */
 float broadleafShare(float ground){
   return .4*(1.-smoothstep(waterLevel+.04,waterLevel+.3,ground));
+}
+
+/**
+ * Farthest (km) a tree's crown can reach from its trunk, from its height random: broadleaf lobes spread wide, conifer
+ * crowns stay narrow, and a trunk leans. The species is read at the lowest ground a foot can stand on near the point.
+ */
+float crownReach(vec3 r,float ground){
+  float height=TREE_HEIGHT*(.6+.8*r.x);
+  bool broadleaf=r.y<broadleafShare(ground-.015);
+  return height*(broadleaf?BROADLEAF_REACH:CONIFER_REACH)+.002;
 }
 
 /** Species from a per-tree random: broadleaf low down, larch among the spruce and commonest toward the tree line. */
@@ -494,20 +511,25 @@ float groundDetail(vec2 xz,float ground,float upness,float t){
   return h;
 }
 
-float detailHeight(vec2 xz,float ground,vec3 nBase,float t){
-  float canopy=treeCanopy(vec3(xz.x,ground,xz.y),forestDensity(xz,ground,nBase.y)).x;
+float detailHeight(vec2 xz,float ground,vec3 nBase,float cover,float t){
+  float canopy=treeCanopy(vec3(xz.x,ground,xz.y),cover).x;
   if(canopy>0.)canopy*=1.+(planarNoise(xz,LEAF_CLUMP_KM,.5,0.).r-.5)*.25;
   return (groundDetail(xz,ground,nBase.y,t)+canopy)*detailFade(t);
 }
 
 // ---------------------------------------------------------------- vegetation models
+/** Widest cylinder (km) that bounds any tree, whatever its species. */
+const float MAX_BOUND_GIRTH=TALLEST_TREE*BROADLEAF_REACH+.0015;
 /** A tree or shrub in its own frame: metres from its foot, its height (m), randoms, and the world point (km). */
 struct Plant{vec3 local;float height;vec3 seed;vec3 world;};
 
-/** The ground under a point: height (km) and baked normal. */
-struct Plot{float ground;vec3 normal;};
+/**
+ * The ground under a point: height (km), baked normal and, where trees are modelled, the forest cover loosened to
+ * the reach of a crown (modelledWoods; 0 where no modelled tree can stand) and the exact forest cover (forestDensity).
+ */
+struct Plot{float ground;vec3 normal;float woods;float cover;};
 
-Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceAt(xz)));}
+Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceAt(xz)),0.,0.);}
 /** Ground height (km) at a plant's foot, set a little into the soil so it never floats on the smoother rendered ground. */
 float rootHeight(vec2 at){return baseHeight(at)-.0005;}
 float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}
@@ -708,8 +730,7 @@ vec4 shrub(Plant bush){
 }
 
 /** Shrub cover: thickets along forest edges, a belt of dwarf pine at the tree line, a few bushes in pasture. */
-float shrubDensity(vec2 xz,float ground,float upness){
-  float woods=forestDensity(xz,ground,upness);
+float shrubDensity(vec2 xz,float ground,float upness,float woods){
   float edge=sat(woods*3.)*(1.-smoothstep(.55,.95,woods));
   float krummholz=smoothstep(treeLine-.14,treeLine-.04,ground)*(1.-smoothstep(treeLine+.06,treeLine+.18,ground));
   float scatter=smoothstep(.45,.8,planarNoise(xz,.32,.91,0.).g);
@@ -776,9 +797,9 @@ void addTrees(vec3 p,Plot plot,inout PlantSample plants){
     vec3 r=treeHash(cell);
     vec2 trunk=trunkPosition(cell,r);
 #ifndef FOLIAGE_VOLUME
-    if(distance(p.xz,trunk)-TALLEST_TREE*.36-.002>=best.x)continue;
+    if(distance(p.xz,trunk)-crownReach(r,plot.ground)>=best.x)continue;
 #else
-    if(distance(p.xz,trunk)-TALLEST_TREE*.36-.002-rim*.001>=min(plants.solid.x,plants.crownGap))continue;
+    if(distance(p.xz,trunk)-crownReach(r,plot.ground)-rim*.001>=min(plants.solid.x,plants.crownGap))continue;
 #endif
     vec3 traits=treeTraits(cell);
     vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
@@ -835,7 +856,7 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
     if(distance(p.xz,centre)-shrubSize(r.x)*SHRUB_SPAN>=best.x)continue;
     if(fract(r.z*31.7)<shrubsAsTint(distance(centre,eye.xz)))continue;
     float foot=rootHeight(centre);
-    if(r.z>=shrubDensity(centre,foot,plot.normal.y))continue;
+    if(r.z>=shrubDensity(centre,foot,plot.normal.y,forestDensity(centre,foot,plot.normal.y)))continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),13),263u);
     Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,shrubSize(r.x)*1000.,seed,p);
     vec4 hit=shrub(bush);
@@ -865,11 +886,11 @@ PlantSample vegetation(vec3 p,Plot plot){
 #endif
   float fromEye=distance(p,eye);
 #ifndef FOLIAGE_VOLUME
-  if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)best=nearestTree(p,plot,best);
+  if(plot.woods>0.)best=nearestTree(p,plot,best);
   if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
   return best;
 #else
-  if(fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.&&forestCover(p.xz,plot.ground,plot.normal.y,.012)>0.)addTrees(p,plot,plants);
+  if(plot.woods>0.)addTrees(p,plot,plants);
   if(plants.foliage.x>0.){
     // Clumps of needles and leaves with sky between them; further out they blur to their mean.
     vec4 clumps=volumeNoise(p,FOLIAGE_CLUMP_KM,fromEye*pixelAngle);
@@ -889,36 +910,43 @@ PlantSample vegetation(vec3 p,Plot plot){
 float plantBounds(vec3 p,Plot plot){
   float bound=1e3;
   float fromEye=distance(p,eye);
-  float woods=fromEye<TREE_MODEL_RANGE.y+TREE_CELL*2.?forestCover(p.xz,plot.ground,plot.normal.y,.012):0.;
-  if(woods>0.){
+  if(plot.woods>0.){
     vec2 i=floor(p.xz/TREE_CELL);
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
       vec2 cell=i+vec2(x,y);
       vec3 r=treeHash(cell);
-      float presence=sat((woods*GROVE_DENSITY.y-r.z)*6.);
+      float presence=sat((plot.woods*GROVE_DENSITY.y-r.z)*6.);
       if(presence<=0.)continue;
       vec2 trunk=trunkPosition(cell,r);
+      float radial=distance(p.xz,trunk);
+      // A tree this far beyond the nearest bound so far cannot lower it.
+      if((radial-MAX_BOUND_GIRTH)*.95>=bound)continue;
       vec3 traits=treeTraits(cell);
       vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
       if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
       float height=treeHeight(r.x,presence,foot.y);
-      float radial=distance(p.xz,trunk),rise=p.y-foot.y;
+      float rise=p.y-foot.y;
       float species=treeSpecies(r.y,foot.y);
       // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
-      float girth=species==BROADLEAF?height*.55+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06))+height*.07*sat(rise/height);
+      float girth=species==BROADLEAF?height*BROADLEAF_REACH+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06))+height*.07*sat(rise/height);
       bound=min(bound,max((radial-girth)*.95,rise-height*1.08-.001));
     }
   }
-  if(fromEye<SHRUB_RANGE+SHRUB_CELL*2.){
-    float density=shrubDensity(p.xz,plot.ground,plot.normal.y)+.15;
+  // Shrubs stand within SHRUB_REACH of the ground, so high above it they cannot lower a bound already found.
+  if(fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&p.y-plot.ground-SHRUB_REACH-.002<bound){
+    // The density is looked up once, and only for a cell near enough to matter.
+    float density=-1.;
     vec2 i=floor(p.xz/SHRUB_CELL);
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
       vec2 cell=i+vec2(x,y);
       vec3 r=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),11),251u);
-      if(r.z>=density)continue;
       vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
       float size=shrubSize(r.x);
-      bound=min(bound,max(distance(p.xz,centre)-size*SHRUB_SPAN,p.y-rootHeight(centre)-size*1.4));
+      float sideways=distance(p.xz,centre)-size*SHRUB_SPAN;
+      if(sideways>=bound)continue;
+      if(density<0.)density=shrubDensity(p.xz,plot.ground,plot.normal.y,plot.cover)+.15;
+      if(r.z>=density)continue;
+      bound=min(bound,max(sideways,p.y-rootHeight(centre)-size*1.4));
     }
   }
   return bound;
@@ -954,8 +982,9 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
   SceneGaps gaps=SceneGaps(p.y-ground,noPlantSample(1e3),1e3);
 #endif
   if(detailFade(t)<=0.)return gaps;
-  Plot plot=Plot(ground,bakedNormal(surfaceAt(p.xz)));
-  gaps.soil-=detailHeight(p.xz,ground,plot.normal,t);
+  vec3 normal=bakedNormal(surfaceAt(p.xz));
+  Plot plot=Plot(ground,normal,modelledWoods(p,ground,normal.y),forestDensity(p.xz,ground,normal.y));
+  gaps.soil-=detailHeight(p.xz,ground,plot.normal,plot.cover,t);
   if(!amongPlantModels(t))return gaps;
   gaps.bound=plantBounds(p,plot);
 #ifndef FOLIAGE_VOLUME
@@ -1269,9 +1298,9 @@ vec3 terrainNormal(vec2 xz,float t,vec3 nBase,float ground){
   if(detailFade(t)<=0.)return nBase;
   // Differences at the pixel footprint, but no finer than the smallest relief.
   float e=max(.00003,t*pixelAngle);
-  float d0=detailHeight(xz,ground,nBase,t);
-  float dx=detailHeight(xz+vec2(e,0),ground,nBase,t);
-  float dz=detailHeight(xz+vec2(0,e),ground,nBase,t);
+  float d0=detailHeight(xz,ground,nBase,forestDensity(xz,ground,nBase.y),t);
+  float dx=detailHeight(xz+vec2(e,0),ground,nBase,forestDensity(xz+vec2(e,0),ground,nBase.y),t);
+  float dz=detailHeight(xz+vec2(0,e),ground,nBase,forestDensity(xz+vec2(0,e),ground,nBase.y),t);
   vec3 g=nBase/nBase.y;
   return normalize(vec3(g.x-(dx-d0)/e,1.,g.z-(dz-d0)/e));
 }
@@ -2325,7 +2354,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 litter=mix(vec3(.06,.045,.03),vec3(.045,.065,.02),smoothstep(.4,.7,fine.g));
   grass=mix(grass,litter,understorey*.85);
   // Shrubs too far to model darken the turf instead.
-  float scrub=detailed?shrubDensity(xz,ground,baked.y)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
+  float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
   grass=mix(grass,vec3(.022,.036,.015),scrub);
   albedo=mix(albedo,grass,grassCover);
   if(sand>.01){
