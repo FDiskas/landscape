@@ -1,6 +1,7 @@
 import { projectDirection, type CameraBasis } from "./camera";
 import type { Frame } from "./frame";
 import type { UniformValues } from "./gl";
+import { mix, smoothstep } from "./mathUtil";
 import type { ResolvedScene } from "./settings";
 
 /** The cloud base may lift to at least this height (km), however low the peaks. */
@@ -11,6 +12,10 @@ const CLOUD_LOWEST_KM = 0.3;
 const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
 /** Cloud shapes change as they drift: how far (km per second of animation) the noise that shapes them slides through its volume. */
 const CLOUD_EVOLVE_KM_PER_S = 0.004;
+/** A lift of the cloud layer (km) from where its clouds start to turn into thin altocumulus, and where they are all of it. */
+const ALTO_LIFT_FROM_KM = 0.5, ALTO_LIFT_FULL_KM = 3.5;
+/** Depth of an altocumulus layer against the usual one: its cells are flat. */
+const ALTO_SHELL_SHARE = 0.3;
 /** Fog breathing (radians per second of animation): one breath in about 45 s. */
 const FOG_BREATH_RAD_PER_S = 0.14;
 /** Wind sway of the trees (radians per second of animation): one swing in about four seconds. */
@@ -25,9 +30,11 @@ export function cloudLayerUniforms({ scene, time }: Frame, peakHeight: number): 
   const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
   const [shiftX, shiftZ] = scene.cloudShift;
   const [windX, windZ] = CLOUD_WIND_KM_PER_S;
+  const high = smoothstep(ALTO_LIFT_FROM_KM, ALTO_LIFT_FULL_KM, scene.cloudLift);
   return {
     cloudBase,
-    cloudTop: cloudBase + scene.cloudThicknessKm,
+    cloudHigh: high,
+    cloudTop: cloudBase + scene.cloudThicknessKm * mix(1, ALTO_SHELL_SHARE, high),
     cloudShift: [shiftX + windX * time, shiftZ + windZ * time],
     cloudEvolve: CLOUD_EVOLVE_KM_PER_S * time,
     fogPhase: FOG_BREATH_RAD_PER_S * time,

@@ -149,7 +149,7 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
   vec3 albedo=plantAlbedo(hit,p,footprintAt(p));
   bool wood=hit.y==MAT_BARK||hit.y==MAT_DEADWOOD;
   float cover=cloudShadow(p);
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cover*plants.shade;
+  float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-plot.ground)/TREE_HEIGHT);
   float woods=forestDensity(p.xz,plot.ground,plot.normal.y);
@@ -186,7 +186,7 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
   // Same sky as the solid crowns and the ground: under cloud the whole overcast dome is the light, not the
   // clear zenith's skylight alone, which left volume crowns near-black against the lit slopes behind them.
   float cover=cloudShadow(p);
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cover*plants.shade;
+  float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);
   float occlusion=surfaceAt(p.xz).z*mix(1.,.6,lowness);

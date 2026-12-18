@@ -9,6 +9,137 @@ vec3 starField(vec3 rd){
   return vec3(.85,.92,1.)*step(.982,h.x)*core*pow(h.y,5.)*7.*smoothstep(0.,.2,rd.y);
 }
 
+/**
+ * Veils of the sky dome: the genera that lie too high or are too thin and wide to march as a volume. Each is a flat
+ * sheet at its own height, with the optical depth its density and thickness give (cloudConstants.ts); how much of
+ * the sky it covers only decides where it is, never how thick. They are listed from the nearest to the eye.
+ */
+float domeLift(vec3 rd,float heightKm){return rd.y+CLOUD_HORIZON_KM/heightKm;}
+
+/** Longer path through a veil near the horizon. */
+float veilSlant(vec3 rd){return 1./(.35+.65*max(rd.y,0.));}
+
+/**
+ * 0..1: where a noise field (spread about .5) lies above the cut that leaves a share of the sky clouded. A cover
+ * under 1 always leaves gaps, a cover of 1 closes the sky.
+ */
+float skyCover(float field,float cover){
+  float edge=.5+.52*(.5-cover);
+  float mask=smoothstep(edge-.1,edge+.1,field);
+  return mix(mask,1.,smoothstep(.95,1.,cover))*step(.001,cover);
+}
+
+vec2 acrossWind(vec2 dome){return vec2(dot(dome,CLOUD_WIND),dot(dome,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));}
+
+/** Cirrus: ice streaks, long along the wind, narrow across it, bent into hooks by a slow warp. */
+float cirrusDepth(vec3 rd){
+  if(cloudIce.x<=0.||rd.y<=0.)return 0.;
+  float lift=domeLift(rd,CIRRUS_KM);
+  vec2 streak=acrossWind(rd.xz/lift+cloudShift*.05);
+  float fp=pixelAngle/(lift*lift);
+  vec2 q=streak*vec2(.03,.11);
+  q+=(planarNoise(q*.4,1.,.41,fp*.1).rg-.5)*vec2(.05,.22);
+  float wisp=planarNoise(q,1.,.83,fp*.08).r*.6+planarNoise(q*vec2(2.2,3.4),1.,.29,fp*.25).g*.4;
+  return skyCover(wisp,cloudIce.x)*(.4+.6*wisp)*CIRRUS_TAU*veilSlant(rd)*smoothstep(0.,.18,rd.y);
+}
+
+/** Cirrocumulus: small ripples in patches, with open sky between the patches. */
+float cirrocumulusDepth(vec3 rd){
+  if(cloudIce.y<=0.||rd.y<=0.)return 0.;
+  float lift=domeLift(rd,CIRROCUMULUS_KM);
+  vec2 dome=rd.xz/lift+cloudShift*.06;
+  vec2 rows=acrossWind(dome)*vec2(.8,2.6);
+  float fp=pixelAngle/(lift*lift);
+  float ripples=planarNoise(rows*.6,1.,.52,fp*.2).g*.6+planarNoise(rows*1.7+vec2(3.1,1.3),1.,.66,fp*.4).b*.4;
+  float clump=planarNoise(dome*.04,1.,.35,fp*.1).r;
+  return skyCover(clump,cloudIce.y)*smoothstep(.42,.66,ripples)*CIRROCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.18,rd.y);
+}
+
+/** Cirrostratus: a smooth veil of faint fibres. It thins into gaps while its cover is under 1 and never gets thicker than its optical depth. */
+float cirrostratusDepth(vec3 rd){
+  if(cloudIce.z<=0.||rd.y<=0.)return 0.;
+  float lift=domeLift(rd,CIRROSTRATUS_KM);
+  vec2 streak=acrossWind(rd.xz/lift+cloudShift*.045);
+  float fp=pixelAngle/(lift*lift);
+  float extent=planarNoise(streak*vec2(.012,.02),1.,.47,fp*.05).r;
+  float fibre=planarNoise(streak*vec2(.05,.4),1.,.91,fp*.1).g;
+  return skyCover(extent,cloudIce.z)*(.7+.3*fibre)*CIRROSTRATUS_TAU*veilSlant(rd)*smoothstep(0.,.1,rd.y);
+}
+
+/** Altocumulus: rows of cells across the wind with narrow clear gaps between them. */
+float altocumulusDepth(vec3 rd){
+  if(cloudMid.x<=0.||rd.y<=0.)return 0.;
+  float lift=domeLift(rd,ALTOCUMULUS_KM);
+  vec2 dome=rd.xz/lift+cloudShift*.12;
+  vec2 rows=acrossWind(dome)*vec2(.5,1.7);
+  float fp=pixelAngle/(lift*lift);
+  vec2 cell=rows*.22;
+  cell+=(planarNoise(cell*.5,1.,.57,fp*.1).rg-.5)*.18;
+  float lumps=planarNoise(cell,1.,.12,fp*.1).g*.6+planarNoise(cell*2.7+vec2(3.1,1.3),1.,.66,fp*.3).b*.4;
+  float gather=planarNoise(dome*.05,1.,.31,fp*.1).r;
+  float cells=smoothstep(.45,.62,lumps)*skyCover(gather*.5+lumps*.5,cloudMid.x);
+  return cells*(.6+.4*smoothstep(.5,.9,lumps))*ALTOCUMULUS_TAU*veilSlant(rd)*smoothstep(0.,.1,rd.y);
+}
+
+/** Altostratus: a grey sheet with no features but slow swells in its thickness and a few thin spots. */
+float altostratusDepth(vec3 rd){
+  if(cloudMid.y<=0.||rd.y<=0.)return 0.;
+  float lift=domeLift(rd,ALTOSTRATUS_KM);
+  vec2 dome=rd.xz/lift+cloudShift*.1;
+  float fp=pixelAngle/(lift*lift);
+  float swell=planarNoise(dome*.03,1.,.23,fp*.05).r;
+  float thin=planarNoise(dome*.012+vec2(5.3,1.9),1.,.77,fp*.05).g;
+  return skyCover(thin,cloudMid.y)*(.65+.35*swell)*ALTOSTRATUS_TAU*veilSlant(rd)*smoothstep(0.,.08,rd.y);
+}
+
+/**
+ * Optical depth of the veils that shade the ground, in the direction of the sun (the ice veils of cirrus and
+ * cirrocumulus are too thin to leave a shadow). The ground and the sun's disc in the sky read the same depth.
+ */
+float sunVeilDepth(){
+  if(sunDir.y<=0.)return 0.;
+  return cirrostratusDepth(sunDir)+altocumulusDepth(sunDir)+altostratusDepth(sunDir);
+}
+
+struct SkyVeil{vec3 scatter;float transmit;float sunSeen;};
+
+SkyVeil withLayer(SkyVeil veil,float tau,vec3 lit){
+  float seen=exp(-tau);
+  veil.scatter+=veil.transmit*(1.-seen)*lit;
+  veil.transmit*=seen;
+  veil.sunSeen*=exp(-SUN_DISC_EXTINCTION*tau);
+  return veil;
+}
+
+/** What the veils add to the sky behind them at a direction, and how much of that sky and of the sun they let through. */
+SkyVeil skyVeils(vec3 rd,float a){
+  SkyVeil veil=SkyVeil(vec3(0),1.,1.);
+  float sunLit=smoothstep(-.06,.2,sunDir.y);
+  float lowSun=1.-smoothstep(.1,.5,sunDir.y);
+  // The cool fill is bluer when the sun has gone and the veil is lit only from the sky.
+  vec3 fill=skyLight*mix(vec3(.45,.55,.8),vec3(.5),sunLit);
+  vec3 beam=sunColor*sunLit*(.04+.3*exp(-7.*a))*mix(1.,1.15,lowSun);
+  float tau=altostratusDepth(rd);
+  if(tau>0.){
+    // A thick sheet scatters the beam all over: the sun is a dim, wide glow, and the sheet's grey is the sky's own light.
+    vec3 lit=sunColor*sunLit*(.05+.2*exp(-3.5*a))+fill*.9;
+    veil=withLayer(veil,tau,lit);
+  }
+  tau=altocumulusDepth(rd);
+  if(tau>0.)veil=withLayer(veil,tau,beam*.7+fill*.45);
+  tau=cirrostratusDepth(rd);
+  if(tau>0.){
+    // Ice crystals bend the light into a ring of 22 degrees about the sun.
+    float ring=exp(-pow((a-.0728)/.012,2.))*sunLit;
+    veil=withLayer(veil,tau,(beam+fill*.5+sunColor*ring*.18)*ICE_SCATTER);
+  }
+  tau=cirrocumulusDepth(rd);
+  if(tau>0.)veil=withLayer(veil,tau,(beam+fill*.5)*ICE_SCATTER);
+  tau=cirrusDepth(rd);
+  if(tau>0.)veil=withLayer(veil,tau,(beam+fill*.5)*ICE_SCATTER);
+  return veil;
+}
+
 vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
   float y=rd.y+.035;
   float fall=sqrt(.0009+y*y);
@@ -19,22 +150,12 @@ vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
   vec3 glow=sunColor*halo;
   color+=glow*(.028*exp(-4.9*a)+.152*exp(-30.*a));
   air=color;
-  if(rd.y>0.&&cirrus>0.){
-    float lift=rd.y+.09;
-    // Ice streaks: long along the wind, narrow across it, bent into hooks by a slow warp.
-    vec2 dome=rd.xz/lift+cloudShift*.05;
-    vec2 streak=vec2(dot(dome,CLOUD_WIND),dot(dome,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));
-    float fp=pixelAngle/(lift*lift);
-    vec2 q=streak*vec2(.03,.11);
-    q+=(planarNoise(q*.4,1.,.41,fp*.1).rg-.5)*vec2(.05,.22);
-    float wisp=planarNoise(q,1.,.83,fp*.08).r*.6+planarNoise(q*vec2(2.2,3.4),1.,.29,fp*.25).g*.4;
-    float veil=smoothstep(.6,.88,wisp)*cirrus*smoothstep(0.,.18,rd.y);
-    color+=veil*(sunColor*(.04+.3*exp(-7.*a))+skyLight*.5);
-  }
+  SkyVeil veil=SkyVeil(vec3(0),1.,1.);
+  if(rd.y>0.)veil=skyVeils(rd,a);
   if(stars>0.&&rd.y>0.)color+=starField(rd)*stars;
-  color+=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a));
   float disk=smoothstep(.99996,.999985,mu);
-  return color+sunColor*40.*disk;
+  vec3 sun=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a))+sunColor*40.*disk;
+  return color*veil.transmit+sun*veil.sunSeen+veil.scatter;
 }
 
 /** Air mass along the ray (km at ground density) for a density that falls off with height. */
@@ -150,17 +271,6 @@ vec3 veiledBySky(vec3 sky,vec3 rd,float a){
 
 /** How wet the air is (0..1): high Haze and Fog lower and soften the condensation level and thicken the aerosol glow. */
 float cloudHumidity(){return sat(max(haze-1.,0.)*.5+fog*.6);}
-
-/**
- * Cloud form follows the sky cover. A sparse sky holds small broken fair-weather puffs, a middling one tall sculpted
- * cumulus, a heavy one an interconnected stratocumulus deck with dark thick bases. The presets' own type still counts.
- */
-float cloudLayerAmount(){return max(cloudLayer,.85*smoothstep(.62,.9,cloudCoverage));}
-float cloudDarkAmount(){return max(cloudDark,.55*smoothstep(.65,.95,cloudCoverage));}
-float cloudTowerShift(){
-  float sculpted=smoothstep(.25,.45,cloudCoverage)*(1.-smoothstep(.65,.85,cloudCoverage));
-  return .22*sculpted-.25*(1.-smoothstep(.12,.32,cloudCoverage))-.3*smoothstep(.7,.95,cloudCoverage);
-}
 
 /**
  * Height (km) of a cloud point above the highest ground within reach of its walls, and how far a ridge below pushes

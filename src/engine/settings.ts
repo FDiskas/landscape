@@ -7,7 +7,9 @@ import {
   type LightingRig,
   type Vec3,
 } from "./catalog";
+import { CUMULONIMBUS_SHELL_KM, resolveCloudSky } from "./cloudGenera";
 import type { UniformValues } from "./gl";
+import { mix, smoothstep } from "./mathUtil";
 
 export interface SceneSettings {
   readonly landscape: LandscapeId;
@@ -255,6 +257,8 @@ const SATURATED_DEW_SPREAD = 1.5;
 const SHEET_DEPTH_KM = 0.8, PUFF_DEPTH_KM = 2.0, TOWER_EXTRA_DEPTH_KM = 0.6;
 /** Lowest cloud base as a share of the highest peak: cumulus stay above the peaks, a sheet may lie among them. */
 const PEAK_SHARE_CUMULUS = 0.72, PEAK_SHARE_SHEET = 0.6;
+/** The preset's ice cloud grows with the Clouds slider from this share of itself. */
+const ICE_CLOUD_BASE = 0.4;
 /** Bases of a saturated sheet are at least this dark and grey. */
 const SHEET_DARKNESS = 0.55;
 
@@ -266,13 +270,6 @@ export interface CloudWeather {
   readonly layer: number;
   readonly dark: number;
 }
-
-const mix = (from: number, to: number, t: number) => from + (to - from) * t;
-
-const smoothstep = (from: number, to: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
-  return t * t * (3 - 2 * t);
-};
 
 /**
  * The clouds a preset's weather makes, changed by the Fog setting: fog is air at its dew point, so with fog the
@@ -315,6 +312,13 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
   const terrainKey = JSON.stringify({ terrain, erosion });
   const haze = settings.haze * rig.mist;
   const weather = cloudWeather(preset.cloudType, settings.fog);
+  const sky = resolveCloudSky({
+    cover: settings.clouds,
+    iceCloud: rig.cirrus * (ICE_CLOUD_BASE + settings.clouds),
+    layer: weather.layer,
+    tower: weather.tower,
+    dark: weather.dark,
+  });
   return {
     terrainKey,
     crowns: settings.crowns,
@@ -328,7 +332,7 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
     haze,
     cloudLift: settings.cloudHeight,
     condensationKm: weather.condensationKm,
-    cloudThicknessKm: weather.thicknessKm,
+    cloudThicknessKm: mix(weather.thicknessKm, CUMULONIMBUS_SHELL_KM, sky.low.cumulonimbus),
     cloudPeakShare: weather.peakShare,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
     shading: {
@@ -341,7 +345,6 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       bounce: rig.bounce,
       halo: rig.halo,
       stars: rig.stars,
-      cirrus: rig.cirrus * (0.4 + settings.clouds),
       waterLevel,
       snowLine: peakKm * (land.snowFraction - (settings.snow - 1) * SNOW_LINE_SHIFT),
       treeLine: peakKm * land.treeFraction,
@@ -358,10 +361,18 @@ export function resolveScene(settings: SceneSettings): ResolvedScene {
       rockTint: land.rock,
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
-      cloudCoverage: settings.clouds,
-      cloudTower: weather.tower,
-      cloudLayer: weather.layer,
-      cloudDark: weather.dark,
+      cloudCoverage: sky.low.coverage,
+      cloudTower: sky.low.tower,
+      cloudTowerShift: sky.low.towerShift,
+      cloudLayer: sky.low.layer,
+      cloudDark: sky.low.dark,
+      cloudSolid: sky.low.solid,
+      cloudDensity: sky.low.density,
+      cloudAnvil: sky.low.cumulonimbus,
+      cloudIce: sky.ice,
+      cloudMid: sky.mid,
+      cloudSunDiffusion: sky.sunDiffusion,
+      cloudAmbientCut: sky.ambientCut,
     },
     grade: {
       // The slider holds the preset's exposure; a sun moved off the preset's height adds its own compensation.

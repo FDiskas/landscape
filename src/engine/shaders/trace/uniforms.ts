@@ -8,7 +8,7 @@ uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform float tanHalfFov;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
-uniform float halo, stars, cirrus;
+uniform float halo, stars;
 uniform float tileSize, maxHeight, waterLevel, snowLine, treeLine;
 uniform float snow, greenery, forest, flowers, ripples, haze;
 // Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.
@@ -18,7 +18,17 @@ uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
-uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudLayer, cloudDark;
+// Low cloud (the volume layer): its sky cover, base and top (km), how tall its puffs grow and by how much the sky cover raises them, how much of it is a sheet, how dark its bases are.
+uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudTowerShift, cloudLayer, cloudDark;
+// The kind of low cloud: how complete and featureless (stratus, nimbostratus), its extinction against the tuned one, how much of it is cumulonimbus with an anvil.
+uniform float cloudSolid, cloudDensity, cloudAnvil;
+// How high the layer has been lifted (0..1): its clouds turn from cumulus into thin altocumulus, small cells with wide gaps.
+uniform float cloudHigh;
+// Sky cover of the veils in the dome: cirrus, cirrocumulus, cirrostratus; altocumulus, altostratus.
+uniform vec3 cloudIce;
+uniform vec2 cloudMid;
+// Cloud over the whole sky: how much the sun's shadows lose their edge, and the share of the sky's own light it takes away.
+uniform float cloudSunDiffusion, cloudAmbientCut;
 uniform vec2 cloudShift;
 uniform float cloudEvolve;
 uniform int quality;

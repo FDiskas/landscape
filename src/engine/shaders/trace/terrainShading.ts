@@ -264,7 +264,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo=mix(albedo,snowColour,snowCover*(1.-tree)*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);
-  float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cover;
+  float sunVis=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover;
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
   if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);

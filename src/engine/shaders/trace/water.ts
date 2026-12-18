@@ -191,7 +191,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float jitter){
   }
   bedDepth=.5*bedDepth*.5+.5*max(waterLevel-baseHeight(bedXZ),0.);
   float path=bedDepth/down+bedDepth;
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*cloudShadow(p);
+  float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cloudShadow(p);
   float sunHeight=max(sunDir.y,0.);
   // The bed is the ground itself, shaded like the shore (rock, turf, gravel from the same masks), seen through water.
   // A lake bed is not a beach: silt, weed and a film of algae make it dark and brown-green, so the ground colour is
