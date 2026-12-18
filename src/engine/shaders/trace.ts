@@ -356,8 +356,8 @@ vec3 crownColour(float species,float tone,float tips){
   float hue=smoothstep(.1,.9,tone);
   vec3 old,fresh;
   if(species==LARCH){
-    float turned=sat((1.-smoothstep(.4,.85,greenery))*(.55+.9*hue));
-    old=mix(vec3(.035,.055,.02),vec3(.12,.075,.016),turned);
+    float turned=sat((1.-smoothstep(.4,.85,greenery))*(.75+.6*hue));
+    old=mix(vec3(.035,.055,.02),vec3(.17,.105,.02),turned);
     fresh=mix(vec3(.075,.1,.028),vec3(.28,.19,.034),turned);
   }else if(species==BROADLEAF){
     old=mix(vec3(.034,.05,.026),vec3(.05,.062,.02),hue);
