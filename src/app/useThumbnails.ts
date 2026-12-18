@@ -3,6 +3,7 @@ import { defaultCamera, type CameraState } from "../engine/camera";
 import { LANDSCAPE_IDS, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import { defaultSettings, type SceneSettings } from "../engine/settings";
 import { GALLERY } from "./gallery";
+import type { ViewState } from "./urlState";
 import type { ViewportController } from "./viewport";
 
 export interface Thumbnails {
@@ -38,6 +39,11 @@ async function renderThumbnail(
   return toDataUrl(await controller.renderStill({ settings, camera, ...size }));
 }
 
+/** A gallery-size preview of a whole view, rendered from its own camera. */
+export function renderGalleryThumbnail(controller: ViewportController, { settings, camera }: ViewState): Promise<string> {
+  return renderThumbnail(controller, settings, camera, { width: GALLERY_WIDTH, height: GALLERY_HEIGHT, samples: GALLERY_SAMPLES });
+}
+
 /** Renders small previews of every landscape and light once the first view has settled. */
 export function useThumbnails(controller: ViewportController | null, start: boolean): Thumbnails {
   const [thumbnails, setThumbnails] = useState<Thumbnails>({ landscapes: {}, lightings: {}, gallery: {} });
@@ -46,11 +52,7 @@ export function useThumbnails(controller: ViewportController | null, start: bool
     let cancelled = false;
     (async () => {
       for (const { id, view } of GALLERY) {
-        const url = await renderThumbnail(controller, view.settings, view.camera, {
-          width: GALLERY_WIDTH,
-          height: GALLERY_HEIGHT,
-          samples: GALLERY_SAMPLES,
-        });
+        const url = await renderGalleryThumbnail(controller, view);
         if (cancelled) return;
         setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
       }

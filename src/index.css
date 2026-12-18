@@ -188,6 +188,30 @@ button {
   border-color: rgba(255, 255, 255, 0.22);
 }
 
+.gallery-saved {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.gallery-saved .text-button {
+  margin-left: 10px;
+}
+
+.gallery-placeholder:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.gallery-placeholder-thumb {
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 1.5px dashed rgba(255, 255, 255, 0.3);
+  color: var(--muted);
+}
+
 .gallery-thumb {
   display: block;
   width: 100%;

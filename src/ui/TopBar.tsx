@@ -1,6 +1,6 @@
 import type { InteractionMode } from "../app/viewport";
-import { GALLERY } from "../app/gallery";
-import { CameraIcon, ChevronIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
+import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
+import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
   readonly mode: InteractionMode;
@@ -12,20 +12,15 @@ export interface TopBarProps {
   readonly onShare: () => void;
   readonly onFullscreen: () => void;
   readonly onHide: () => void;
-  readonly galleryOpen: boolean;
-  readonly galleryThumbnails: Readonly<Partial<Record<string, string>>>;
-  readonly onToggleGallery: () => void;
-  readonly onSelectGalleryItem: (id: string) => void;
+  readonly gallery: GalleryMenuProps;
 }
-
-const GALLERY_COLUMNS = 2;
 
 const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: () => React.JSX.Element }[] = [
   { id: "look", label: "Look", hint: "Drag to look around, scroll to move", icon: EyeIcon },
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
 ];
 
-export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onShare, onFullscreen, onHide, galleryOpen, galleryThumbnails, onToggleGallery, onSelectGalleryItem }: TopBarProps) {
+export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onShare, onFullscreen, onHide, gallery }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -68,30 +63,7 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
             <HideIcon />
           </button>
         </div>
-        <div className="gallery">
-          <button type="button" className={`glass gallery-toggle${galleryOpen ? " active" : ""}`} aria-expanded={galleryOpen} onClick={onToggleGallery}>
-            Gallery
-            <span className={`chevron${galleryOpen ? "" : " flipped"}`}>
-              <ChevronIcon />
-            </span>
-          </button>
-          {galleryOpen && (
-            <div
-              className="popover gallery-popover"
-              role="listbox"
-              aria-label="Gallery"
-              style={{ "--columns": Math.min(GALLERY_COLUMNS, GALLERY.length) } as React.CSSProperties}
-            >
-              {GALLERY.map(({ id, name, caption }) => (
-                <button type="button" key={id} role="option" aria-selected={false} className="gallery-card" onClick={() => onSelectGalleryItem(id)}>
-                  {galleryThumbnails[id] ? <img className="gallery-thumb" src={galleryThumbnails[id]} alt="" /> : <span className="gallery-thumb thumb-empty" />}
-                  <span className="gallery-name">{name}</span>
-                  <span className="gallery-caption">{caption}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <GalleryMenu {...gallery} />
       </div>
     </header>
   );

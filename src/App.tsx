@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GALLERY } from "./app/gallery";
 import { useBirds } from "./app/useBirds";
+import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
 import { useThumbnails } from "./app/useThumbnails";
 import { useViewport } from "./app/useViewport";
@@ -63,6 +64,7 @@ export function App() {
     onCameraChange: setCamera,
   });
   const thumbnails = useThumbnails(controller, settled);
+  const savedView = useSavedView(controller, { settings, camera });
   const drawBirds = useBirds(controller, birdsRef, playing);
   const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
   const sharer = useShare(controller, { settings, camera, decorate: drawBirds });
@@ -98,6 +100,12 @@ export function App() {
     const item = GALLERY.find((candidate) => candidate.id === id);
     if (!item) return;
     applyView(item.view);
+    setPanel(null);
+  }
+
+  function applySavedView(): void {
+    if (!savedView.saved) return;
+    applyView(savedView.saved.view);
     setPanel(null);
   }
 
@@ -156,10 +164,16 @@ export function App() {
           onShare={() => void sharer.share()}
           onFullscreen={toggleFullscreen}
           onHide={() => setHidden(true)}
-          galleryOpen={panel === "gallery"}
-          galleryThumbnails={thumbnails.gallery}
-          onToggleGallery={() => togglePanel("gallery")}
-          onSelectGalleryItem={applyGalleryItem}
+          gallery={{
+            open: panel === "gallery",
+            thumbnails: thumbnails.gallery,
+            savedView: savedView.saved,
+            saving: savedView.saving,
+            onToggle: () => togglePanel("gallery"),
+            onSelect: applyGalleryItem,
+            onSelectSaved: applySavedView,
+            onSaveCurrent: () => void savedView.saveCurrent(),
+          }}
         />
 
         {panel === "adjust" && (
