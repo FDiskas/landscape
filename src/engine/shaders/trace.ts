@@ -298,6 +298,38 @@ float treeSpecies(float pick,float ground){
 
 bool deadSnag(float species,vec3 traits){return species==SPRUCE&&traits.z<SNAG_SHARE;}
 
+/** Foliage colour of a species as the heightfield crowns and the distant woods draw it: dark spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
+vec3 foliageColour(float species,float tone){
+  if(species==LARCH){
+    float autumn=1.-smoothstep(.4,.85,greenery);
+    return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
+  }
+  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
+  return vec3(.012,.021,.014)*(.75+.5*tone);
+}
+
+/**
+ * Albedo of a modelled crown. The tree's own random (tone) sets its hue as well as its brightness, so no two
+ * trees match, and larch turns gold tree by tree as greenery falls. Tips is the share of fresh growth at the
+ * surface (0 deep among the branches, 1 on the outer tufts): lighter and yellower than the old, shaded needles.
+ */
+vec3 crownColour(float species,float tone,float tips){
+  float hue=smoothstep(.1,.9,tone);
+  vec3 old,fresh;
+  if(species==LARCH){
+    float turned=sat((1.-smoothstep(.4,.85,greenery))*(.55+.9*hue));
+    old=mix(vec3(.035,.055,.02),vec3(.12,.075,.016),turned);
+    fresh=mix(vec3(.075,.1,.028),vec3(.28,.19,.034),turned);
+  }else if(species==BROADLEAF){
+    old=mix(vec3(.034,.05,.026),vec3(.05,.062,.02),hue);
+    fresh=vec3(.068,.09,.026);
+  }else{
+    old=mix(vec3(.016,.028,.026),vec3(.026,.032,.02),hue);
+    fresh=vec3(.05,.07,.024);
+  }
+  return mix(old,fresh,tips)*(.85+.3*tone);
+}
+
 /**
  * Crown height above ground (x), species (y) and a per-tree random (z) of the
  * tallest crown drawn as height. Site is the ground point under the sample.
@@ -691,16 +723,6 @@ float foliageExtinction(float material){
 }
 float foliageSpecies(float material){return material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;}
 
-/** Foliage colour of a species: near-black spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
-vec3 foliageColour(float species,float tone){
-  if(species==LARCH){
-    float autumn=1.-smoothstep(.4,.85,greenery);
-    return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
-  }
-  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
-  return vec3(.012,.021,.014)*(.75+.5*tone);
-}
-
 /**
  * Adds a crown (parts in metres, as conifer() gives them) to the sample. Its
  * rim fades over a pixel at least, so that a crown far away blurs instead of
@@ -959,7 +981,7 @@ void addFoliage(inout FoliageView view,vec4 foliage,float t,float ds,vec2 xz){
   // A crown is lit from one side by a sun that is warm and a sky that is grey; a surface turns that into green by its
   // normal, a volume has none, so the leaves' own colour is pushed toward green here (needles and larch less).
   vec3 leafy=foliage.y==MAT_LEAVES?vec3(.92,1.3,.6):vec3(.95,1.15,.75);
-  vec3 albedo=foliageColour(foliageSpecies(foliage.y),foliage.w)*leafy*standTint(xz)*weight;
+  vec3 albedo=crownColour(foliageSpecies(foliage.y),foliage.w,smoothstep(.45,1.,exposure))*leafy*standTint(xz)*weight;
   float through=foliage.y==MAT_NEEDLES?.15:.6;
   view.reflects+=albedo*exposure;
   view.glows+=albedo*through*exposure;
@@ -1884,16 +1906,6 @@ float canopyShadow(vec3 p,float density){
 }
 
 #ifndef FOLIAGE_VOLUME
-/** Foliage colour of a species: near-black spruce, fresh or (with little greenery) golden larch, brighter broadleaf. */
-vec3 foliageColour(float species,float tone){
-  if(species==LARCH){
-    float autumn=1.-smoothstep(.4,.85,greenery);
-    return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
-  }
-  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
-  return vec3(.012,.021,.014)*(.75+.5*tone);
-}
-
 /** Albedo of a modelled plant by material and its own tone. */
 #else
 /** Albedo of a solid plant (wood or shrub) by material and its own tone. */
@@ -1907,7 +1919,8 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
     return bark*(.6+.6*furrows);
   }
   // Sprays of needles and leaves a hand or two across.
-  float spray=.75+.5*solidNoise(p,.0011,fp).b;
+  float sprayNoise=solidNoise(p,.0011,fp).b;
+  float spray=.75+.5*sprayNoise;
 #endif /* ! FOLIAGE_VOLUME */
   if(material==MAT_SHRUB){
 #ifndef FOLIAGE_VOLUME
@@ -1922,7 +1935,8 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
   }
 #ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
-  return foliageColour(species,tone)*spray*standTint(p.xz);
+  float tips=smoothstep(.4,.8,sprayNoise)*(1.-hit.z);
+  return crownColour(species,tone,tips)*spray*standTint(p.xz);
 #else
   float furrows=solidNoise(p*vec3(1,.12,1),.0012,fp).g;
   vec3 bark=material==MAT_DEADWOOD?vec3(.2,.19,.175):vec3(.085,.07,.058);
@@ -2326,9 +2340,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float lift=canopy>0.?p.y-ground-groundDetail(xz,ground,baked.y,footprintDistance)*fade:0.;
   float tree=step(.0004,canopy)*smoothstep(.0001,.0006,lift);
   // Each tree gets its own shade and a touch of yellow or blue.
-  vec3 foliage=foliageColour(crown.y,crown.z)*(.85+.3*fine.b)*standTint(xz);
-  foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
   float within=sat(lift/max(canopy,.001));
+  vec3 foliage=crownColour(crown.y,crown.z,smoothstep(.55,1.,within)*smoothstep(.3,.7,fine.b))*(.85+.3*fine.b)*standTint(xz);
+  foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
   float clumps=1.;
   if(tree>0.){
     vec4 leafBump=foliageBump(p,surfaceNormal,fp);
