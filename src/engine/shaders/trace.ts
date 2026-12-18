@@ -125,6 +125,8 @@ const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14., FOG_STREAK_KM=1.
 const float FOG_LAYERS=7.;
 // The fog thins out below its height and ends at most at this multiple of it.
 const float FOG_CEILING=1.2;
+// Share of the Fog height that the thinnest fog fills, and the fog value at which the layer is at full height.
+const float FOG_FILM=.12, FOG_FILM_FULL=.45, FOG_FILM_BOOST=2.2;
 const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
 const float FOG_FAR=40.;
 const float CLOUD_FAR=MAX_DIST;
@@ -1524,6 +1526,12 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
 // The warp of the plan at the point being sampled; it varies over kilometres, so the sun's path reuses it.
 vec2 fogWarp;
 
+/**
+ * Thickness (km) of the fog layer. Thin fog is a film on the water, almost a line, and thickens to the
+ * Fog height setting as the fog value rises; moderate and heavy fog keep the setting as it is.
+ */
+float fogLayer(){return fogHeight*mix(FOG_FILM,1.,smoothstep(0.,FOG_FILM_FULL,fog));}
+
 /** Contrast about the middle of a noise value: the fog's patches and tops need wide swings, not the noise's narrow bell. */
 float fogContrast(float n){return sat((n-.5)*2.4+.5);}
 
@@ -1549,11 +1557,11 @@ vec2 fogBody(vec2 q,float u,float footprint,out vec4 bank,out vec2 turned,out fl
 
 vec2 fogDensity(vec3 p,float footprint){
   float h=p.y-fogFloor;
-  if(h<=0.||h>=fogHeight*FOG_CEILING)return vec2(0);
+  if(h<=0.||h>=fogLayer()*FOG_CEILING)return vec2(0);
   vec2 q=p.xz+cloudShift*.3;
   fogWarp=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*1.9;
   q+=fogWarp;
-  float u=h/fogHeight;
+  float u=h/fogLayer();
   vec4 bank;vec2 turned;float swell;
   vec2 shape=fogBody(q,u,footprint,bank,turned,swell);
   float body=shape.x*shape.y;
@@ -1566,10 +1574,10 @@ vec2 fogDensity(vec3 p,float footprint){
   // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
   float ground=max(baseHeight(p.xz),fogFloor);
   float above=max(p.y-ground,0.);
-  d*=mix(.3,1.,exp(-above/(fogHeight*.7)));
+  d*=mix(.3,1.,exp(-above/(fogLayer()*.7)));
   // Cold air pools over the lake and thins out over the warmer slopes; streaks of it creep up the land and
   // across the water, long in one direction and narrow in the other, so the bank ends in tendrils, not in an edge.
-  float slope=smoothstep(0.,.6,(ground-fogFloor)/fogHeight);
+  float slope=smoothstep(0.,.6,(ground-fogFloor)/fogLayer());
   float streaks=planarNoise(vec2(turned.x*.45,turned.y*1.7),FOG_STREAK_KM,.27,footprint).g;
   d*=mix(1.,.5,slope)*mix(1.,mix(.35,1.35,smoothstep(.25,.75,streaks)),mix(.45,1.,slope));
   // Slow, very large swells in density (tens of kilometres), so the bank is never one even cream.
@@ -1577,15 +1585,16 @@ vec2 fogDensity(vec3 p,float footprint){
   // Far banks thin out: the sight line through a layer is the whole sight line, and would end in a wall.
   float reach=distance(p,eye);
   d*=mix(1.,.28,smoothstep(.8,8.,reach))*mix(.55,1.,smoothstep(.1,1.4,reach));
-  return vec2(sat(d)*(.5+.5*fog),u);
+  // A film is optically thin for its height, so it needs more density per metre to stay a visible line of mist.
+  return vec2(sat(d)*(.5+.5*fog)*mix(FOG_FILM_BOOST,1.,smoothstep(0.,FOG_FILM_FULL,fog)),u);
 }
 
 /** The bank without its fine carving, which is all that the sun's path through the fog needs. */
 float fogCoarse(vec3 p){
   float h=p.y-fogFloor;
-  if(h<=0.||h>=fogHeight*FOG_CEILING)return 0.;
+  if(h<=0.||h>=fogLayer()*FOG_CEILING)return 0.;
   vec4 bank;vec2 turned;float swell;
-  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogHeight,.04,bank,turned,swell);
+  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogLayer(),.04,bank,turned,swell);
   return shape.x*shape.y;
 }
 
@@ -1637,7 +1646,7 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
 vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   depth=tEnd;
   if(fog<=0.)return vec4(0,0,0,1);
-  float ceiling=fogFloor+fogHeight*FOG_CEILING;
+  float ceiling=fogFloor+fogLayer()*FOG_CEILING;
   float t0=0.,t1=min(tEnd,FOG_FAR);
   if(abs(rd.y)>1e-5){
     float a=(fogFloor-ro.y)/rd.y,b=(ceiling-ro.y)/rd.y;
