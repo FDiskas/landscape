@@ -1608,15 +1608,25 @@ float fogSunlight(vec3 p){
 }
 
 /**
+ * Sky colour at the horizon toward a ray: warm around the sun, as the sky is. Fog is lit by the air around it,
+ * so a ray that looks down at the water must not take the colour of the dark ground below the horizon.
+ */
+vec3 fogHorizonAir(vec3 rd){
+  vec3 along=normalize(vec3(rd.x,0.,rd.z)+vec3(1e-4,0.,0.));
+  float a=max(0.,1.-dot(along,sunDir));
+  return horizon+sunColor*halo*(.028*exp(-4.9*a)+.152*exp(-30.*a));
+}
+
+/**
  * Light of the fog: the beam scattered all round and strongly forward, so that fog
  * glows toward the sun, over pale skylight that is bluer in shade.
  */
 vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   float mu=dot(rd,sunDir);
-  vec3 beam=sunColor*sunVis*(.14+.12*hg(mu,.62));
+  vec3 beam=sunColor*sunVis*(.1+.15*hg(mu,.7)+.04*hg(mu,-.25));
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   vec3 ambient=mix(grey,air,.55)*.5+skyLight*.25+bounce*.25;
-  return beam+ambient*(.7+.3*u);
+  return beam+ambient*(.55+.45*u);
 }
 
 /**
@@ -1637,6 +1647,7 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   float start=fract(lightJitter*7.13+.29);
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);
+  vec3 fogAir=mix(air,fogHorizonAir(rd),.7);
   // Fewer steps while the camera moves: the picture is rough anyway, and the fog is the costliest layer.
   int steps=quality==0?FOG_STEPS_MOTION:FOG_STEPS;
   for(int i=0;i<FOG_STEPS;i++){
@@ -1650,7 +1661,7 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
     if(d<=.001)continue;
     float stepT=exp(-d*FOG_EXTINCTION*ds);
     float absorbed=transmittance*(1.-stepT);
-    gathered+=fogLight(rd,air,d>.02?fogSunlight(p)*fogShadow(p):0.,fogHere.y)*absorbed;
+    gathered+=fogLight(rd,fogAir,d>.02?fogSunlight(p)*fogShadow(p):0.,fogHere.y)*absorbed;
     weight+=absorbed;weightedT+=absorbed*t;
     transmittance*=stepT;
     if(transmittance<.01)break;
