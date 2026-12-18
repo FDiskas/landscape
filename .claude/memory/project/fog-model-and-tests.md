@@ -7,7 +7,7 @@ updated: 2026-12-18
 ---
 
 ### Rule / Fact
-- Fog code is in `src/engine/shaders/trace.ts`, section "valley fog". Marched bank (`traceFog`, 20 steps, 14 in motion) plus `slopeMist` (closed form at the terrain hit, no steps).
+- Fog code is in `src/engine/shaders/trace/fog.ts` (constants in `fogConstants.ts`). Marched bank (`traceFog`, 20 steps, 14 in motion) plus `slopeMist` (closed form at the terrain hit, no steps).
 - `fogLayer()` = Fog height x film factor: below fog 0.45 the layer thins to a film on the water (12 % of the setting at fog 0) and density is boosted so it stays a visible line.
 - Bank top and patches come from two turned plan lattices plus a 14 km swell (`fogBody`); coverage saturates as `1-exp(-1.1 fog)`, so fog 3 is never a slab.
 - Colour comes from `fogHorizonAir` (horizon sky in the ray's azimuth), not from the sky colour along the ray: a downward ray otherwise takes the dark blue of the ground below the horizon.

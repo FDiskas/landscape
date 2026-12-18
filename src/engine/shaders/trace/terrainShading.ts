@@ -1,0 +1,303 @@
+/** Hillside structure and the shading of a terrain hit. */
+export const TERRAIN_SHADING = /* glsl */ `
+// ---------------------------------------------------------------- hillside structure
+/** Share of a noise feature that a pixel footprint still resolves: all of it until a pixel spans a twentieth of the tile, none past a fifth. */
+float resolvedAt(float fp,float tile){return 1.-smoothstep(tile*.05,tile*.2,fp);}
+
+/** Slope (d height / d xz) of one octave of ground relief with the given tile (km) and strength, at the pixel's own scale. */
+vec2 reliefSlope(vec2 xz,float tile,float layer,float fp,float strength){
+  float e=max(tile/VOLUME_TEXELS,fp);
+  float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+  float h0=detailNoise(xz,tile,layer,fp).g;
+  float hx=detailNoise(xz+vec2(e,0),tile,layer,fp).g;
+  float hz=detailNoise(xz+vec2(0,e),tile,layer,fp).g;
+  return vec2(hx-h0,hz-h0)/e*tile*strength*resolvedAt(fp,tile);
+}
+
+/** What the middle scale adds to a hillside: lushness (+) or dryness (-), exposed rock, cavity shade and relief slope. */
+struct Hillside{float lush;float rock;float cavity;vec2 slope;};
+
+/**
+ * The middle scale, 15 to 300 m, which neither the baked normals (23 m texels) nor the sward noise (6 m
+ * tussocks, gone by 400 m) reach, so that hills read as smooth painted forms. Form decides where things
+ * go (hollows and drains are lush, ribs and shoulders dry and stony); noise only breaks that up into
+ * patches. Each scale fades with the pixel footprint to its mean, so nothing shimmers or repeats.
+ */
+Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief,vec2 fall){
+  vec4 broadPatch=planarNoise(xz,.55,.47,fp);
+  vec4 pocket=detailNoise(xz,.11,.65,fp);
+  float resolvedPockets=resolvedAt(fp,.11);
+  float hollow=sat(drainage*1.5-convex*.8);
+  float rib=sat(convex*1.1+(1.-upness)*1.2-.2);
+  // Flat meadow has no form to follow, and noise alone there reads as moss blobs: the noise terms keep a fraction.
+  float hilly=1.-smoothstep(.9,.985,upness);
+  float noisy=.25+.75*hilly;
+  Hillside h;
+  h.lush=(hollow-rib*.9)*.3+((broadPatch.g-.47)*.9+(pocket.g-.47)*.45*resolvedPockets)*noisy;
+  h.rock=sat(rib*.8+((broadPatch.b-.5)*.9+(pocket.g-.5)*.7*resolvedPockets)*noisy-.25);
+  h.cavity=(pocket.g-.47)*resolvedPockets*hilly;
+  h.slope=vec2(0);
+  if(relief){
+    h.slope=(reliefSlope(xz,.45,.53,fp,.1)+reliefSlope(xz,.11,.59,fp,.08)+reliefSlope(xz,.028,.69,fp,.06))*(.2+.8*hilly);
+    // Gullies and ribs that the 23 m texels cannot hold: ridged noise stretched along the fall line (about 4.5 times
+    // longer than wide), so water-cut channels run straight down a flank at every distance the pixel still resolves.
+    vec2 across=vec2(-fall.y,fall.x);
+    float tile=.085;
+    float e=max(tile/VOLUME_TEXELS*1.5,fp*.7);
+    vec2 g=vec2(dot(xz,across),dot(xz,fall)*.22);
+    float g0=1.-abs(detailNoise(g,tile,.73,fp).g*2.-1.);
+    float ga=1.-abs(detailNoise(g+vec2(e,0),tile,.73,fp).g*2.-1.);
+    float gl=1.-abs(detailNoise(g+vec2(0,e),tile,.73,fp).g*2.-1.);
+    vec2 d=vec2(ga-g0,gl-g0)/e*tile*.07;
+    float steep=sat((1.-upness)*5.)*(1.-sat((1.-upness-.55)*4.));
+    h.slope+=(across*d.x+fall*d.y*.22)*steep*resolvedAt(fp,tile);
+    h.cavity-=(g0-.5)*steep*.5*resolvedAt(fp,tile);
+  }
+  return h;
+}
+
+/**
+ * The floor under trees: a mat of rust-brown needles over dark humus, cushions of moss and bilberry where a little light
+ * gets through (more so where the woods are thin), and a scatter of twigs and cones.
+ */
+vec3 forestFloor(vec2 xz,float fp,vec4 fine,float woods){
+  vec4 duff=detailNoise(xz,.0035,.83,fp);
+  vec4 patches=detailNoise(xz,.035,.29,fp);
+  vec3 needles=mix(vec3(.034,.024,.017),vec3(.085,.056,.034),smoothstep(.3,.75,duff.g*.6+fine.r*.4));
+  vec3 humus=vec3(.024,.02,.016);
+  vec3 floor=mix(needles,humus,smoothstep(.55,.8,patches.r)*.8);
+  float lit=1.-smoothstep(.4,1.,woods);
+  float moss=smoothstep(.5-.12*lit,.72,patches.g*.65+fine.g*.35);
+  floor=mix(floor,mix(vec3(.026,.05,.014),vec3(.04,.062,.02),duff.b),moss*(.45+.4*lit));
+  float bilberry=smoothstep(.62,.78,patches.b)*smoothstep(.5,.8,duff.a)*lit;
+  floor=mix(floor,vec3(.034,.058,.018),bilberry*.8);
+  vec4 litterFleck=detailNoise(xz,.0011,.57,fp);
+  float twigs=smoothstep(.7,.8,litterFleck.b*.6+litterFleck.g*.4)*(1.-moss*.6);
+  floor*=.8+.4*litterFleck.r;
+  return mix(floor,vec3(.11,.082,.054),twigs*.6);
+}
+
+/** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
+vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants){
+  if(plants.struck)return shadeVegetation(p,rd,plotAt(p.xz,footprintDistance),plants);
+  float plantShade=plants.shade;
+  vec2 xz=p.xz;
+  vec4 s=surfaceAt(xz);
+  vec3 baked=bakedNormal(s);
+  float ao=s.z,convex=s.w;
+  float fp=footprintDistance*pixelAngle;
+  vec2 hf=groundSample(xz,footprintDistance);
+  float ground=hf.x,drainage=hf.y;
+  vec3 nBase=groundNormal(xz,footprintDistance,fp,baked);
+  float fade=detailed?detailFade(footprintDistance):0.;
+  // Same inputs as the march, so crowns are shaded where they were hit.
+  float woods=forestDensity(xz,ground,baked.y);
+  vec3 crown=fade>0.?treeCanopy(vec3(xz.x,ground,xz.y),woods):vec3(0);
+  float canopy=crown.x*fade;
+  vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
+  vec4 broad=planarNoise(xz,1.9,.43,fp);
+  vec4 fine=detailNoise(xz,.21,.77,fp);
+  float rel=ground-waterLevel;
+  // Shore bands are measured along the ground, not up the bank: a metre of rise is a few metres of beach on a steep bank
+  // and dozens on a flat one, so by height alone the band shrank to a hairline. shoreRel is the height a 7 degree bank
+  // would have at the same distance from the water.
+  float bankRise=sqrt(max(1.-nBase.y*nBase.y,0.))/max(nBase.y,.2);
+  float shoreRel=rel*SHORE_BANK/max(bankRise,.04);
+  // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
+  Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed,normalize(nBase.xz+vec2(1e-4)));
+  float aboveWater=smoothstep(0.,.004,rel);
+  n=normalize(vec3(n.x-hill.slope.x*n.y*aboveWater,n.y,n.z-hill.slope.y*n.y*aboveWater));
+
+  // Grass holds on gentle and concave ground, broken by rock where the slope steepens.
+  // How well the slope keeps soil. Smooth ground gives one clean line between rock and turf, so the edge is broken at
+  // every scale: broad patches, stands of turf a few tens of metres across (in 3D, so a face does not stretch them)
+  // and tufts clinging in the pockets.
+  float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1
+    +(solidNoise(p,.06,fp).g-.5)*.18+(solidNoise(p,.012,fp).b-.5)*.22+(solidNoise(p,.0035,fp).a-.5)*.14;
+  float hold=nBase.y+patchy+drainage*.14-convex*.18;
+  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel);
+  // Scree collects in hollows below steep faces, and as a ragged apron where the face gives way to turf.
+  float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
+  float apron=smoothstep(.5,.6,hold)*(1.-smoothstep(.66,.78,hold));
+  float scree=max(smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover),
+    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55);
+  // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
+  float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
+  float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
+  // Steep banks get a strip of gravel too, only narrower.
+  float sand=(1.-smoothstep(beachEdge*.5,beachEdge,shoreRel+shoreFine*.0009))*smoothstep(.45,.82,nBase.y);
+  float shoreWet=1.-smoothstep(.0001,.0016+shoreFine*.0008,shoreRel);
+  // Snow lingers in gullies and hollows; wind strips the ridges.
+  float snowCover=smoothstep(snowLine-.12,snowLine+.12,ground+(broad.r-.6)*.35-convex*.1+drainage*.12)
+    *smoothstep(.4,.66,n.y)*snow;
+
+  // Boulders sit on top of everything but snow and trees.
+  float near=fade>0.?nearFade(footprintDistance):0.;
+  vec2 stone=near>0.?boulderField(xz,boulderDensity(xz,ground,baked.y)):vec2(0);
+  float boulder=smoothstep(.00003,.00015,stone.x)*near;
+  grassCover*=1.-boulder;
+  scree*=1.-boulder;
+
+  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder);
+  vec3 surfaceNormal=n;
+  vec4 bump=rockBump(p,n,fp);
+  n=normalize(mix(n,bump.xyz,rockiness));
+  vec2 beds=rockBeds(xz,ground,fp);
+  vec3 rock=rockAlbedo(p,fp,drainage,beds)*sat(1.+bump.w*1.4);
+  // The riser of each bed is shaded by the overhang of the one above.
+  rock*=mix(.72,1.,smoothstep(0.,.25,beds.x));
+  rock=mix(rock,rock*(.75+.5*stone.y),boulder);
+  if(detailed)rock=weatheredRock(rock,p,n,drainage);
+  vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
+  // Talus under a face is weathered and lichened, darker than fresh gravel.
+  gravel*=mix(1.,.5,apron);
+
+  vec3 albedo=mix(rock,gravel,scree);
+  float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
+  Sward sward=swardField(xz,fp,drainage,broad);
+  sward.green=sat(sward.green+hill.lush);
+  vec3 grass=grassAlbedo(sward,xz,fp,ground,alpine,broad,fine);
+  ao*=mix(1.,(.6+.4*sward.density)*(1.+hill.cavity*.6),grassCover);
+  // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
+  if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
+  float swardShade=1.;
+  // Close up, the sward is a layer of blades over dark soil; further out, its mean.
+  // Under trees the turf gives way to needle litter and moss: few blades grow in that shade.
+  float understorey=sat(woods*1.6);
+  float bladeView=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover)*(1.-FLOOR_BLADE_LOSS*understorey);
+  float slant=max(dot(-rd,nBase),0.);
+  float meanShade=mix(.92,.72,slant);
+  if(bladeView>0.){
+    vec3 blade=grassBlades(p,rd,nBase,swardHeight(xz,ground,drainage,sward),sward.density);
+    float hit=step(.001,blade.x);
+    vec3 straw=vec3(.17,.14,.07);
+    // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
+    // more toward the tips of dry clumps.
+    vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z)*(.55+.9*sward.lit);
+    float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
+    struck=mix(struck,straw*(.7+.6*blade.z),dead);
+    if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground)*.3)struck=petalField(xz,0.,broad,fine);
+    vec3 bladeColor=mix(SOIL,struck,hit);
+    float bladeShade=mix(.5,mix(.45,1.,pow(blade.x,1.4)),hit);
+    grass=mix(grass,bladeColor,bladeView);
+    swardShade=mix(meanShade,bladeShade,bladeView);
+    // Blades face every way, so each catches the sun differently.
+    float facing=blade.z*TAU*5.;
+    vec3 bladeNormal=normalize(nBase*.6+vec3(cos(facing),0.,sin(facing)));
+    n=normalize(mix(n,bladeNormal,bladeView*hit*grassCover));
+  }else{
+    swardShade=meanShade;
+  }
+  grass=mix(grass,forestFloor(xz,fp,fine,woods),understorey*.9);
+  // Shrubs too far to model darken the turf instead.
+  float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
+  grass=mix(grass,vec3(.022,.036,.015),scrub);
+  albedo=mix(albedo,grass,grassCover);
+  if(sand>.01){
+    vec4 grain=detailNoise(xz,.0016,.71,fp);
+    // Sand on gentle banks, dark wet shingle where the bank is steep.
+    vec3 beach=mix(vec3(.15,.14,.125)*(.7+.6*grain.g),vec3(.27,.245,.2)*(.88+.24*grain.b),smoothstep(.62,.9,nBase.y));
+    // Pebbles where the beach is coarse, bright sand elsewhere.
+    float coarse=smoothstep(-.06,.1,shoreWide+shoreFine*.5)*smoothstep(.0004,.0012,shoreRel);
+    float pebble=smoothstep(.62,.74,grain.a)*coarse;
+    beach=mix(beach,vec3(.15,.14,.125)*(.55+.9*grain.g),pebble);
+    // The strand line: dark wrack along a contour of the tide, and now and then a bleached log.
+    float tide=exp(-pow((shoreRel-.0015-shoreWide*.004)/.00045,2.));
+    float wrack=tide*(1.-smoothstep(0.,.03,abs(planarNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
+    beach=mix(beach,vec3(.11,.09,.065),wrack*.5);
+    float driftwood=tide*(1.-smoothstep(0.,.012,abs(planarNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
+      *smoothstep(.55,.66,planarNoise(xz,.14,.87,fp).b);
+    beach=mix(beach,vec3(.26,.23,.19)*(.8+.4*grain.g),driftwood);
+    // Wet sand is dark and slick.
+    beach*=mix(1.,.5,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
+    albedo=mix(albedo,beach,sand);
+  }
+  albedo*=mix(.55,1.,smoothstep(0.,.0015,shoreRel));
+  // Turf at the water is soaked: darker and lusher, a band tens of metres wide with a ragged edge.
+  albedo*=mix(.62,1.,smoothstep(.0005,.008,shoreRel+shoreFine*.003));
+  // The splash zone: whatever the bank, rock, turf or gravel, the first metre or two above the water is wet, dark
+  // and slick, its upper edge ragged where the lapping reaches. Measured up from the water at the hit itself, so it is
+  // a band of constant height on a cliff as on a beach.
+  float lapped=p.y-waterLevel;
+  float splash=1.-smoothstep(.0001,.0007+max(shoreFine*.0016+shoreWide*.0012+.0012,0.),lapped);
+  albedo*=mix(1.,.42,splash);
+  albedo*=mix(1.,swardShade,grassCover);
+  // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
+  float ledge=1.-smoothstep(.0,.3,beds.x);
+  snowCover*=mix(1.,smoothstep(.42,.7,n.y+ledge*.18),rockiness);
+
+  vec3 needles=foliageColour(SPRUCE,fine.g);
+  // Height above the bare ground: a hit well above it is a crown, even at the crown's thin rim.
+  float lift=canopy>0.?p.y-ground-groundDetail(xz,ground,baked.y,footprintDistance)*fade:0.;
+  float tree=step(.0004,canopy)*smoothstep(.0001,.0006,lift);
+  // Each tree gets its own shade and a touch of yellow or blue.
+  float within=sat(lift/max(canopy,.001));
+  vec3 foliage=crownColour(crown.y,crown.z,smoothstep(.55,1.,within)*smoothstep(.3,.7,fine.b))*(.85+.3*fine.b)*standTint(xz);
+  foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
+  float clumps=1.;
+  if(tree>0.){
+    vec4 leafBump=foliageBump(p,surfaceNormal,fp);
+    n=normalize(mix(n,leafBump.xyz,tree));
+    clumps=sat(1.+leafBump.w*1.6);
+  }
+  float distantWoods=woods*(1.-fade);
+  vec3 woodsColour=needles*.85;
+  float woodsAo=.62;
+  if(distantWoods>.01){
+    // Beyond the modelled crowns a forest still reads as trees: sunlit crowns and dark gaps at crown
+    // scale, and pale patches of broadleaf. The noise mips out with distance, so it never shimmers.
+    vec4 crowns=detailNoise(xz,.06,.5,fp);
+    float clump=smoothstep(.2,.85,crowns.b*.65+crowns.g*.35);
+    float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
+    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump)*standTint(xz);
+    woodsAo*=.75+.5*clump;
+  }
+  albedo=mix(albedo,woodsColour,distantWoods);
+  ao*=mix(1.,woodsAo,distantWoods);
+  albedo=mix(albedo,foliage*mix(.6,1.2,within)*clumps,tree);
+  // Light pools between the trunks: the floor under the crowns is darker, and cooler, since only the sky's blue reaches it.
+  float floorShade=understorey*(1.-tree)*(1.-distantWoods);
+  float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree)*mix(1.,FLOOR_SHADE,floorShade);
+  // Snow thins to a dirty edge: grit and meltwater darken it where the cover is thin, never a clean white cut-off.
+  float thin=1.-smoothstep(.35,.95,snowCover);
+  vec3 snowColour=mix(vec3(.8,.84,.9),mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
+  albedo=mix(albedo,snowColour,snowCover*(1.-tree)*(1.-distantWoods*.7));
+
+  float cover=cloudShadow(p);
+  float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cover;
+  vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
+  // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
+  if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
+  sunVis*=plantShade;
+  float ndl=max(dot(n,sunDir),0.);
+  // Snow is translucent: light wraps past the terminator, so it softens instead of cutting off.
+  float snowSeen=snowCover*(1.-tree)*(1.-distantWoods*.7);
+  float wrapped=sat((dot(n,sunDir)+.4)/1.4);
+  float diffuse=mix(ndl,wrapped,snowSeen);
+  // With the sun low the sky is bright all round and the lit horizon fills the shade, warmer on the sunward side.
+  float lowSun=1.-smoothstep(.04,.45,sunDir.y);
+  vec3 sunward=normalize(vec3(sunDir.x,0.,sunDir.z)+vec3(1e-4,0.,0.));
+  float facing=sat(dot(n,sunward)*.5+.5);
+  // The sky is not one colour: slopes facing up see the zenith, vertical ones the bright horizon,
+  // so a slope in shade keeps a pale fill instead of going dark. Steep faces also catch light
+  // thrown back from sunlit ground below.
+  float sideways=1.-n.y*n.y;
+  vec3 light=sunColor*diffuse*sunVis
+    +sky*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
+    +bounce*occlusion*(.6-.4*n.y)
+    +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
+    +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
+  float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
+  vec3 color=albedo*light+albedo*sunColor*backlit*(grassCover*.35+tree*.25)*(1.-snowCover);
+  // Light that enters snow and scatters out: red is absorbed first, so it comes back blue-white,
+  // and it fills the shade side of drifts and the rims of sunlit peaks.
+  float scatterIn=sat(dot(n,sunDir)*.5+.55);
+  color+=albedo*snowSeen*(sunColor*vec3(.3,.58,1.)*sunVis*.16*scatterIn*(1.-.5*ndl)
+    +skyLight*vec3(.55,.85,1.)*occlusion*.12);
+  vec3 hv=normalize(sunDir-rd);
+  // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
+  float glint=smoothstep(.55,.9,solidNoise(p,.0035,fp).g);
+  color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
+  return color;
+}
+`;

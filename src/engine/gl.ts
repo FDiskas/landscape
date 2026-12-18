@@ -180,3 +180,36 @@ export function bindTexture(gl: WebGL2RenderingContext, unit: number, target: nu
   gl.activeTexture(gl.TEXTURE0 + unit);
   gl.bindTexture(target, texture);
 }
+
+/** A texture with the framebuffer that draws into it. */
+export interface RenderTexture {
+  readonly texture: WebGLTexture;
+  readonly framebuffer: WebGLFramebuffer;
+}
+
+/** A square repeating texture of `size` texels with its framebuffer. */
+export function createRenderTexture(gl: WebGL2RenderingContext, internalFormat: number, size: number): RenderTexture {
+  const texture = createTexture2D(gl, { internalFormat, width: size, height: size, repeat: true });
+  return { texture, framebuffer: createFramebuffer(gl, texture) };
+}
+
+export function deleteRenderTexture(gl: WebGL2RenderingContext, target: RenderTexture): void {
+  gl.deleteTexture(target.texture);
+  gl.deleteFramebuffer(target.framebuffer);
+}
+
+const BAKE_STRIP_ROWS = 256;
+
+/** Draws the bound program over a square target in horizontal strips, so no single draw stalls the GPU. */
+export function drawInStrips(gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer, size: number): void {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.viewport(0, 0, size, size);
+  gl.enable(gl.SCISSOR_TEST);
+  for (let y = 0; y < size; y += BAKE_STRIP_ROWS) {
+    gl.scissor(0, y, size, BAKE_STRIP_ROWS);
+    drawFullscreenTriangle(gl);
+    gl.flush();
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}

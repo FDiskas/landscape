@@ -8,7 +8,7 @@ updated: 2026-12-17
 
 ### Rule / Fact
 - `settings.crowns` (`CrownModel`: `"solid"` | `"volume"`, default solid) selects the crown model. UI: Adjust → Tree crowns. URL: `crowns=`.
-- `traceShader(crowns)` in `src/engine/shaders/trace.ts` prepends `#define FOLIAGE_VOLUME` for volume. The renderer builds one program per model lazily (`tracePrograms`), so the first switch to Volume compiles ~20 s in the background.
+- `traceShader(crowns)` in `src/engine/shaders/trace.ts` (it joins the chunks in `shaders/trace/`) prepends `#define FOLIAGE_VOLUME` for volume. The renderer builds one program per model lazily (`tracePrograms`), so the first switch to Volume compiles ~20 s in the background.
 - Volume crowns: near model trees (TREE_MODEL_RANGE) are foliage density that the ray crosses and gathers; far trees stay the solid crown heightfield. Shrubs are solid in both.
 - Volume is slower: compile about +4.7 s, refine to 40 samples about +30%.
 

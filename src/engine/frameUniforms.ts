@@ -1,0 +1,46 @@
+import { projectDirection, type CameraBasis } from "./camera";
+import type { Frame } from "./frame";
+import type { UniformValues } from "./gl";
+import type { ResolvedScene } from "./settings";
+
+/** The cloud base may lift to at least this height (km), however low the peaks. */
+const CLOUD_FLOOR_KM = 1.5;
+/** The cloud base never sinks below this height (km), whatever its lift. */
+const CLOUD_LOWEST_KM = 0.3;
+/** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
+const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
+/** Cloud shapes change as they drift: how far (km per second of animation) the noise that shapes them slides through its volume. */
+const CLOUD_EVOLVE_KM_PER_S = 0.004;
+/** Fog breathing (radians per second of animation): one breath in about 45 s. */
+const FOG_BREATH_RAD_PER_S = 0.14;
+/** Wind sway of the trees (radians per second of animation): one swing in about four seconds. */
+const WIND_SWAY_RAD_PER_S = 1.6;
+const SHAFT_GAIN = 1.1;
+
+/** Cloud layer height, lifted as the scene asks, and the weather's phases after the frame's time (s). */
+export function cloudLayerUniforms({ scene, time }: Frame, peakHeight: number): UniformValues {
+  const ceiling = Math.max(CLOUD_FLOOR_KM, peakHeight * 0.72 + 0.45);
+  const condensation = Math.max(scene.waterLevel + scene.condensationKm, peakHeight * scene.cloudPeakShare);
+  const usual = Math.min(ceiling, condensation);
+  const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
+  const [shiftX, shiftZ] = scene.cloudShift;
+  const [windX, windZ] = CLOUD_WIND_KM_PER_S;
+  return {
+    cloudBase,
+    cloudTop: cloudBase + scene.cloudThicknessKm,
+    cloudShift: [shiftX + windX * time, shiftZ + windZ * time],
+    cloudEvolve: CLOUD_EVOLVE_KM_PER_S * time,
+    fogPhase: FOG_BREATH_RAD_PER_S * time,
+    windPhase: WIND_SWAY_RAD_PER_S * time,
+  };
+}
+
+/** Where the sun shows on the screen, and the strength of its light shafts. */
+export function sunShaftUniforms(basis: CameraBasis, scene: ResolvedScene, aspect: number): UniformValues {
+  const onScreen = projectDirection(basis, scene.sunDir, aspect);
+  if (!onScreen) return { emitter: [0.5, 0.5], shaft: [0, 0, 0] };
+  const edge = Math.min(onScreen[0], onScreen[1], 1 - onScreen[0], 1 - onScreen[1]);
+  const inFrame = Math.min(1, Math.max(0, (edge + 0.03) * 8));
+  const energy = inFrame * scene.haze * scene.haloStrength * SHAFT_GAIN;
+  return { emitter: onScreen, shaft: scene.sunColor.map((c) => Math.sqrt(c) * energy) };
+}

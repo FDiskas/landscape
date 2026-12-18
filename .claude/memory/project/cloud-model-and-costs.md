@@ -7,7 +7,7 @@ updated: 2026-12-18
 ---
 
 ### Rule / Fact
-- Cloud code is in `src/engine/shaders/trace.ts`, section "clouds" (`cloudBody`, `cloudDetail`, `traceClouds`, `sunOpticalDepth`, `cloudShadow`). Layer height is in `renderer.ts` `cloudLayer`.
+- Cloud code is in `src/engine/shaders/trace/clouds.ts` (`cloudBody`, `cloudDetail`, `traceClouds`, `sunOpticalDepth`); `cloudShadow` is in `cloudShade.ts`; the cloud constants are in `cloudConstants.ts`. Layer height is in `src/engine/frameUniforms.ts` `cloudLayerUniforms`.
 - Cloud weather = `cloudWeather(preset.cloudType, settings.fog)` in settings.ts. Preset `dewSpread`, `tower` (0 humilis, 1 congestus), `layer` (0 cumulus, .6 stratocumulus, 1 stratus), `dark`. Fog value is air at its dew point: `smoothstep(.25, 1.1, fog)` pushes `layer` up (max with the preset), `tower` to 0, dewSpread to 1.5 (low base), bases grey (dark >= .55). So high Fog = stratus whatever the Cloud slider says; the slider only sets amount.
 - Shell depth per weather (not fixed): sheet 0.8 km, puffs 2.0 + 0.6*tower km. Base = `min(old height, max(valley floor + dewSpread*125 m, share*peak))`, share .72 for cumulus, .6 for sheets, + the Cloud height slider.
 - Shader (`cloudBody`, `cloudDetail`, uniform `cloudLayer`): layer mixes the coverage map (few gaps), a broad soft `sheet` body in place of isolated puffs, a deeper top (.5 of shell, swelling), softer carve and rim. Presets: dawn .65, golden .55, bluehour .5, sunset .35, night .3, others 0; morning/noon tower .15 (humilis).
@@ -15,7 +15,7 @@ updated: 2026-12-18
 - Weather map: `local` noise is stretched 2.2x along the wind (streets). Tops come from the map and `cloudTower`; the base stays level (offset 40 m).
 - Light: powder (darkens thin sun-facing edges), multiple scatter paler than the beam, blue-grey cool fill in the lowest 22 % of the layer.
 - Shape evolves with `cloudEvolve` (km of vertical noise slide per second of animation); at time 0 it is a no-op, so stills are unchanged.
-- Form follows sky cover (`cloudLayerAmount`, `cloudDarkAmount`, `cloudTowerShift`, `cloudHumidity` in trace.ts; uniforms unchanged): cover < .3 small broken puffs, .4-.6 taller sculpted, > .7 deck with dark thick bases. Humidity = Haze above 1 and Fog; it lowers and softens the base and adds forward aerosol glow.
+- Form follows sky cover (`cloudLayerAmount`, `cloudDarkAmount`, `cloudTowerShift`, `cloudHumidity` in `trace/sky.ts`; uniforms unchanged): cover < .3 small broken puffs, .4-.6 taller sculpted, > .7 deck with dark thick bases. Humidity = Haze above 1 and Fog; it lowers and softens the base and adds forward aerosol glow.
 - Base: rises `CLOUD_BASE_RISE` of the shell so virga columns (`CLOUD_VIRGA_KM` streak noise, only in the base slab) can hang to the shell floor; undulates at three scales; ridges below lift it. Terrain: `cloudClearance` thins cloud near ground and walls; the 3 extra wall taps run only for the primary march (footprint < `CLOUD_WALL_FOOTPRINT_KM`), not the light march or shadows.
 - Edges: `cloudDetail` subtracts a .15 km octave near the boundary (fades out by 8 m footprint). `cloudShadow` uses `cloudShadowDensity` (billow-bitten edges, .12 km footprint), not `cloudCoarse`.
 - Light: stronger powder (`1-exp(-7d)`, .75), cavity contrast, slate fill from `overcastSky` halved with `skyLight`, water-tinted bounce near lakes, silver lining from `hg(mu,.93)` grows at low sun.

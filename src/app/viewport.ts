@@ -7,7 +7,9 @@ import {
 } from "../engine/camera";
 import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
 import { GpuAllocationError } from "../engine/gl";
-import { LandscapeRenderer, QUALITY, type AccumulationTarget, type Frame, type Region } from "../engine/renderer";
+import type { AccumulationTarget } from "../engine/accumulationTarget";
+import { QUALITY, type Frame, type Region } from "../engine/frame";
+import { LandscapeRenderer } from "../engine/renderer";
 import { resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { BirdView } from "./birds";
 import { meanBrightness } from "./exportImage";

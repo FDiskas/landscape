@@ -33,7 +33,7 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 
 ## Code map
 
-- `src/engine/` — renderer. `renderer.ts` runs the bakes and the progressive accumulation; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
+- `src/engine/` — renderer. `renderer.ts` runs the progressive accumulation, with `terrainBake.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts`, `accumulationTarget.ts` and `frameUniforms.ts` beside it; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
