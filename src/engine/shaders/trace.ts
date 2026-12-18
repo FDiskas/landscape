@@ -1659,7 +1659,14 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
       float shoulder=mix(1.,.49*mix(.42,1.,open)+.06,backlit);
       // Lobes face the sun and the sky; the creases between them are shaded, most in the cloud's upper half.
       float lobe=mix(1.,.45+1.1*cavity,smoothstep(.1,.45,h));
-      vec3 radiance=(sunColor*(phase*exp(-tau)+multiple)+fill)*shoulder*lobe;
+      // Powder: thin sun-facing edges scatter little, so they are darker than the thicker cloud behind them.
+      float powder=mix(1.,sat(1.-exp(-d*4.5)),.5*(1.-backlit));
+      // The cloud's own multiple scatter is paler than the beam, and a base is shaded blue-grey by the sky, not lit orange by it.
+      float under=1.-smoothstep(0.,.22,h);
+      vec3 multipleColour=mix(sunColor,vec3(dot(sunColor,vec3(.3333))),.45);
+      float baseShade=1.-under*(.3+.35*cloudDark);
+      vec3 coolFill=skyLight*under*(.11+.13*cloudDark);
+      vec3 radiance=(sunColor*phase*exp(-tau)*powder+multipleColour*multiple*baseShade+fill+coolFill)*shoulder*lobe;
       float stepT=exp(-sigma*ds);
       float absorbed=transmittance*(1.-stepT);
       light+=radiance*absorbed;
