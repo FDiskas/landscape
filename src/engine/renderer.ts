@@ -78,6 +78,8 @@ const CLOUD_THICKNESS_KM = 2.6;
 const CLOUD_LOWEST_KM = 0.3;
 /** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
 const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
+/** Fog breathing (radians per second of animation): one breath in about 45 s. */
+const FOG_BREATH_RAD_PER_S = 0.14;
 const SHAFT_GAIN = 1.1;
 
 /** Ping-pong index: the texture a given sample writes. */
@@ -446,7 +448,7 @@ export class LandscapeRenderer {
     const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
     const [shiftX, shiftZ] = scene.cloudShift;
     const [windX, windZ] = CLOUD_WIND_KM_PER_S;
-    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM, cloudShift: [shiftX + windX * time, shiftZ + windZ * time] };
+    return { cloudBase, cloudTop: cloudBase + CLOUD_THICKNESS_KM, cloudShift: [shiftX + windX * time, shiftZ + windZ * time], fogPhase: FOG_BREATH_RAD_PER_S * time };
   }
 
   private sunShafts(frame: Frame, aspect: number): UniformValues {

@@ -27,6 +27,8 @@ uniform float tileSize, maxHeight, waterLevel, snowLine, treeLine;
 uniform float snow, greenery, forest, flowers, ripples, haze;
 // Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.
 uniform float fog, fogFloor, fogHeight;
+// Phase (radians) of the fog's slow breathing: it follows the animation clock, so a frozen frame has one fixed phase.
+uniform float fogPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
 uniform float cloudCoverage, cloudBase, cloudTop;
 uniform vec2 cloudShift;
@@ -125,6 +127,8 @@ const float FOG_BANK_KM=3.1, FOG_WISP_KM=.42, FOG_SWELL_KM=14., FOG_STREAK_KM=1.
 const float FOG_LAYERS=7.;
 // The fog thins out below its height and ends at most at this multiple of it.
 const float FOG_CEILING=1.2;
+// Depth of the fog's breathing: the share its density swings by.
+const float FOG_BREATH=.18;
 // Share of the Fog height that the thinnest fog fills, and the fog value at which the layer is at full height.
 const float FOG_FILM=.12, FOG_FILM_FULL=.45, FOG_FILM_BOOST=2.2;
 const int FOG_STEPS=28, FOG_STEPS_MOTION=14;
@@ -1595,6 +1599,8 @@ vec2 fogDensity(vec3 p,float footprint){
   d*=mix(1.,.5,slope)*mix(1.,mix(.35,1.35,smoothstep(.25,.75,streaks)),mix(.45,1.,slope));
   // Slow, very large swells in density (tens of kilometres), so the bank is never one even cream.
   d*=mix(.45,1.3,swell);
+  // Breathing: patches swell and thin in turn over tens of seconds, each at its own phase.
+  d*=1.+FOG_BREATH*sin(fogPhase+bank.r*6.2832+bank.g*3.1);
   // Far banks thin out: the sight line through a layer is the whole sight line, and would end in a wall.
   float reach=distance(p,eye);
   d*=mix(1.,.28,smoothstep(.8,8.,reach))*mix(.55,1.,smoothstep(.1,1.4,reach));
