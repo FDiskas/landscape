@@ -29,6 +29,8 @@ uniform float snow, greenery, forest, flowers, ripples, haze;
 uniform float fog, fogFloor, fogHeight;
 // Phase (radians) of the fog's slow breathing: it follows the animation clock, so a frozen frame has one fixed phase.
 uniform float fogPhase;
+// Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
+uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint;
 uniform float cloudCoverage, cloudBase, cloudTop;
 uniform vec2 cloudShift;
@@ -60,6 +62,10 @@ const float TREE_CLEARING=.012;
 // these two (glade, grove), and a tree at the tree line stays this share of its height.
 const vec2 GROVE_DENSITY=vec2(.4,1.);
 const float GROVE_KM=.055, TREELINE_STUNT=.55;
+// Wind in modelled trees: its direction (plan, the cloud drift's), how far a crown tip sways as a share of the tree's height, and the
+// gust's wavelength along the wind (rad per km).
+const vec2 WIND_DIRECTION=vec2(.915,.407);
+const float WIND_SWAY=.03, GUST_RAD_PER_KM=12.;
 // How far a crown reaches sideways from its trunk, as a share of the tree's height (leaning trunk and crown noise included).
 const float BROADLEAF_REACH=.72, CONIFER_REACH=.36;
 // Share of spruce that stand dead and silver, as after bark beetle.
@@ -537,11 +543,20 @@ float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}
 /** Trunk radius (m) at height y of a tree of height h: flared at the root, before the species' taper. */
 float trunkBase(float h,float y){return (.09+h*.011)*(1.+.8*exp(-max(y,0.)*1.1));}
 
+/**
+ * How far (m) the wind bends a tree at its relative height u: gusts travel downwind across the woods, each tree
+ * sways a little out of step, the foot stays put and the tip moves most.
+ */
+vec2 windSway(Plant tree,float u){
+  float gust=sin(windPhase-dot(tree.world.xz,WIND_DIRECTION)*GUST_RAD_PER_KM+tree.seed.x*1.5)+.5*sin(windPhase*2.3+tree.seed.z*TAU);
+  return WIND_DIRECTION*gust*WIND_SWAY*tree.height*u*u;
+}
+
 /** How far (m) a trunk strays from plumb at its height: a lean, and a bow that bends the upper trunk. */
 vec2 trunkSway(Plant tree){
   float a=tree.seed.x*TAU*11.,b=tree.seed.y*TAU*7.;
   float y=max(tree.local.y,0.),u=y/tree.height;
-  return vec2(cos(a),sin(a))*(tree.seed.z-.5)*.07*y+vec2(cos(b),sin(b))*.035*tree.height*u*u*(tree.seed.y-.3);
+  return vec2(cos(a),sin(a))*(tree.seed.z-.5)*.07*y+vec2(cos(b),sin(b))*.035*tree.height*u*u*(tree.seed.y-.3)+windSway(tree,u);
 }
 
 /** How a conifer grows (m): branch droop per metre of reach, crown base, width, whorl spacing, foliage fill at trunk and tips, tuft depth. */
