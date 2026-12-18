@@ -117,6 +117,10 @@ const float LEAF_CLUMP_KM=.03;
 const int CANOPY_SHADOW_STEPS=6;
 const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
 const float FLOWER_TILE_KM=.045;
+// Share of the grass blades that is lost to the shade of woods at full cover.
+const float FLOOR_BLADE_LOSS=.85;
+// Share of the sky's light that reaches the floor of dense woods.
+const float FLOOR_SHADE=.82;
 // Micro relief and boulders fade out beyond this distance (km).
 const float MICRO_FAR=.45;
 const float BOULDER_CELL=.007;
@@ -2294,6 +2298,27 @@ Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool
   return h;
 }
 
+/**
+ * The floor under trees: a mat of rust-brown needles over dark humus, cushions of moss and bilberry where a little light
+ * gets through (more so where the woods are thin), and a scatter of twigs and cones.
+ */
+vec3 forestFloor(vec2 xz,float fp,vec4 fine,float woods){
+  vec4 duff=detailNoise(xz,.0035,.83,fp);
+  vec4 patches=detailNoise(xz,.035,.29,fp);
+  vec3 needles=mix(vec3(.034,.024,.017),vec3(.085,.056,.034),smoothstep(.3,.75,duff.g*.6+fine.r*.4));
+  vec3 humus=vec3(.024,.02,.016);
+  vec3 floor=mix(needles,humus,smoothstep(.55,.8,patches.r)*.8);
+  float lit=1.-smoothstep(.4,1.,woods);
+  float moss=smoothstep(.5-.12*lit,.72,patches.g*.65+fine.g*.35);
+  floor=mix(floor,mix(vec3(.026,.05,.014),vec3(.04,.062,.02),duff.b),moss*(.45+.4*lit));
+  float bilberry=smoothstep(.62,.78,patches.b)*smoothstep(.5,.8,duff.a)*lit;
+  floor=mix(floor,vec3(.034,.058,.018),bilberry*.8);
+  vec4 litterFleck=detailNoise(xz,.0011,.57,fp);
+  float twigs=smoothstep(.7,.8,litterFleck.b*.6+litterFleck.g*.4)*(1.-moss*.6);
+  floor*=.8+.4*litterFleck.r;
+  return mix(floor,vec3(.11,.082,.054),twigs*.6);
+}
+
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
 vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants){
   if(plants.struck)return shadeVegetation(p,rd,plotAt(p.xz,footprintDistance),plants);
@@ -2379,7 +2404,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
   float swardShade=1.;
   // Close up, the sward is a layer of blades over dark soil; further out, its mean.
-  float bladeView=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover);
+  // Under trees the turf gives way to needle litter and moss: few blades grow in that shade.
+  float understorey=sat(woods*1.6);
+  float bladeView=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover)*(1.-FLOOR_BLADE_LOSS*understorey);
   float slant=max(dot(-rd,nBase),0.);
   float meanShade=mix(.92,.72,slant);
   if(bladeView>0.){
@@ -2403,10 +2430,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   }else{
     swardShade=meanShade;
   }
-  // Under trees the turf gives way to needle litter and moss.
-  float understorey=sat(woods*1.6);
-  vec3 litter=mix(vec3(.06,.045,.03),vec3(.045,.065,.02),smoothstep(.4,.7,fine.g));
-  grass=mix(grass,litter,understorey*.85);
+  grass=mix(grass,forestFloor(xz,fp,fine,woods),understorey*.9);
   // Shrubs too far to model darken the turf instead.
   float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
   grass=mix(grass,vec3(.022,.036,.015),scrub);
@@ -2473,7 +2497,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);
   albedo=mix(albedo,foliage*mix(.6,1.2,within)*clumps,tree);
-  float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree);
+  // Light pools between the trunks: the floor under the crowns is darker, and cooler, since only the sky's blue reaches it.
+  float floorShade=understorey*(1.-tree)*(1.-distantWoods);
+  float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree)*mix(1.,FLOOR_SHADE,floorShade);
   // Snow thins to a dirty edge: grit and meltwater darken it where the cover is thin, never a clean white cut-off.
   float thin=1.-smoothstep(.35,.95,snowCover);
   vec3 snowColour=mix(vec3(.8,.84,.9),mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
@@ -2481,7 +2507,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
 
   float cover=cloudShadow(p);
   float sunVis=textureLod(shadowTex,xz/tileSize,0.).r*cover;
-  vec3 sky=overcastSky(cover);
+  vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
   if(fade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
   sunVis*=plantShade;
