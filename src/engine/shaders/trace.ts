@@ -78,6 +78,10 @@ const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
 const float BRANCH_SHARPNESS=1.7, BRANCH_GAP=.16;
 // Where the tip of a crown is thin, sky shows through holes in it: noise level above which foliage is missing, and the depth (m) of foliage the holes cut through.
 const float SKY_HOLE_LEVEL=.56, SKY_HOLE_DEPTH=.7;
+// Share of the woods' density that stands at the water's edge, and the height (km) above the water by which it is full.
+const float SHORE_DENSITY=.45, SHORE_WOODS_KM=.045;
+// How much sparser (stand threshold) a wooded flank is on its steepest ground.
+const float FLANK_SPARSE=.12;
 // Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
 const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
 // A shrub reaches this many times its size sideways (lobes and lumps) and SHRUB_REACH (km) up.
@@ -276,13 +280,16 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
   // however the broad patches fall; only the lowest few hundred metres above the water, where soil and moisture
   // gather. Higher up the face is rock and scree.
-  float flank=smoothstep(.62,.74,steepness)*(1.-smoothstep(.88,.95,steepness))*(1.-smoothstep(.12,.34,ground-slack-waterLevel));
+  float flank=smoothstep(.68,.76,steepness)*(1.-smoothstep(.88,.95,steepness))*(1.-smoothstep(.12,.34,ground-slack-waterLevel));
   if(flank>0.){
     float stands=planarNoise(xz,.9,.35,0.).g*.65+planarNoise(xz,.3,.52,0.).b*.35;
-    float standEdge=.64-forest*.2-slack*8.;
+    // The steeper the face, the sparser the stand: on 40 degrees and more only a few trees hold on.
+    float standEdge=.64-forest*.2-slack*8.+FLANK_SPARSE*(1.-smoothstep(.72,.84,steepness));
     broad=max(broad,flank*smoothstep(standEdge-.05,standEdge+.05,stands));
   }
-  return broad*above*under;
+  // Along the water's edge the soil is wet and the shore is exposed: the trees there stand wide apart.
+  float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,ground+slack-waterLevel));
+  return broad*above*under*shore;
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
