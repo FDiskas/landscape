@@ -27,7 +27,8 @@ import { TerrainBake, type TerrainPrograms } from "./terrainBake";
 /** Ping-pong index: the texture a given sample writes. */
 const slot = (sample: number) => (sample % 2) as 0 | 1;
 /** Above this altitude (km) the view uses the spherical globe directly, so local 48 km rebakes can wait until descent. */
-const ORBITAL_SKIP_BAKE_KM = 55;
+const ORBITAL_SKIP_BAKE_KM = 28;
+const SURFACE_BLEND_START_KM = 14;
 
 interface Programs extends TerrainPrograms {
   readonly noise: ShaderProgram;
@@ -115,6 +116,10 @@ export class LandscapeRenderer {
     return this.capabilities.accumulation === "rgba8" ? 1 : 0;
   }
 
+  get isContextLost(): boolean {
+    return this.gl.isContextLost();
+  }
+
   get maxImageSize(): number {
     const gl = this.gl;
     return Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
@@ -136,13 +141,18 @@ export class LandscapeRenderer {
     return Math.max(this.groundHeight(x, z), scene.waterLevel);
   }
 
-  private surfaceLevelForFrame(frame: Frame): number {
-    if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
-      const lat = frame.camera.lat ?? frame.scene.earth.latDeg;
-      const lon = frame.camera.lon ?? frame.scene.earth.lonDeg;
-      return Math.max(sampleEarthDem(this.earthDem, lat, lon).elevationKm, frame.scene.waterLevel);
+  surfaceLevelForFrame(frame: Frame): number {
+    const lat = frame.camera.lat ?? frame.scene.earth.latDeg;
+    const lon = frame.camera.lon ?? frame.scene.earth.lonDeg;
+    const globalSurface = Math.max(sampleEarthDem(this.earthDem, lat, lon).elevationKm, frame.scene.waterLevel);
+    if (!this.hasBakedTerrain || frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
+      return globalSurface;
     }
-    return this.surfaceLevel(frame.scene, frame.camera.x, frame.camera.z);
+    const localSurface = this.surfaceLevel(frame.scene, frame.camera.x, frame.camera.z);
+    if (frame.camera.altitude <= SURFACE_BLEND_START_KM) return localSurface;
+    const t = (frame.camera.altitude - SURFACE_BLEND_START_KM) / (ORBITAL_SKIP_BAKE_KM - SURFACE_BLEND_START_KM);
+    const blend = t * t * (3 - 2 * t);
+    return localSurface * (1 - blend) + globalSurface * blend;
   }
 
   basis(frame: Frame): CameraBasis {

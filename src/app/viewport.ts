@@ -17,6 +17,7 @@ import {
   cameraEarthCoords,
   sampleEarthLocation,
   seedToEarthLocation,
+  transportYaw,
   type EarthDem,
   type EarthLocation,
 } from "../engine/earthDem";
@@ -39,8 +40,8 @@ export interface ViewportListener {
   onSunDrag(angles: SunAngles): void;
   onCameraChange(camera: CameraState): void;
   onConverge(samples: number, total: number): void;
-  /** The renderer cannot draw, for example because a shader failed to build. */
-  onError(message: string): void;
+  /** The renderer cannot draw, for example because a shader failed to build or the WebGL context was lost. */
+  onError(message: string | null): void;
 }
 
 export interface StillRequest {
@@ -131,18 +132,19 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
   return seedToEarthLocation(dem, settings.seed);
 }
 
-/** Shifts local (x, z) displacement into geographic (lat, lon) once the camera nears the patch edge or orbits high. */
+/** Shifts local (x, z) displacement into geographic (lat, lon) with parallel-transported yaw to avoid polar spin. */
 function recenterCameraOnEarth(camera: CameraState, origin: EarthLocation): CameraState {
   const distanceKm = Math.hypot(camera.x, camera.z);
-  const threshold = camera.altitude >= ORBITAL_RECENTER_ALTITUDE_KM ? 0.001 : LOCAL_RECENTER_RADIUS_KM;
+  const threshold = camera.altitude >= ORBITAL_RECENTER_ALTITUDE_KM ? 0.05 : LOCAL_RECENTER_RADIUS_KM;
   if (distanceKm < threshold) return camera;
   const baseOrigin = { latDeg: camera.lat ?? origin.latDeg, lonDeg: camera.lon ?? origin.lonDeg };
   const nextCoords = cameraEarthCoords(baseOrigin, camera);
-  return { ...camera, x: 0, z: 0, lat: nextCoords.latDeg, lon: nextCoords.lonDeg };
+  const nextYaw = transportYaw(baseOrigin, nextCoords, camera.yaw);
+  return { ...camera, x: 0, z: 0, yaw: nextYaw, lat: nextCoords.latDeg, lon: nextCoords.lonDeg };
 }
 
 export class ViewportController {
-  private readonly renderer: LandscapeRenderer;
+  private renderer: LandscapeRenderer;
   private readonly earthDem: EarthDem;
   private settings: SceneSettings;
   private scene: ResolvedScene;
@@ -152,7 +154,10 @@ export class ViewportController {
   private targetKey = "";
   private lastInteraction = 0;
   private lastTick = 0;
-  private drag: { x: number; y: number; bearing: number; elevation: number } | null = null;
+  private drag: { pointerId: number; x: number; y: number; bearing: number; elevation: number } | null = null;
+  private readonly pointers = new Map<number, { x: number; y: number }>();
+  private pinchDistance: number | null = null;
+  private contextLost = false;
   private cursorOffset: CursorOffset | null = null;
   private readonly keys = new Set<string>();
   private boost = false;
@@ -189,6 +194,11 @@ export class ViewportController {
 
   get camera(): CameraState {
     return this.cameraState;
+  }
+
+  /** Ground or water surface elevation (km ASL) directly beneath the camera. */
+  get surfaceElevationKm(): number {
+    return this.renderer.surfaceLevelForFrame({ scene: this.scene, camera: this.cameraState, time: this.clock });
   }
 
   get aspect(): number {
@@ -274,9 +284,9 @@ export class ViewportController {
     };
   }
 
-  setCamera(camera: CameraState): void {
+  setCamera(camera: CameraState, recenter = false): void {
     const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
-    const next = recenterCameraOnEarth(clamped, this.scene.earth);
+    const next = recenter ? recenterCameraOnEarth(clamped, this.scene.earth) : clamped;
     const originChanged = next.lat !== this.cameraState.lat || next.lon !== this.cameraState.lon;
     this.cameraState = next;
     if (originChanged) {
@@ -310,6 +320,10 @@ export class ViewportController {
       }
     } finally {
       this.busy = false;
+      // Restore the live scene's baked heightfield so thumbnails/exports never leave stale terrain bound.
+      if (!this.contextLost && this.cameraState.altitude < 28 && this.rendererReady()) {
+        this.renderer.prepare(this.scene);
+      }
     }
   }
 
@@ -396,7 +410,7 @@ export class ViewportController {
     this.animation = requestAnimationFrame(this.tick);
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
     this.lastTick = now;
-    if (this.busy || !this.rendererReady()) return;
+    if (this.busy || this.contextLost || !this.rendererReady()) return;
     this.flyWithKeys(dt);
     if (this.playing) this.clock += dt;
     const moving = this.isInteracting(now);
@@ -463,18 +477,68 @@ export class ViewportController {
       deltaSeconds: dt,
       surfaceLevel: (x, z) => this.renderer.surfaceLevel(this.scene, x, z),
     });
-    this.setCamera(nextCamera);
+    this.setCamera(nextCamera, true);
     this.listener.onCameraChange(this.cameraState);
   }
 
+  private moveCameraForward(distance: number): void {
+    const camera = this.cameraState;
+    const cosPitch = Math.cos(camera.pitch);
+    const deltaX = Math.sin(camera.yaw) * cosPitch * distance;
+    const deltaY = Math.sin(camera.pitch) * distance;
+    const deltaZ = Math.cos(camera.yaw) * cosPitch * distance;
+    this.setCamera(
+      {
+        ...camera,
+        x: camera.x + deltaX,
+        z: camera.z + deltaZ,
+        altitude: clampAltitude(camera.altitude + deltaY),
+      },
+      true,
+    );
+    this.listener.onCameraChange(this.cameraState);
+  }
+
+  private currentPinchDistance(): number | null {
+    if (this.pointers.size < 2) return null;
+    const [first, second] = [...this.pointers.values()];
+    if (!first || !second) return null;
+    return Math.hypot(second.x - first.x, second.y - first.y);
+  }
+
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0 && event.button !== 2) return;
+    if (event.pointerType === "mouse" && event.button !== 0 && event.button !== 2) return;
     this.canvas.setPointerCapture(event.pointerId);
-    this.drag = { x: event.clientX, y: event.clientY, bearing: this.settings.bearing, elevation: this.settings.elevation };
+    this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (this.pointers.size >= 2) {
+      this.drag = null;
+      this.pinchDistance = this.currentPinchDistance();
+      return;
+    }
+    this.drag = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      bearing: this.settings.bearing,
+      elevation: this.settings.elevation,
+    };
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (!this.drag) return;
+    if (this.pointers.has(event.pointerId)) {
+      this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (this.pointers.size >= 2) {
+      const nextDist = this.currentPinchDistance();
+      if (nextDist !== null && this.pinchDistance !== null) {
+        const deltaPx = nextDist - this.pinchDistance;
+        const step = deltaPx * 0.004 * (0.25 + this.cameraState.altitude * 1.8);
+        if (Math.abs(step) > 1e-6) this.moveCameraForward(step);
+      }
+      this.pinchDistance = nextDist;
+      return;
+    }
+    if (!this.drag || this.drag.pointerId !== event.pointerId) return;
     const dx = event.clientX - this.drag.x;
     const dy = event.clientY - this.drag.y;
     const sunDrag = this.mode === "sun" || (event.buttons & 2) !== 0;
@@ -497,25 +561,48 @@ export class ViewportController {
 
   private readonly onPointerUp = (event: PointerEvent): void => {
     if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
-    this.drag = null;
+    this.pointers.delete(event.pointerId);
+    this.pinchDistance = this.currentPinchDistance();
+    if (this.pointers.size === 1) {
+      const [remainingId, pos] = [...this.pointers.entries()][0]!;
+      this.drag = {
+        pointerId: remainingId,
+        x: pos.x,
+        y: pos.y,
+        bearing: this.settings.bearing,
+        elevation: this.settings.elevation,
+      };
+    } else if (this.pointers.size === 0) {
+      this.drag = null;
+    }
     this.touch();
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
     event.preventDefault();
-    const camera = this.cameraState;
-    const distance = -event.deltaY * 0.0006 * (0.25 + camera.altitude * 2);
-    const cosPitch = Math.cos(camera.pitch);
-    const deltaX = Math.sin(camera.yaw) * cosPitch * distance;
-    const deltaY = Math.sin(camera.pitch) * distance;
-    const deltaZ = Math.cos(camera.yaw) * cosPitch * distance;
-    this.setCamera({
-      ...camera,
-      x: camera.x + deltaX,
-      z: camera.z + deltaZ,
-      altitude: clampAltitude(camera.altitude + deltaY),
-    });
-    this.listener.onCameraChange(this.cameraState);
+    const distance = -event.deltaY * 0.0006 * (0.25 + this.cameraState.altitude * 2);
+    this.moveCameraForward(distance);
+  };
+
+  private readonly onContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.target = null;
+    this.targetKey = "";
+    this.listener.onError("Graphics context was reset by the device. Waiting to restore…");
+  };
+
+  private readonly onContextRestored = (): void => {
+    try {
+      this.renderer = LandscapeRenderer.create(this.canvas, this.earthDem);
+      this.contextLost = false;
+      this.target = null;
+      this.targetKey = "";
+      this.listener.onError(null);
+      this.touch();
+    } catch (problem) {
+      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
+    }
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
@@ -555,6 +642,8 @@ export class ViewportController {
     this.canvas.addEventListener("pointercancel", this.onPointerUp);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
+    this.canvas.addEventListener("webglcontextlost", this.onContextLost);
+    this.canvas.addEventListener("webglcontextrestored", this.onContextRestored);
     addEventListener("pointermove", this.onCursorMove);
     document.documentElement.addEventListener("pointerleave", this.onCursorLeave);
     addEventListener("keydown", this.onKeyDown);
@@ -569,6 +658,8 @@ export class ViewportController {
     this.canvas.removeEventListener("pointercancel", this.onPointerUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+    this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
+    this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     removeEventListener("pointermove", this.onCursorMove);
     document.documentElement.removeEventListener("pointerleave", this.onCursorLeave);
     removeEventListener("keydown", this.onKeyDown);

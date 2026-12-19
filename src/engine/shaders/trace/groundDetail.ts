@@ -3,9 +3,9 @@ export const GROUND_DETAIL = /* glsl */ `
 /** Outcrops and knolls below the heightfield's 23 m texel, strongest on steep ground. */
 float rockDetail(vec2 xz,float upness){
   float steep=1.-smoothstep(.72,.95,upness);
-  float ridged=1.-abs(planarNoise(xz,.42,.13,0.).r*2.-1.);
-  float knolls=planarNoise(xz,.13,.37,0.).g;
-  float grit=planarNoise(xz,.045,.61,0.).b;
+  float ridged=1.-abs(detailNoise(xz,.42,.13,0.).r*2.-1.);
+  float knolls=detailNoise(xz,.13,.37,0.).g;
+  float grit=detailNoise(xz,.045,.61,0.).b;
   return ((ridged-.62)*.011+(knolls-.5)*.006+(grit-.5)*.0018)*(.3+.7*steep);
 }
 

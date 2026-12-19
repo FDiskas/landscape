@@ -1,22 +1,31 @@
 import type { Vec3 } from "./catalog";
 import { mix, smoothstep } from "./mathUtil";
+import { DEG_TO_RAD, RAD_TO_DEG } from "./earthDem";
+
+/** Default solar declination (+20° ≈ mid-June): Northern Hemisphere summer, Southern Hemisphere winter. */
+export const DEFAULT_SOLAR_DECLINATION_DEG = 20;
+const MAX_SOLAR_DECLINATION_DEG = 23.44;
 
 export interface EarthBiome {
-  /** 0 = humid temperate/tropical, 1 = hyper-arid desert (Namib, Sahara, Colorado Plateau, Outback). */
+  /** 0 = humid temperate/tropical, 1 = hyper-arid desert (Namib, Sahara, Arabia, Atacama, Outback). */
   readonly aridity: number;
+  /** 0..1 climatic moisture (inverse of aridity, lifted by coasts, rivers, and wetlands). */
+  readonly moisture: number;
   /** 0 = rocky/alpine terrain, 1 = wind-sculpted sand dune sea (Sossusvlei, Sahara, Arabia). */
   readonly duneStrength: number;
-  /** 0 = standard mountain relief, 1 = terraced plateau / canyon rock (Grand Canyon, Monument Valley). */
-  readonly canyonTerrace: number;
-  /** 0 = dry inland, 1 = high-latitude coastal fjord zone (Norway, Patagonia, Alaska, Milford Sound). */
-  readonly fjordPotential: number;
-  /** Summer climatic snow line (km above sea level). */
+  /** 0 = standard rock, 1 = sedimentary red-rock / plateau stratification. */
+  readonly strataStrength: number;
+  /** 0..1 wetland, riparian corridor, or coastal mangrove influence (Nile, Everglades, deltas). */
+  readonly wetland: number;
+  /** 0..1 permanent glacier / ice-sheet influence (Vatnajökull, Greenland, Antarctica, high alpine). */
+  readonly glacier: number;
+  /** Climatic snow line (km above sea level) for the local hemisphere season. */
   readonly snowLineKm: number;
   /** Climatic tree line (km above sea level). */
   readonly treeLineKm: number;
-  /** Multiplies greenery (0..1.2): near zero in deserts, lush in temperate/tropical zones. */
+  /** Natural greenery multiplier (0..1.25): low in deserts, lush in temperate/tropical/wetland zones. */
   readonly greeneryScale: number;
-  /** Multiplies forest density (0..1): zero in deserts, moderate in European plains, full in mountain valleys. */
+  /** Natural forest density multiplier (0..1.1): low in deserts/tundra, open in lowlands, rich in moist slopes. */
   readonly forestScale: number;
   /** Warm desert/sandstone albedo tint (linear RGB). */
   readonly desertSand: Vec3;
@@ -28,65 +37,127 @@ export interface BiomeSampleInput {
   readonly latDeg: number;
   readonly lonDeg: number;
   readonly elevationKm: number;
-  /** Minimum real DEM elevation within ~35 km (detects coastal fjord proximity to sea). */
+  /** Minimum real DEM elevation within ~35 km. */
   readonly minNearbyElevationKm: number;
+  /** 0..1 coastal ocean proximity (1 at coast, 0 deep inland); optional for backwards compatibility. */
+  readonly oceanProximity?: number;
+  /** 0..1 inland river/lake mask at or near the point. */
+  readonly waterMask?: number;
+  /** Solar declination in degrees (-23.44° Dec solstice .. +23.44° Jun solstice). */
+  readonly declinationDeg?: number;
 }
 
-function band(value: number, low: number, high: number, feather: number): number {
-  return smoothstep(low - feather, low + feather, value) * (1 - smoothstep(high - feather, high + feather, value));
+export interface SolarAngles {
+  readonly bearing: number;
+  readonly elevation: number;
 }
 
-function regionBox(lat: number, lon: number, bounds: readonly [number, number, number, number], feather: number): number {
+function wrapLonDelta(lon: number, center: number): number {
+  return ((((lon - center + 180) % 360) + 360) % 360) - 180;
+}
+
+function latBand(lat: number, low: number, high: number, feather: number): number {
+  return smoothstep(low - feather, low + feather, lat) * (1 - smoothstep(high - feather, high + feather, lat));
+}
+
+/** Dateline-safe geographic region mask centered at `(centerLon, [minLat, maxLat])` with half-width `halfLon`. */
+function geoRegion(lat: number, lon: number, bounds: readonly [number, number, number, number], feather: number): number {
   const [minLat, maxLat, minLon, maxLon] = bounds;
-  return band(lat, minLat, maxLat, feather) * band(lon, minLon, maxLon, feather);
+  const centerLon = (minLon + maxLon) * 0.5;
+  const halfLon = (maxLon - minLon) * 0.5;
+  const dLon = Math.abs(wrapLonDelta(lon, centerLon));
+  const lonMask = 1 - smoothstep(halfLon - feather, halfLon + feather, dLon);
+  return latBand(lat, minLat, maxLat, feather) * lonMask;
 }
 
-/** Resolves real-world climate, aridity, snow line, dunes, canyons, and vegetation from Earth coordinates. */
+/**
+ * Resolves real-world climate, moisture, seasonal snow/tree lines, and land-cover signals
+ * (deserts, wetlands/riparian oases, glaciers, sedimentary strata, temperate lowlands) from coordinates and DEM.
+ */
 export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
   const { latDeg, lonDeg, elevationKm, minNearbyElevationKm } = input;
   const absLat = Math.abs(latDeg);
+  const declination = input.declinationDeg ?? DEFAULT_SOLAR_DECLINATION_DEG;
+  const oceanProximity = input.oceanProximity ?? (1 - smoothstep(0.02, 0.25, minNearbyElevationKm));
+  const waterMask = input.waterMask ?? 0;
 
-  // Major arid and desert regions of Earth (latMin, latMax, lonMin, lonMax).
-  const namibKalahari = regionBox(latDeg, lonDeg, [-30, -16, 11, 25], 3.5);
-  const namibDunes = regionBox(latDeg, lonDeg, [-27.5, -21, 13.5, 17.5], 2.2);
-  const coloradoSouthwest = regionBox(latDeg, lonDeg, [27, 40.5, -119, -104], 3.5);
-  const coloradoPlateau = regionBox(latDeg, lonDeg, [34.5, 38.2, -114.5, -108.5], 1.6);
-  const saharaArabia = regionBox(latDeg, lonDeg, [14, 33, -18, 60], 4.5);
-  const centralAsia = regionBox(latDeg, lonDeg, [36, 46, 54, 106], 4);
-  const outback = regionBox(latDeg, lonDeg, [-31, -18, 114, 144], 4);
-  const atacama = regionBox(latDeg, lonDeg, [-29, -15, -73, -66], 2.5);
+  // Hemisphere seasonal warmth: +1 in local summer, -1 in local winter, 0 at equator.
+  const localSummer = Math.tanh(latDeg / 22) * (declination / MAX_SOLAR_DECLINATION_DEG);
 
-  const rawAridity = Math.max(namibKalahari, coloradoSouthwest, saharaArabia, centralAsia, outback, atacama);
-  // High alpine peaks above 3.6 km cool down even in dry belts (e.g. Andes, Atlas, Rockies).
-  const aridity = Math.min(1, rawAridity * (1 - smoothstep(3.4, 5.2, elevationKm)));
+  // Major arid and semi-arid climatic zones (dateline-safe).
+  const namibKalahari = geoRegion(latDeg, lonDeg, [-30, -16, 11, 25], 3.5);
+  const namibDunes = geoRegion(latDeg, lonDeg, [-27.5, -21, 13.5, 17.5], 2.2);
+  const coloradoSouthwest = geoRegion(latDeg, lonDeg, [26, 40.5, -119, -104], 3.5);
+  const coloradoPlateau = geoRegion(latDeg, lonDeg, [34.5, 38.5, -114.5, -108.5], 1.8);
+  const saharaArabia = geoRegion(latDeg, lonDeg, [14, 33, -18, 60], 4.5);
+  const centralAsia = geoRegion(latDeg, lonDeg, [36, 46, 54, 106], 4);
+  const outback = geoRegion(latDeg, lonDeg, [-31, -18, 114, 144], 4);
+  const atacama = geoRegion(latDeg, lonDeg, [-29, -15, -73, -66], 2.5);
+  const patagoniaSteppe = geoRegion(latDeg, lonDeg, [-51, -38, -71, -64], 2.5) * (1 - smoothstep(0.4, 1.0, oceanProximity));
 
-  const saharaSand = regionBox(latDeg, lonDeg, [16, 31, -14, 56], 4) * (1 - smoothstep(0.9, 1.8, elevationKm));
-  const duneStrength = Math.min(1, Math.max(namibDunes * 0.96, saharaSand * 0.72, outback * 0.45) * (1 - smoothstep(1.2, 2.0, elevationKm)));
-  const canyonTerrace = Math.min(1, coloradoPlateau * 0.95);
+  // Subtropical dry belt baseline modulated by continental deserts vs humid eastern margins/ITCZ.
+  const regionalDry = Math.max(
+    namibKalahari,
+    coloradoSouthwest,
+    saharaArabia,
+    centralAsia,
+    outback,
+    atacama,
+    patagoniaSteppe * 0.55,
+  );
+  // Riparian river corridors (e.g. Nile, deltas) retain moisture even inside arid zones;
+  // exclude hypersaline desert lakes (waterMask ~ 1.0 like Dead Sea / Great Salt Lake) so desert shores stay arid.
+  const warmCoastalMarsh =
+    (1 - smoothstep(0.015, 0.06, Math.max(0, elevationKm))) *
+    oceanProximity *
+    (1 - smoothstep(26, 40, absLat)) *
+    (1 - regionalDry * 0.85);
+  const riverSignal = smoothstep(0.18, 0.55, waterMask) * (1 - smoothstep(0.76, 0.92, waterMask));
+  const riparianWet = riverSignal * (1 - smoothstep(0.15, 0.8, Math.max(0, elevationKm)));
+  const wetland = Math.min(1, Math.max(warmCoastalMarsh, riparianWet * 0.85));
 
-  // Gulf Stream / maritime warmth raises the summer snow line over Western Europe & Scandinavia.
-  const maritimeEurope = regionBox(latDeg, lonDeg, [45, 70, -12, 24], 5);
-  const baseSnowKm = mix(5.1, 0.35, smoothstep(0, 78, absLat) ** 1.45);
-  const maritimeLiftKm = maritimeEurope * 0.65;
-  const aridLiftKm = aridity * 2.2;
-  const snowLineKm = Math.max(0.25, baseSnowKm + maritimeLiftKm + aridLiftKm);
+  // High alpine peaks cool and condense moisture even in dry belts (Andes, Atlas, Rockies).
+  const highAltitudeRelief = 1 - smoothstep(3.2, 5.2, elevationKm);
+  const aridity = Math.min(1, Math.max(0, regionalDry * highAltitudeRelief * (1 - wetland * 0.72)));
+  const moisture = Math.min(1, Math.max(0, 1 - aridity + wetland * 0.35 + oceanProximity * 0.15 * (1 - regionalDry)));
 
-  // Tree line sits ~1.1 km below the snow line in temperate/alpine zones, dropping to 0 in deserts.
+  // Dunes only on low-relief hyper-arid sandy basins; stratified sandstone on arid plateaus.
+  const saharaSand = geoRegion(latDeg, lonDeg, [16, 31, -14, 56], 4) * (1 - smoothstep(0.9, 1.8, elevationKm));
+  const duneStrength = Math.min(
+    1,
+    Math.max(namibDunes * 0.96, saharaSand * 0.72, outback * 0.42) *
+      (1 - smoothstep(1.2, 2.0, elevationKm)) *
+      (1 - wetland),
+  );
+  const strataStrength = Math.min(1, Math.max(coloradoPlateau * 0.95, coloradoSouthwest * 0.45));
+
+  // Climatic snow line: latitude + maritime warmth + hemisphere season + aridity precipitation deficit.
+  const maritimeEurope = geoRegion(latDeg, lonDeg, [45, 70, -12, 24], 5);
+  const baseSnowKm = mix(5.0, 0.32, smoothstep(0, 78, absLat) ** 1.45);
+  const seasonShiftKm = localSummer * 0.55 * smoothstep(12, 55, absLat);
+  const maritimeLiftKm = maritimeEurope * 0.55;
+  const aridLiftKm = aridity * 2.1;
+  const snowLineKm = Math.max(0.15, baseSnowKm + seasonShiftKm + maritimeLiftKm + aridLiftKm);
+
+  // Permanent glaciers / ice sheets: Greenland, Antarctica, high Iceland/Patagonia/Alps above snow line.
+  const greenland = geoRegion(latDeg, lonDeg, [60, 83, -72, -16], 3) * smoothstep(0.4, 1.1, elevationKm);
+  const antarctica = smoothstep(-64, -70, latDeg);
+  const highGlacier = smoothstep(snowLineKm + 0.15, snowLineKm + 0.9, elevationKm) * smoothstep(0.2, 0.6, moisture);
+  const glacier = Math.min(1, Math.max(greenland, antarctica, highGlacier));
+
+  // Tree line sits ~1.05 km below snow line in moist climates; drops smoothly with aridity.
   const climaticTreeLineKm = Math.max(0.05, snowLineKm - 1.05);
-  const treeLineKm = mix(climaticTreeLineKm, 0.02, smoothstep(0.5, 0.85, aridity));
+  const treeLineKm = mix(climaticTreeLineKm, 0.08, smoothstep(0.55, 0.92, aridity));
 
-  // High-latitude coastal mountains (Norway, Alaska, Patagonia, NZ) form glacially carved fjords.
-  const nearOcean = 1 - smoothstep(0.02, 0.22, minNearbyElevationKm);
-  const highLat = smoothstep(43, 55, absLat);
-  const mountainCoast = smoothstep(0.28, 0.85, elevationKm);
-  const fjordPotential = nearOcean * highLat * mountainCoast * (1 - aridity);
+  // Vegetation distinguishes deserts, wetlands/mangroves, cultivated open lowlands, and moist forests.
+  const baseGreenery = mix(1.0, 0.08, smoothstep(0.28, 0.85, aridity));
+  const greeneryScale = Math.min(1.25, baseGreenery + wetland * 0.65);
+  const lowlandOpenness = mix(0.58, 1.0, smoothstep(0.18, 0.85, elevationKm));
+  const baseForest = mix(lowlandOpenness, 0.0, smoothstep(0.35, 0.78, aridity));
+  const polarTundraCut = 1 - smoothstep(64, 73, absLat);
+  const forestScale = Math.min(1.1, (baseForest + wetland * 0.45) * polarTundraCut);
 
-  // Vegetation follows aridity and latitude: deserts are bare rock/sand, European lowlands stay open green.
-  const greeneryScale = mix(1.0, 0.06, smoothstep(0.25, 0.82, aridity));
-  const lowlandOpenness = mix(0.55, 1.0, smoothstep(0.22, 0.9, elevationKm));
-  const forestScale = mix(lowlandOpenness, 0.0, smoothstep(0.32, 0.72, aridity));
-
-  // Namib & Colorado Plateau have rich red-terracotta sands/rock; Sahara/Gobi run warmer golden ochre.
+  // Warm terracotta sands/rock in Namib, Colorado Plateau, Outback; golden ochre in Sahara/Gobi.
   const redDesert = Math.max(namibKalahari, coloradoSouthwest, outback * 0.75);
   const desertSand: Vec3 = [
     mix(0.42, 0.52, redDesert),
@@ -101,14 +172,48 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
 
   return {
     aridity,
+    moisture,
     duneStrength,
-    canyonTerrace,
-    fjordPotential,
+    strataStrength,
+    wetland,
+    glacier,
     snowLineKm,
     treeLineKm,
     greeneryScale,
     forestScale,
     desertSand,
     rockTint,
+  };
+}
+
+/**
+ * Adapts a lighting preset's sun bearing & elevation to a real latitude and solar declination:
+ * Northern Hemisphere sun arches through the South, Southern Hemisphere through the North,
+ * and polar latitudes respect physical midnight-sun / polar-night elevation bounds.
+ */
+export function solarAnglesForLocation(
+  latDeg: number,
+  presetAngles: SolarAngles,
+  declinationDeg = DEFAULT_SOLAR_DECLINATION_DEG,
+): SolarAngles {
+  // Maximum and minimum physical solar altitude at this latitude and declination.
+  const latRad = latDeg * DEG_TO_RAD;
+  const declRad = declinationDeg * DEG_TO_RAD;
+  const maxSunDeg = Math.asin(Math.max(-1, Math.min(1, Math.sin(latRad) * Math.sin(declRad) + Math.cos(latRad) * Math.cos(declRad)))) * RAD_TO_DEG;
+  const minSunDeg = Math.asin(Math.max(-1, Math.min(1, Math.sin(latRad) * Math.sin(declRad) - Math.cos(latRad) * Math.cos(declRad)))) * RAD_TO_DEG;
+
+  // Flip north-south sun component in the Southern Hemisphere (sun crosses the northern sky instead of southern).
+  let bearing = presetAngles.bearing;
+  if (latDeg < -5) {
+    const rad = bearing * DEG_TO_RAD;
+    bearing = Math.atan2(Math.sin(rad), -Math.cos(rad)) * RAD_TO_DEG;
+  }
+
+  // Clamp elevation into the physically reachable solar band at this latitude/season.
+  const clampedElev = Math.max(Math.min(-8, minSunDeg), Math.min(Math.max(-8, maxSunDeg), presetAngles.elevation));
+  const polarCapElev = Math.max(-8, Math.min(75, clampedElev));
+  return {
+    bearing: Math.round(bearing),
+    elevation: Math.round(polarCapElev * 2) / 2,
   };
 }

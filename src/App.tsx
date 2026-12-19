@@ -3,7 +3,7 @@ import { GALLERY } from "./app/gallery";
 import { useBirds } from "./app/useBirds";
 import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
-import { useThumbnails } from "./app/useThumbnails";
+import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
 import { useViewport } from "./app/useViewport";
 import { useWallpaperExport } from "./app/useWallpaperExport";
 import { readViewState, type ViewState } from "./app/urlState";
@@ -11,6 +11,7 @@ import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
+import { solarAnglesForLocation } from "./engine/earthBiome";
 import { cameraEarthCoords, sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
@@ -65,7 +66,9 @@ export function App() {
     onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
     onCameraChange: setCamera,
   });
-  const thumbnails = useThumbnails(controller, settled);
+  const thumbnailCategory: ThumbnailCategory =
+    panel === "gallery" || panel === "landscape" || panel === "lighting" ? panel : null;
+  const thumbnails = useThumbnails(controller, settled, thumbnailCategory);
   const savedView = useSavedView(controller, { settings, camera });
   const drawBirds = useBirds(controller, birdsRef, playing);
   const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
@@ -83,7 +86,9 @@ export function App() {
 
   function changeSeed(seed: number): void {
     const framing = defaultCamera(settings.landscape, seed);
-    setSettings({ ...settings, seed });
+    const rig = LIGHTING[settings.lighting];
+    const solar = earthDem ? solarAnglesForLocation(seedToEarthLocation(earthDem, seed).latDeg, rig) : null;
+    setSettings(solar ? { ...settings, seed, ...solar } : { ...settings, seed });
     updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw, lat: undefined, lon: undefined });
   }
 
@@ -169,7 +174,10 @@ export function App() {
   }, [camera, earthDem, settings.seed]);
 
   function jumpToCoords(coords: EarthCoords): void {
-    if (camera.altitude >= 55 || !earthDem) {
+    const rig = LIGHTING[settings.lighting];
+    const solar = solarAnglesForLocation(coords.latDeg, rig);
+    setSettings((current) => ({ ...current, ...solar }));
+    if (camera.altitude >= 28 || !earthDem) {
       updateCamera({ ...camera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg });
       return;
     }
@@ -213,6 +221,7 @@ export function App() {
           <AdjustPanel
             settings={settings}
             camera={camera}
+            surfaceElevationKm={controller?.surfaceElevationKm ?? 0}
             onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
             onCrowns={(crowns) => setSettings({ ...settings, crowns })}
             onCloudType={(cloudType) => setSettings({ ...settings, cloudType })}
@@ -295,6 +304,9 @@ export function App() {
               Adjust
             </button>
           </div>
+          <p className="attribution">
+            Elevation: AWS Terrain Tiles (Mapzen Terrarium) · Water: Natural Earth (Public Domain) · Look: Cloud Lab (MIT)
+          </p>
         </footer>
       </div>
 

@@ -144,12 +144,12 @@ export class TerrainBake {
     drawFullscreenTriangle(gl);
     gl.readPixels(0, 0, PROBE_SIZE, PROBE_SIZE, gl.RGBA, gl.FLOAT, this.heightProbe);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    let highest = 0;
+    let highest = -Infinity;
     for (let i = 0; i < this.heightProbe.length; i++) {
       const value = this.heightProbe[i] ?? 0;
       if (value > highest) highest = value;
     }
-    this.peak = highest;
+    this.peak = highest === -Infinity ? 0 : highest;
   }
 
   private bakeShadow(scene: ResolvedScene): void {

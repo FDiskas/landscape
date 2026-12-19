@@ -1,16 +1,22 @@
 /** Tuning constants of terrain detail, trees, shrubs, grass, rock and the lake bed. */
 export const LAND_CONSTANTS = /* glsl */ `
 const float MAX_DIST=110.;
+const float LOCAL_PATCH_LIMIT_KM=21.5, LOCAL_PATCH_BLEND_KM=15.5;
 // The Earth is round: ground a distance d (km) away sits d*d/(2R) below the eye's horizontal plane,
 // so far ranges sink behind the horizon instead of standing as a flat strip above it.
 const float EARTH_RADIUS=6371.;
 float earthDrop(float d){return d*d*(.5/EARTH_RADIUS);}
-/** Distance to the water sphere along a ray, or 1e9 when the ray clears the horizon. */
+/** Exact cancellation-free distance to the curved water sphere (R + waterLevel), or 1e9 when missed. */
 float waterDistance(vec3 ro,vec3 rd){
-  float h=ro.y-waterLevel;
-  float disc=rd.y*rd.y-2.*h/EARTH_RADIUS;
-  if(rd.y>=0.||disc<0.)return 1e9;
-  return EARTH_RADIUS*(-rd.y-sqrt(disc));
+  vec3 oc=ro-vec3(0.,-EARTH_RADIUS,0.);
+  float r=EARTH_RADIUS+waterLevel;
+  float b=dot(oc,rd);
+  vec3 closest=oc-rd*b;
+  float dist=length(closest);
+  if(dist>=r)return 1e9;
+  float s=sqrt(max((r-dist)*(r+dist),0.));
+  float t=-b-s;
+  return t>0.?t:1e9;
 }
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).

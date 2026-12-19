@@ -19,6 +19,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
   }
   if(rd.y>0.)tMax=min(tMax,(top-ro.y)/rd.y);
   float previous=t;
+  float lastGap=1e9;
   float lo=0.,hi=0.;
   int bisections=0;
   // Probe step after the hit at hi; -1 while marching.
@@ -28,8 +29,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     if(!probing&&bisections==0){
 #ifndef FOLIAGE_VOLUME
       if(t>tMax)return -1.;
-      // Out of steps: the ray ends where it got to.
+      // Out of steps: only accept a hit when actually grazing terrain, never in open air (e.g. upward water reflections).
       if(i>=maxSteps){
+        if(lastGap>.004*t+.004)return -1.;
         if(!detailed||!amongPlantModels(t))return t;
         hi=t;probe=0;probing=true;
 #else
@@ -38,9 +40,14 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
         if(!foliageSeen(plants.view))return -1.;
         hi=-1.;probe=beginProbe(plants,ro,rd,hi);probing=true;
       }else if(i>=maxSteps){
-        // Out of steps: the ray ends where it got to.
-        if(!detailed||!amongPlantModels(t)&&!foliageSeen(plants.view))return t;
-        hi=t;probe=beginProbe(plants,ro,rd,hi);probing=true;
+        if(lastGap>.004*t+.004){
+          if(!foliageSeen(plants.view))return -1.;
+          hi=-1.;probe=beginProbe(plants,ro,rd,hi);probing=true;
+        }else if(!detailed||!amongPlantModels(t)&&!foliageSeen(plants.view)){
+          return t;
+        }else{
+          hi=t;probe=beginProbe(plants,ro,rd,hi);probing=true;
+        }
 #endif
       }
     }
@@ -87,6 +94,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
       continue;
     }
     previous=t;
+    lastGap=gap;
     // The heightfield and the plant bounds allow long strides; inside the bounds,
 #ifndef FOLIAGE_VOLUME
     // plants are true distances, crossed in safe steps down to a pixel.
@@ -112,7 +120,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     t+=ds;
 #endif
   }
-  if(probe<0)return t<tMax?t:-1.;
+  if(probe<0)return t<tMax&&lastGap<=.004*t+.004?t:-1.;
   finishProbe(plants);
   return hi;
 }

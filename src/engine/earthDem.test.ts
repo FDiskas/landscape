@@ -9,7 +9,9 @@ import {
   offsetEarthCoords,
   parseEarthCoords,
   sampleEarthDem,
+  sampleEarthLocation,
   seedToEarthLocation,
+  transportYaw,
   type EarthDem,
 } from "./earthDem";
 
@@ -86,6 +88,28 @@ describe("geographic transforms", () => {
     const moved = offsetEarthCoords({ latDeg: 0, lonDeg: 179.9 }, [50, 111.195]);
     expect(moved.latDeg).toBeCloseTo(1, 1);
     expect(moved.lonDeg).toBeLessThan(-179);
+  });
+
+  test("offsetEarthCoords crosses the North Pole smoothly instead of clamping", () => {
+    const crossed = offsetEarthCoords({ latDeg: 89.5, lonDeg: 0 }, [0, 100]);
+    expect(crossed.latDeg).toBeCloseTo(89.6, 1);
+    expect(Math.abs(crossed.lonDeg)).toBeCloseTo(180, 1);
+  });
+
+  test("transportYaw flips local heading by 180 deg when crossing over the North Pole", () => {
+    const start = { latDeg: 89.5, lonDeg: 0 };
+    const end = offsetEarthCoords(start, [0, 100]);
+    const nextYaw = transportYaw(start, end, 0);
+    expect(Math.abs(nextYaw)).toBeCloseTo(Math.PI, 2);
+  });
+
+  test("ocean flood-fill distinguishes Pacific Ocean from endorheic below-sea-level basins", () => {
+    const pacific = sampleEarthLocation(dem, 0, -150);
+    const deadSea = sampleEarthLocation(dem, 31.5, 35.5);
+    const caspian = sampleEarthLocation(dem, 41.5, 50.5);
+    expect(pacific.isOcean).toBe(true);
+    expect(deadSea.isOcean).toBe(false);
+    expect(caspian.isOcean).toBe(false);
   });
 
   test("cameraEarthCoords tracks local camera displacement and scales with orbital altitude", () => {

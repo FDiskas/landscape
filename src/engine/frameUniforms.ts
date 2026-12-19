@@ -4,10 +4,10 @@ import type { UniformValues } from "./gl";
 import { mix, smoothstep } from "./mathUtil";
 import type { ResolvedScene } from "./settings";
 
-/** The cloud base may lift to at least this height (km), however low the peaks. */
-const CLOUD_FLOOR_KM = 1.5;
-/** The cloud base never sinks below this height (km), whatever its lift. */
-const CLOUD_LOWEST_KM = 0.3;
+/** The cloud base lifts at least this far (km) above the local terrain floor when peaks are low. */
+const CLOUD_FLOOR_AGL_KM = 1.4;
+/** Lowest cloud base above local valley floor or lake surface (km), even when cloudHeight is pulled negative. */
+const CLOUD_LOWEST_AGL_KM = 0.25;
 /** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
 const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
 /** Cloud shapes change as they drift: how far (km per second of animation) the noise that shapes them slides through its volume. */
@@ -22,12 +22,14 @@ const FOG_BREATH_RAD_PER_S = 0.14;
 const WIND_SWAY_RAD_PER_S = 1.6;
 const SHAFT_GAIN = 1.1;
 
-/** Cloud layer height, lifted as the scene asks, and the weather's phases after the frame's time (s). */
+/** Cloud layer height (km ASL), lifted above the real valley/lake floor, and the weather's phases after the frame's time (s). */
 export function cloudLayerUniforms({ scene, time }: Frame, peakHeight: number): UniformValues {
-  const ceiling = Math.max(CLOUD_FLOOR_KM, peakHeight * 0.72 + 0.45);
-  const condensation = Math.max(scene.waterLevel + scene.condensationKm, peakHeight * scene.cloudPeakShare);
+  const groundFloor = Math.max(scene.waterLevel, scene.earth.patchMinElevationKm);
+  const localRelief = Math.max(0.2, peakHeight - groundFloor);
+  const ceiling = groundFloor + Math.max(CLOUD_FLOOR_AGL_KM, localRelief * 0.72 + 0.5);
+  const condensation = Math.max(groundFloor + scene.condensationKm, groundFloor + localRelief * scene.cloudPeakShare);
   const usual = Math.min(ceiling, condensation);
-  const cloudBase = Math.max(CLOUD_LOWEST_KM, usual + scene.cloudLift);
+  const cloudBase = Math.max(groundFloor + CLOUD_LOWEST_AGL_KM, usual + scene.cloudLift);
   const [shiftX, shiftZ] = scene.cloudShift;
   const [windX, windZ] = CLOUD_WIND_KM_PER_S;
   const high = smoothstep(ALTO_LIFT_FROM_KM, ALTO_LIFT_FULL_KM, scene.cloudLift);

@@ -116,7 +116,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     +(solidNoise(p,.06,fp).g-.5)*.18+(solidNoise(p,.012,fp).b-.5)*.22+(solidNoise(p,.0035,fp).a-.5)*.14;
   float hold=nBase.y+patchy+drainage*.14-convex*.18;
   float humid=1.-smoothstep(.3,.78,aridity);
-  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel)*humid;
+  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel)*sat(humid+wetland*.75);
   // Scree collects in hollows below steep faces, and as a ragged apron where the face gives way to turf.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
   float apron=smoothstep(.5,.6,hold)*(1.-smoothstep(.66,.78,hold));
@@ -139,7 +139,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   grassCover*=1.-boulder;
   scree*=1.-boulder;
 
-  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder)*(1.-duneStrength*.9);
+  float sandMantle=aridity>.05?sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95):0.;
+  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder)*(1.-sandMantle*.78);
   vec3 surfaceNormal=n;
   vec4 bump=rockBump(p,n,fp);
   n=normalize(mix(n,bump.xyz,rockiness));
@@ -151,7 +152,6 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
   // Arid deserts warm exposed strata and mantle gentle slopes with wind-rippled desert sand.
   if(aridity>.05){
-    float sandMantle=sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95);
     float ripple=detailNoise(xz*vec2(1.,3.5),.018,.53,fp).g;
     vec3 duneCol=desertSand*(.86+.26*fine.g+.10*(ripple-.5));
     // Sedimentary red-rock banding in canyons (Grand Canyon) contrasts warm ochre and terracotta layers.
@@ -204,6 +204,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.75:0.;
   grass=mix(grass,vec3(.022,.036,.015),scrub);
   albedo=mix(albedo,grass,grassCover);
+  // Wetlands, riparian oases and coastal mangroves stay richer and damper near water level.
+  if(wetland>.05){
+    float lowWet=(1.-smoothstep(.005,.09,max(rel,0.)))*smoothstep(.75,.95,nBase.y)*wetland;
+    albedo=mix(albedo,vec3(.032,.056,.024)*(.75+.5*fine.g),lowWet*.65);
+  }
   if(sand>.01){
     vec4 grain=detailNoise(xz,.0016,.71,fp);
     // Sand on gentle banks, dark wet shingle where the bank is steep.
@@ -256,12 +261,14 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float woodsAo=.62;
   if(distantWoods>.01){
     // Beyond the modelled crowns a forest still reads as trees: sunlit crowns and dark gaps at crown
-    // scale, and pale patches of broadleaf. The noise mips out with distance, so it never shimmers.
+    // scale, and pale patches of broadleaf. Clump contrast fades smoothly at high-altitude footprints
+    // so distant forests never turn into coarse polka dots from above.
     vec4 crowns=detailNoise(xz,.06,.5,fp);
-    float clump=smoothstep(.2,.85,crowns.b*.65+crowns.g*.35);
+    float crownResolve=1.-smoothstep(.008,.045,fp);
+    float clump=mix(.52,smoothstep(.2,.85,crowns.b*.65+crowns.g*.35),crownResolve);
     float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
     woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump)*standTint(xz);
-    woodsAo*=.75+.5*clump;
+    woodsAo*=mix(.88,.75+.5*clump,crownResolve);
   }
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);
@@ -269,9 +276,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Light pools between the trunks: the floor under the crowns is darker, and cooler, since only the sky's blue reaches it.
   float floorShade=understorey*(1.-tree)*(1.-distantWoods);
   float occlusion=ao*mix(1.,mix(.25,1.,within)*clumps,tree)*mix(1.,FLOOR_SHADE,floorShade);
-  // Snow thins to a dirty edge: grit and meltwater darken it where the cover is thin, never a clean white cut-off.
+  // Snow thins to a dirty edge; permanent glaciers keep a crisp pale-blue firn tint above snow line.
   float thin=1.-smoothstep(.35,.95,snowCover);
-  vec3 snowColour=mix(vec3(.8,.84,.9),mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
+  vec3 baseSnow=mix(vec3(.8,.84,.9),vec3(.68,.81,.96),glacier*smoothstep(snowLine,snowLine+.6,ground));
+  vec3 snowColour=mix(baseSnow,mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
   albedo=mix(albedo,snowColour,snowCover*(1.-tree)*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);

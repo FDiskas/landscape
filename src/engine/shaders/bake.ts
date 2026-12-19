@@ -17,7 +17,7 @@ uniform uint seed;
 uniform int baseCells, octaves;
 uniform float ridge, warp, sharpness, terrace, reliefScale;
 uniform float erosion, reliefKm, tileSize, baseWaterLevelKm;
-uniform float aridity, duneStrength, canyonTerrace, fjordPotential;
+uniform float isOcean, hasLake, aridity, duneStrength, strataStrength;
 out vec4 frag;
 
 const float EARTH_RADIUS_KM=6371.;
@@ -106,15 +106,18 @@ vec3 gullies(vec2 p,vec2 dir,int period,uint salt){
   return sum/weight;
 }
 
-float duneField(vec2 uv){
-  // Sweeping wind-sculpted linear & star dunes (~1.5-2.5 km crest spacing, asymmetric slip-faces).
-  vec2 p=uv*12.;
-  vec2 w=vec2(gradientNoise(p*.35+vec2(4,9),6,seed+17u).x,gradientNoise(p*.35+vec2(19,2),6,seed+53u).x);
-  vec2 q=p+w*1.6;
-  float primary=1.-abs(sin(q.x*1.7+q.y*.65+w.y*2.4));
-  float star=1.-abs(sin(q.y*2.1-q.x*.85+w.x*2.1));
+float duneField(vec2 relKm){
+  // Continuous world-tangent dune waves (no uv=0 wrap seam at the patch center).
+  vec2 p=relKm*.42;
+  vec2 w=vec2(
+    gradientNoise(relKm*.12+vec2(4,9),64,seed+17u).x,
+    gradientNoise(relKm*.12+vec2(19,2),64,seed+53u).x
+  );
+  vec2 q=p+w*1.45;
+  float primary=1.-abs(sin(q.x*1.55+q.y*.6+w.y*2.2));
+  float star=1.-abs(sin(q.y*1.95-q.x*.8+w.x*1.9));
   float ridgeShape=pow(mix(primary,max(primary,star*.82),.42),1.35);
-  float crossRipple=gradientNoise(q*2.4,24,seed+91u).x*.12;
+  float crossRipple=gradientNoise(relKm*.75+w,128,seed+91u).x*.12;
   return sat(ridgeShape*.88+crossRipple);
 }
 
@@ -150,46 +153,40 @@ void main(){
   }
   float carved=(acc.x-.25)*erosion*slopeMask;
 
-  // Circular radial fade avoids any straight rectangular edge when seen from high altitude.
+  // Circular radial fade keeps the patch boundary seamless with the surrounding Earth sphere.
   float radialFade=1.-smoothstep(tileSize*.34,tileSize*.46,length(relKm));
 
-  // Mapped lake basin from the real DEM (0 outside lakes, 1 inside lakes): carves smoothly below baseWaterLevelKm
-  // so Landscape Lab's single waterDistance + shadeWater pipeline renders lakes with the real shoreline.
-  float lakeMask=smoothstep(.45,.88,rawWater);
+  // Separate Natural Earth lakes (rawWater ~ 1.0) from rivers (rawWater ~ 0.67).
+  // Elevation gate stops coarse 15 km lake pixels from chopping into adjacent mountain flanks.
+  float lakeElevFit=1.-smoothstep(.04,.24,realElevKm-baseWaterLevelKm);
+  float lakeMask=hasLake*smoothstep(.76,.96,rawWater)*lakeElevFit;
+  float riverMask=smoothstep(.42,.68,rawWater)*(1.-lakeMask);
   float dry=1.-lakeMask;
 
-  // Land stays true to real coastlines; procedural detail respects real DEM peaks and stays gentle on plains.
-  float land=smoothstep(-.03,.08,realElevKm);
-  float elevRough=smoothstep(.25,2.4,realElevKm);
-  float slopeRough=smoothstep(.008,.075,realSlope);
-  float mountainShare=sat(max(elevRough,slopeRough*1.25));
-  float alpineAmpKm=mix(.038,min(reliefKm,1.35)*.62,mountainShare)*reliefScale;
+  // DEM controls large form and coastlines; procedural detail adds only sub-DEM-texel fine relief.
+  float land=isOcean>.5?smoothstep(-.03,.08,realElevKm):1.;
+  float elevRough=smoothstep(.35,2.6,max(realElevKm,0.));
+  float slopeRough=smoothstep(.01,.085,realSlope);
+  float mountainShare=sat(max(elevRough*.7,slopeRough*1.25));
+  float alpineAmpKm=mix(.026,min(reliefKm,1.15)*.38,mountainShare)*reliefScale;
 
-  // Alpine ridges sharpen real DEM maxima and carve glacial valleys; dunes replace jagged peaks in sand seas.
-  float alpineSignal=(h-.36)+carved+clamp(prominence*.35,-.18,.32);
-  float duneSignal=(duneField(uv)-.42);
-  float duneAmpKm=.26*reliefScale;
+  // Alpine ridges add sub-texel texture to real DEM peaks; dunes sculpt sand seas; strata terrace real arid slopes.
+  float alpineSignal=(h-.4)+carved+clamp(prominence*.25,-.14,.24);
+  float duneSignal=(duneField(relKm)-.44);
+  float duneAmpKm=.16*reliefScale;
   float detailKm=mix(alpineSignal*alpineAmpKm,duneSignal*duneAmpKm,duneStrength)*land*dry*radialFade;
 
-  // Carve a deep stepped canyon gorge in Colorado-style arid plateaus down below baseWaterLevelKm for the river.
-  float meander=gradientNoise(uv*4.+vec2(3,7),4,seed+131u).x*2.4+gradientNoise(uv*8.+vec2(11,5),8,seed+167u).x*.9;
-  float canyonDist=abs(relKm.x+meander*1.1);
-  float canyonWall=1.-smoothstep(.35,2.4,canyonDist);
-  float canyonSteps=floor(canyonWall*5.)/5.;
-  float canyonProfile=mix(canyonWall,canyonSteps,.45);
-  float canyonDepthKm=canyonTerrace*dry*canyonProfile*.78*land*radialFade;
+  // Rivers carve a gentle descending thalweg following the local DEM elevation (never flattened to one plane).
+  float riverThalweg=riverMask*.018*land*radialFade;
+  float landHeightKm=realElevKm+detailKm-riverThalweg;
 
-  // Carve a glacial U-shaped fjord sea inlet down to sea level in coastal high-latitude fjord zones.
-  float fjordPath=abs(relKm.x+meander*.85);
-  float fjordWall=1.-smoothstep(.55,2.3,fjordPath);
-  float fjordU=fjordWall*fjordWall*(3.-2.*fjordWall);
-  float fjordCutKm=fjordPotential*dry*fjordU*(realElevKm+.14)*land*radialFade;
-
-  float landHeightKm=realElevKm+detailKm-canyonDepthKm-fjordCutKm;
-  // Depress mapped lake basins cleanly below baseWaterLevelKm with a gently sloping bed toward the DEM shoreline.
-  float lakeBedKm=baseWaterLevelKm-.055*lakeMask;
-  float heightKm=mix(landHeightKm,lakeBedKm,lakeMask);
-  if(realElevKm>.02&&fjordPotential<.2&&lakeMask<.1&&canyonTerrace<.2)heightKm=max(heightKm,.004);
+  // Mapped lake basins slope gently from shallow littoral shelves (1-6 m) down to ~26 m in the lake interior.
+  float bedRipple=gradientNoise(relKm*.5+vec2(7,13),64,seed+211u).x*.0025;
+  float shallowShelf=lakeMask*lakeMask;
+  float lakeDepthKm=.0025+.024*shallowShelf+bedRipple*lakeMask;
+  float lakeBedKm=baseWaterLevelKm-lakeDepthKm;
+  float heightKm=mix(landHeightKm,lakeBedKm,smoothstep(.02,.85,lakeMask));
+  if(isOcean>.5&&realElevKm>.02&&lakeMask<.1)heightKm=max(heightKm,.004);
 
   frag=vec4(heightKm,1.,0.,0.);
 }
@@ -382,11 +379,15 @@ out vec4 frag;
 void main(){
   vec2 uv=gl_FragCoord.xy/texSize;
   if(sunDir.y<=-.02){frag=vec4(0);return;}
+  vec2 originRel=(fract(uv+.5)-.5)*tileSize;
   vec3 origin=vec3(uv.x*tileSize,max(textureLod(heightTex,uv,0.).r,waterLevel)+.003,uv.y*tileSize);
   vec3 dir=normalize(vec3(sunDir.x,max(sunDir.y,.004),sunDir.z));
   float visible=1.;
   float t=.012;
+  float limit=tileSize*.48;
   for(int i=0;i<128;i++){
+    vec2 pRel=originRel+dir.xz*t;
+    if(abs(pRel.x)>limit||abs(pRel.y)>limit)break;
     vec3 p=origin+dir*t;
     if(p.y>maxHeight)break;
     // Water is the surface: a bar drowned in the lake casts no shade on it.

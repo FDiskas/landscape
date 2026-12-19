@@ -10,8 +10,8 @@ uniform vec3 earthEast, earthUp, earthNorth;
 uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
 uniform float halo, stars;
-uniform float tileSize, maxHeight, waterLevel, seaLevel, snowLine, treeLine;
-uniform float snow, greenery, forest, flowers, ripples, haze;
+uniform float tileSize, maxHeight, waterLevel, seaLevel, isOcean, snowLine, treeLine;
+uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, ripples, reliefScale, haze;
 // Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.
 uniform float fog, fogFloor, fogHeight;
 // Phase (radians) of the fog's slow breathing: it follows the animation clock, so a frozen frame has one fixed phase.
@@ -19,7 +19,7 @@ uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint, desertSand;
-uniform float aridity, duneStrength;
+uniform float aridity, duneStrength, wetland, glacier;
 // Low cloud (the volume layer): its sky cover, base and top (km), how tall its puffs grow and by how much the sky cover raises them, how much of it is a sheet, how dark its bases are.
 uniform float cloudCoverage, cloudBase, cloudTop, cloudTower, cloudTowerShift, cloudLayer, cloudDark;
 // The kind of low cloud: how complete and featureless (stratus, nimbostratus), its extinction against the tuned one, how much of it is cumulonimbus with an anvil.

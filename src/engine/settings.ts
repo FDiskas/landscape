@@ -247,7 +247,7 @@ export interface ResolvedScene {
   readonly grade: UniformValues;
 }
 
-const SNOW_LINE_SHIFT = 0.65;
+const SNOW_LINE_SHIFT = 1.1;
 const SEA_LEVEL_STEP_KM = 0.12;
 const CLOUD_DRIFT_KM = 97;
 const DEFAULT_EARTH_LOCATION: EarthLocation = {
@@ -255,19 +255,21 @@ const DEFAULT_EARTH_LOCATION: EarthLocation = {
   lonDeg: 7.98,
   elevationKm: 1.6,
   waterMask: 0,
+  isOcean: false,
   localReliefKm: 1.4,
   minNearbyElevationKm: 0.6,
   patchMinElevationKm: 0.9,
+  isCoastalOcean: false,
+  oceanProximity: 0.2,
   lakeElevationKm: null,
+  hasRiver: false,
 };
-const CANYON_WATER_DROP_KM = 0.66;
 const DRY_VALLEY_WATER_DROP_KM = 0.06;
 
-/** Natural water surface (km) for the local 48 km patch: sea level on coasts/fjords, lake elevation on inland lakes. */
-function localBaseWaterLevelKm(earth: EarthLocation, biome: ReturnType<typeof resolveEarthBiome>): number {
-  if (earth.minNearbyElevationKm <= 0.02 || biome.fjordPotential >= 0.25) return 0;
+/** Natural water surface (km ASL) for the local 48 km patch: sea level on true ocean coasts, real elevation on inland lakes. */
+function localBaseWaterLevelKm(earth: EarthLocation): number {
+  if (earth.isCoastalOcean) return 0;
   if (earth.lakeElevationKm !== null) return earth.lakeElevationKm;
-  if (biome.canyonTerrace >= 0.45) return earth.patchMinElevationKm - CANYON_WATER_DROP_KM;
   return earth.patchMinElevationKm - DRY_VALLEY_WATER_DROP_KM;
 }
 /** Condensation level: the thermals' air cools about 8 C per km while its dew point falls 1.8 C, so a degree of spread is 125 m. */
@@ -319,8 +321,8 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   const preset = LIGHTING[settings.lighting];
   const rig = rigAtElevation(preset, settings.elevation);
   const biome = resolveEarthBiome(earth);
-  const reliefKm = land.shape.reliefKm * settings.relief;
-  const baseWaterLevelKm = localBaseWaterLevelKm(earth, biome);
+  const reliefKm = land.shape.reliefKm;
+  const baseWaterLevelKm = localBaseWaterLevelKm(earth);
   const waterOffsetKm = settings.water * SEA_LEVEL_STEP_KM;
   const waterLevel = baseWaterLevelKm + waterOffsetKm;
   const seaLevel = waterOffsetKm;
@@ -328,7 +330,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   const originLat = Number(earth.latDeg.toFixed(4));
   const originLon = Number(earth.lonDeg.toFixed(4));
   const enu = enuFrameAt(originLat, originLon);
-  const effectiveTerrace = Math.max(land.shape.terrace, biome.canyonTerrace * 0.85);
+  const effectiveTerrace = Math.max(land.shape.terrace, biome.strataStrength * 0.72);
   const terrain: UniformValues = {
     baseCells: land.shape.baseCells,
     octaves: land.shape.octaves,
@@ -344,24 +346,37 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     earthUp: enu.up,
     earthNorth: enu.north,
     baseWaterLevelKm,
+    isOcean: earth.isCoastalOcean ? 1 : 0,
+    hasLake: earth.lakeElevationKm !== null ? 1 : 0,
     aridity: biome.aridity,
     duneStrength: biome.duneStrength,
-    canyonTerrace: biome.canyonTerrace,
-    fjordPotential: biome.fjordPotential,
+    strataStrength: biome.strataStrength,
   };
   const erosionStrength = land.fluvial * settings.erosion * (1 - biome.duneStrength * 0.85);
   const erosion = { strength: erosionStrength, baseLevel: baseWaterLevelKm };
   const terrainKey = JSON.stringify({ terrain, erosion, originLat, originLon });
-  // Real Earth climate drives snow, vegetation, and rock; preset applies only a subtle character accent.
-  const presetSnowNudge = 0.92 + Math.min(land.snowFraction, 1.2) * 0.15;
-  const snowLine = Math.max(0.2, biome.snowLineKm * presetSnowNudge - (settings.snow - 1) * SNOW_LINE_SHIFT);
-  const treeLine = Math.max(0.02, biome.treeLineKm * (0.85 + land.treeFraction * 0.3));
+  // Real Earth climate sets the natural baseline at slider=1; moving any slider across its full range always responds.
+  const presetSnowNudge = 0.94 + Math.min(land.snowFraction, 1.2) * 0.1;
+  const extraSnow = Math.max(0, settings.snow - 1);
+  const snowLine = Math.max(-0.5, biome.snowLineKm * presetSnowNudge - (settings.snow - 1) * SNOW_LINE_SHIFT - extraSnow * biome.aridity * 2.5);
+  const treeLine = Math.max(0.02, biome.treeLineKm * (0.88 + land.treeFraction * 0.24) + Math.max(0, settings.forest - 1) * 0.65);
+  const effectiveAridity = biome.aridity * (1 - Math.max(0, settings.greenery - 1) * 0.65);
+  const naturalSnowGate = 1 - smoothstep(0.7, 0.96, biome.aridity) * (1 - extraSnow);
+  const snowAmount = Math.min(settings.snow, 1) * naturalSnowGate;
+  const effectiveForest =
+    settings.forest <= 1
+      ? land.forest * settings.forest * biome.forestScale
+      : land.forest * (biome.forestScale + (settings.forest - 1) * Math.max(0.35, biome.forestScale));
+  const effectiveGreenery =
+    settings.greenery <= 1
+      ? settings.greenery * land.lushness * biome.greeneryScale
+      : land.lushness * (biome.greeneryScale + (settings.greenery - 1) * Math.max(0.55, biome.greeneryScale));
   const rockTint: Vec3 = [
     mix(land.rock[0], biome.rockTint[0], 0.35 + biome.aridity * 0.65),
     mix(land.rock[1], biome.rockTint[1], 0.35 + biome.aridity * 0.65),
     mix(land.rock[2], biome.rockTint[2], 0.35 + biome.aridity * 0.65),
   ];
-  const fogFloor = Math.max(waterLevel, earth.elevationKm - 0.15);
+  const fogFloor = Math.max(waterLevel, earth.patchMinElevationKm);
   const haze = settings.haze * rig.mist;
   const weather = cloudWeather(preset.cloudType, settings.fog);
   const sky = resolveCloudSky({
@@ -377,7 +392,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     terrainKey,
     crowns: settings.crowns,
     earth,
-    shadowKey: `${terrainKey}|${sunDir.join()}`,
+    shadowKey: `${terrainKey}|${sunDir.join()}|${waterLevel.toFixed(4)}`,
     terrain,
     erosion,
     sunDir,
@@ -402,20 +417,26 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       stars: rig.stars,
       waterLevel,
       seaLevel,
+      isOcean: earth.isCoastalOcean ? 1 : 0,
       snowLine,
       treeLine,
-      snow: Math.min(settings.snow, 1) * (1 - smoothstep(0.65, 0.92, biome.aridity)),
-      greenery: settings.greenery * land.lushness * biome.greeneryScale,
-      forest: land.forest * settings.forest * biome.forestScale,
-      flowers: land.flowers * settings.flowers * biome.greeneryScale,
+      snow: snowAmount,
+      snowSetting: settings.snow,
+      greenery: effectiveGreenery,
+      greenerySetting: settings.greenery,
+      forest: effectiveForest,
+      flowers: land.flowers * settings.flowers * Math.max(biome.greeneryScale, Math.max(0, settings.flowers - 1) * 0.5),
       ripples: settings.ripples,
+      reliefScale: settings.relief,
       haze,
-      fog: settings.fog * (1 - biome.aridity * 0.7),
+      fog: settings.fog,
       fogFloor,
       fogHeight: settings.fogHeight,
       rockTint,
-      aridity: biome.aridity,
+      aridity: effectiveAridity,
       duneStrength: biome.duneStrength,
+      wetland: biome.wetland,
+      glacier: biome.glacier,
       desertSand: biome.desertSand,
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,

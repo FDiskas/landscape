@@ -17,13 +17,15 @@ float lakeFetch(vec2 xz){
   float fetch=0.,alive=1.,last=0.;
   for(int i=0;i<10;i++){
     float d=.04*pow(1.55,float(i));
-    float wet=sat((waterLevel-baseHeight(xz-WIND*d))/.01);
+    vec2 tap=xz-WIND*d;
+    float wet=length(tap)<=LOCAL_PATCH_LIMIT_KM?sat((waterLevel-baseHeight(tap))/.01):isOcean;
     alive*=wet;
     fetch+=(d-last)*alive;
     last=d;
     if(alive<.01)break;
   }
-  return fetch;
+  // Inland lakes have shorter wave fetch than open ocean so a lake keeps chop and ripples instead of ocean swell.
+  return isOcean>.5?fetch:min(fetch,1.1);
 }
 
 /** Slope of the wind-driven waves: chop tens of metres long and swell a few hundred, crests across the wind. */
@@ -130,9 +132,9 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   // The visible waterline is where the detailed ground (outcrops and ledges, mostly below the bilinear heightfield)
   // meets the water, so beside a bank the water lies under the heightfield the reflection is traced against. Started
   // there, the ray hit the bank at once and showed it, sunlit, as a thin bright line along every steep shore.
-  vec3 start=p+r*.001;
-  start.y=max(start.y,baseHeight(start.xz)+.0004);
+  vec3 start=vec3(p.x,max(waterLevel+.0004,baseHeight(p.xz)+.0004),p.z)+r*.001;
   float tHit=traceTerrain(start,r,MAX_DIST,quality==2?220:130,false,plants);
+  if(tHit>0.&&length((start+r*tHit).xz)>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
   float tEnd=MAX_DIST;
   if(tHit>0.){
     color=aerialPerspective(shadeTerrain(start+r*tHit,r,(travelled+tHit)*cone/pixelAngle,false,plants),start,r,tHit,air);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { defaultCamera, type CameraState } from "../engine/camera";
 import { LANDSCAPE_IDS, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import { defaultSettings, type SceneSettings } from "../engine/settings";
@@ -12,6 +12,8 @@ export interface Thumbnails {
   /** Gallery items by id, rendered from their own camera. */
   readonly gallery: Partial<Record<string, string>>;
 }
+
+export type ThumbnailCategory = "gallery" | "landscape" | "lighting" | null;
 
 const THUMB_WIDTH = 192;
 const THUMB_HEIGHT = 108;
@@ -44,32 +46,46 @@ export function renderGalleryThumbnail(controller: ViewportController, { setting
   return renderThumbnail(controller, settings, camera, { width: GALLERY_WIDTH, height: GALLERY_HEIGHT, samples: GALLERY_SAMPLES });
 }
 
-/** Renders small previews of every landscape and light once the first view has settled. */
-export function useThumbnails(controller: ViewportController | null, start: boolean): Thumbnails {
+/**
+ * Renders picker and gallery thumbnails lazily when a panel opens so startup stays fast
+ * and weak GPUs / phones never stall behind 15 background terrain bakes.
+ */
+export function useThumbnails(controller: ViewportController | null, start: boolean, requested: ThumbnailCategory): Thumbnails {
   const [thumbnails, setThumbnails] = useState<Thumbnails>({ landscapes: {}, lightings: {}, gallery: {} });
+  const loadedRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    if (!controller || !start) return;
+    if (!controller || !start || !requested || loadedRef.current.has(requested)) return;
     let cancelled = false;
+    loadedRef.current.add(requested);
     (async () => {
-      for (const { id, view } of GALLERY) {
-        const url = await renderGalleryThumbnail(controller, view);
-        if (cancelled) return;
-        setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
+      if (requested === "gallery") {
+        for (const { id, view } of GALLERY) {
+          const url = await renderGalleryThumbnail(controller, view);
+          if (cancelled) return;
+          setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
+        }
+      } else if (requested === "landscape") {
+        for (const id of LANDSCAPE_IDS) {
+          const url = await renderThumbnail(controller, defaultSettings(id, THUMB_LIGHTING));
+          if (cancelled) return;
+          setThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
+        }
+      } else if (requested === "lighting") {
+        for (const id of LIGHTING_IDS) {
+          const url = await renderThumbnail(controller, defaultSettings(THUMB_LANDSCAPE, id));
+          if (cancelled) return;
+          setThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
+        }
       }
-      for (const id of LANDSCAPE_IDS) {
-        const url = await renderThumbnail(controller, defaultSettings(id, THUMB_LIGHTING));
-        if (cancelled) return;
-        setThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
-      }
-      for (const id of LIGHTING_IDS) {
-        const url = await renderThumbnail(controller, defaultSettings(THUMB_LANDSCAPE, id));
-        if (cancelled) return;
-        setThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
-      }
-    })().catch((error: unknown) => console.warn("Thumbnail rendering stopped:", error));
+    })().catch((error: unknown) => {
+      loadedRef.current.delete(requested);
+      console.warn("Thumbnail rendering stopped:", error);
+    });
     return () => {
       cancelled = true;
     };
-  }, [controller, start]);
+  }, [controller, start, requested]);
+
   return thumbnails;
 }

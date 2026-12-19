@@ -261,10 +261,14 @@ describe("stepCameraFlight", () => {
       lonDeg: 7.658,
       elevationKm: 2.81,
       waterMask: 0,
+      isOcean: false,
       localReliefKm: 1.5,
       minNearbyElevationKm: 1.4,
       patchMinElevationKm: 1.5,
+      isCoastalOcean: false,
+      oceanProximity: 0.2,
       lakeElevationKm: null,
+      hasRiver: false,
     });
     expect(matterhorn.lat).toBe(45.976);
     expect(matterhorn.lon).toBe(7.658);
@@ -276,10 +280,14 @@ describe("stepCameraFlight", () => {
       lonDeg: 25.28,
       elevationKm: 0.16,
       waterMask: 0,
+      isOcean: false,
       localReliefKm: 0.05,
       minNearbyElevationKm: 0.1,
       patchMinElevationKm: 0.13,
+      isCoastalOcean: false,
+      oceanProximity: 0.3,
       lakeElevationKm: null,
+      hasRiver: false,
     });
     expect(vilnius.altitude).toBeLessThan(0.2);
     expect(vilnius.z).toBeLessThan(0);

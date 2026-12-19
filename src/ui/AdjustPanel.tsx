@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
+import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
 import { CLOUD_GENERA, CLOUD_GENUS_IDS, type CloudLevel, type CloudTypeSelection } from "../engine/cloudGenera";
 import { SLIDER_GROUPS, type AdjustableKey, type SceneSettings } from "../engine/settings";
@@ -9,6 +9,8 @@ import { Slider } from "./Slider";
 interface AdjustPanelProps {
   readonly settings: SceneSettings;
   readonly camera: CameraState;
+  /** Surface elevation (km ASL) beneath the camera, used to show both AGL and ASL height. */
+  readonly surfaceElevationKm: number;
   readonly onSetting: (key: AdjustableKey, value: number) => void;
   readonly onCrowns: (crowns: CrownModel) => void;
   readonly onCloudType: (cloudType: CloudTypeSelection) => void;
@@ -18,13 +20,13 @@ interface AdjustPanelProps {
 }
 
 const METRES_PER_KM = 1000;
-const SLIDER_MAX_ALTITUDE_KM = 25_000;
+const SLIDER_MAX_ALTITUDE_KM = MAX_ALTITUDE_KM;
 const ALTITUDE_LOG_SPAN = Math.log(SLIDER_MAX_ALTITUDE_KM / MIN_ALTITUDE_KM);
 const ORBIT_AUTO_TILT_START_KM = 30;
 const ORBIT_AUTO_TILT_FULL_KM = 900;
 const ORBIT_AUTO_TILT_RAD = (-89.6 * Math.PI) / 180;
 
-/** Logarithmic altitude slider spans 4 m (ground) to 25,000 km (full Earth globe in space). */
+/** Logarithmic altitude slider spans 4 m (ground) to 30,000 km (full Earth globe in space). */
 function altitudeToSlider(km: number): number {
   const clamped = Math.min(SLIDER_MAX_ALTITUDE_KM, Math.max(MIN_ALTITUDE_KM, km));
   return Math.log(clamped / MIN_ALTITUDE_KM) / ALTITUDE_LOG_SPAN;
@@ -34,15 +36,23 @@ function sliderToAltitude(position: number): number {
   return MIN_ALTITUDE_KM * Math.exp(Math.max(0, Math.min(1, position)) * ALTITUDE_LOG_SPAN);
 }
 
-function formatAltitudeKm(km: number): string {
-  const metres = km * METRES_PER_KM;
-  if (metres < METRES_PER_KM) return `${Math.round(metres)} m`;
-  if (km < 100) return `${km.toFixed(2)} km`;
+function formatDistanceKm(km: number): string {
+  const absMetres = Math.abs(km) * METRES_PER_KM;
+  if (absMetres < METRES_PER_KM) return `${Math.round(km * METRES_PER_KM)} m`;
+  if (Math.abs(km) < 100) return `${km.toFixed(2)} km`;
   return `${Math.round(km).toLocaleString("en-US")} km`;
 }
 
+function formatHeightReadout(aglKm: number, surfaceElevationKm: number): string {
+  const aslKm = surfaceElevationKm + aglKm;
+  if (aglKm >= 100) return `${formatDistanceKm(aslKm)} ASL`;
+  return `${formatDistanceKm(aglKm)} AGL (${formatDistanceKm(aslKm)} ASL)`;
+}
+
 function cameraForAltitudeSlider(camera: CameraState, nextAltitude: number): CameraState {
-  if (nextAltitude <= ORBIT_AUTO_TILT_START_KM) return { ...camera, altitude: nextAltitude };
+  if (nextAltitude <= ORBIT_AUTO_TILT_START_KM || nextAltitude <= camera.altitude) {
+    return { ...camera, altitude: nextAltitude };
+  }
   const share = Math.min(
     1,
     Math.log(nextAltitude / ORBIT_AUTO_TILT_START_KM) / Math.log(ORBIT_AUTO_TILT_FULL_KM / ORBIT_AUTO_TILT_START_KM),
@@ -174,7 +184,7 @@ function ControlView({ control }: { control: Control }) {
   );
 }
 
-export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType, onCamera, onResetLook, onClose }: AdjustPanelProps) {
+export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, onCrowns, onCloudType, onCamera, onResetLook, onClose }: AdjustPanelProps) {
   const [tabId, setTabId] = useState("sky");
   const [dragging, setDragging] = useState(false);
 
@@ -232,12 +242,12 @@ export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType
         {
           kind: "slider",
           id: "height",
-          label: "Height",
+          label: "Height (above ground)",
           min: 0,
           max: 1,
           step: 0.001,
           value: altitudeToSlider(camera.altitude),
-          format: () => formatAltitudeKm(camera.altitude),
+          format: () => formatHeightReadout(camera.altitude, surfaceElevationKm),
           onChange: (position) => onCamera(cameraForAltitudeSlider(camera, sliderToAltitude(position))),
         },
         {
@@ -256,7 +266,7 @@ export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType
           id: "tilt",
           label: "Tilt",
           min: -89.8,
-          max: 45,
+          max: 89.8,
           step: 0.5,
           unit: "°",
           value: (camera.pitch * 180) / Math.PI,

@@ -297,12 +297,24 @@ button {
 .dock-area {
   position: absolute;
   left: 50%;
-  bottom: 26px;
+  bottom: 18px;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  max-width: calc(100vw - 20px);
+}
+
+.attribution {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 10.5px;
+  line-height: 1.3;
+  text-align: center;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  white-space: normal;
+  pointer-events: none;
 }
 
 .dock {

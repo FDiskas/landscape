@@ -24,7 +24,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   if(tHit>0.){
     vec3 hitPos=ro+rd*tHit;
     hitRadius=length(hitPos.xz);
-    if(hitRadius>GLOBE_LOCAL_LIMIT_KM)tHit=-1.;
+    if(hitRadius>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
   }
 #ifdef FOLIAGE_VOLUME
   FoliageView leaves=plants.view;
@@ -50,21 +50,32 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     color=shadeTerrain(hitPos,rd,tHit,true,plants);
     clinging=slopeMist(hitPos,rd,tHit,air);
     color=color*clinging.a+clinging.rgb;
-    float edgeBlend=smoothstep(GLOBE_LOCAL_BLEND_KM,GLOBE_LOCAL_LIMIT_KM,hitRadius);
+    float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
     if(edgeBlend>.01){
       color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
     }
     tEnd=tHit;
-  }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=GLOBE_LOCAL_LIMIT_KM){
-    // The lake or fjord sea sits under the same air as its shores, so it fades with them.
-    color=shadeWater(ro+rd*tWater,rd,tWater,jitter);
+  }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=LOCAL_PATCH_LIMIT_KM){
+    // The lake or sea sits under the same air as its shores and blends smoothly into distant globe water at the patch edge.
+    vec3 waterPos=ro+rd*tWater;
+    float waterRadius=length(waterPos.xz);
+    color=shadeWater(waterPos,rd,tWater,jitter);
+    float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,waterRadius);
+    if(edgeBlend>.01){
+      vec3 uWater=normalize(waterPos-vec3(0.,-EARTH_RADIUS,0.));
+      float orbitalShare=smoothstep(8.,32.,cameraAltitudeKm);
+      vec3 ambient=mix(skyLight*.75+bounce*.35,skyLight*.26,orbitalShare);
+      vec3 distantWater=shadeGlobeWater(uWater,rd,max(waterLevel-baseHeight(waterPos.xz),.02),1.,orbitalSunColor(),ambient,orbitalShare);
+      color=mix(color,distantWater,edgeBlend);
+    }
     tEnd=tWater;
   }else{
-    float tExit=localCylinderExit(ro,rd,GLOBE_LOCAL_LIMIT_KM);
+    float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
     float tGlobe=intersectGlobe(ro,rd,tExit);
     if(tGlobe>0.){
       color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
-      tEnd=min(tGlobe,MAX_DIST);
+      // Let distant continents and seas fade naturally into the horizon air instead of stopping at a short cutoff.
+      tEnd=min(tGlobe,320.);
     }else{
       open=1.;
       veil=1.-smoothstep(.0,.12,rd.y);
@@ -78,15 +89,18 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   float depth;
   vec4 cloud=vec4(0,0,0,1);
   depth=tEnd;
+  // Fade local volumetric clouds out smoothly as orbital clouds take over (no overlapping double cloud decks).
+  float localCloudShare=1.-smoothstep(10.,26.,cameraAltitudeKm);
 #ifdef FOLIAGE_VOLUME
-  if(!hidden)
+  if(!hidden&&localCloudShare>.01)
+#else
+  if(localCloudShare>.01)
 #endif
-  cloud=traceClouds(ro,rd,tEnd,jitter,quality==0?2.4:quality==1?1.3:.75,pixelAngle,depth);
+  {
+    cloud=traceClouds(ro,rd,min(tEnd,MAX_DIST),jitter,quality==0?2.4:quality==1?1.3:.75,pixelAngle,depth);
+    cloud=mix(vec4(0,0,0,1),cloud,localCloudShare);
+  }
   color=veiledBySky(color,rd,cloud.a)+hazedVolume(cloud,ro,rd,depth,air);
-  // Where cloud veils the sun, its light scatters in the cloud itself: a round glare that does not follow the cloud's
-  // holes, so the sun reads as a disc behind thin cloud and not as a blob in the shape of the gap it shines through.
-  // The thicker the cloud, the less of the beam gets through and the more it spreads: under a dense deck the sun is
-  // a faint wide brightening, never a glowing orb.
   if(open>0.&&sunDir.y>-.02){
     float aSun=max(0.,1.-dot(rd,sunDir));
     float tau=-log(max(cloud.a,.001));
@@ -97,15 +111,12 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   // The fog lies low, in front of the clouds.
   float fogDepthKm;
 #ifndef FOLIAGE_VOLUME
-  vec4 mist=traceFog(ro,rd,tEnd,air,fogDepthKm);
+  vec4 mist=traceFog(ro,rd,min(tEnd,MAX_DIST),air,fogDepthKm);
   color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
   float clear=open*cloud.a*mist.a;
   return vec4(color,clear);
 #else
-  // The modelled trees are near, in front of the clouds, but they stand in the valley fog like everything else:
-  // the fog in front of the crowns veils them too. One march, ended at the crowns where they are seen (what shows
-  // through their gaps is then veiled only that far, a small share of the pixel).
-  float fogEnd=foliageSeen(leaves)?min(tEnd,foliageDistance(leaves)):tEnd;
+  float fogEnd=foliageSeen(leaves)?min(min(tEnd,MAX_DIST),foliageDistance(leaves)):min(tEnd,MAX_DIST);
   vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
   vec3 behind=color*leaves.transmittance*mist.a;
   vec3 veiled=(foliage*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air));
@@ -115,9 +126,9 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
 }
 
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
-  if(cameraAltitudeKm>=65.)return renderOrbitalView(ro,rd);
+  if(cameraAltitudeKm>=28.)return renderOrbitalView(ro,rd);
   vec4 local=renderLocalView(ro,rd,jitter);
-  float globeBlend=smoothstep(12.,65.,cameraAltitudeKm);
+  float globeBlend=smoothstep(8.,28.,cameraAltitudeKm);
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd),globeBlend);
 }
@@ -140,16 +151,13 @@ float blueNoise(ivec2 pixel,ivec2 shift){
 }
 
 void main(){
-  // Narrow wide-angle rectilinear distortion at orbital altitudes so the Earth globe stays perfectly circular.
-  float viewTan=mix(tanHalfFov,min(tanHalfFov,.34),smoothstep(400.,3500.,cameraAltitudeKm));
-  pixelAngle=2.*viewTan/resolution.y;
+  // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
+  pixelAngle=2.*tanHalfFov/resolution.y;
   vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
-  vec3 rd=normalize(camForward+viewTan*(uv.x*camRight+uv.y*camUp));
+  vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);
-  // The cloud noise is read at a point shifted by this much, a different shift in every sample, so the
-  // trilinear texels of the volume average out. Blue noise keeps neighbouring pixels from drawing alike.
   ivec2 pixel=ivec2(gl_FragCoord.xy);
   voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
   lightJitter=fract(noise.x*13.7+noise.y);

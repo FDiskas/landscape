@@ -59,20 +59,29 @@ vec3 weatheredRock(vec3 rock,vec3 p,vec3 n,float drainage){
   return mix(rock,weathered,resolved);
 }
 
-/** Worley relief, from coarse to the pixel; returns the bent normal and a cavity term in w. */
+/** Worley relief, rotated and mildly warped per octave so flat ground never shows a repeating lattice. */
 vec4 noiseBump(vec3 p,vec3 n,float fp,float tile,float amp){
   vec3 slope=vec3(0);
   float cavity=0.;
   for(int i=0;i<6;i++){
     if(i>=3&&tile<fp*6.)break;
-    float e=max(tile/VOLUME_TEXELS,fp);
-    float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
-    float h0=textureLod(noiseTex,p/tile,lod).g;
-    vec3 h1=vec3(textureLod(noiseTex,(p+vec3(e,0,0))/tile,lod).g,
-                 textureLod(noiseTex,(p+vec3(0,e,0))/tile,lod).g,
-                 textureLod(noiseTex,(p+vec3(0,0,e))/tile,lod).g);
-    slope+=(h1-h0)/e*tile*amp;
-    if(i==0)cavity=h0-.6;
+    float fade=1.-smoothstep(tile*.08,tile*.28,fp);
+    if(fade>.005){
+      float a=float(i)*1.17+tile*7.3;
+      float c=cos(a),s=sin(a);
+      vec3 q=vec3(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);
+      vec2 u=q.xz/tile;
+      q.xz+=tile*.48*vec2(sin(u.y*.61+a),sin(u.x*.53+a*1.7));
+      float e=max(tile/VOLUME_TEXELS,fp);
+      float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
+      float h0=textureLod(noiseTex,q/tile,lod).g;
+      vec3 dq=vec3(textureLod(noiseTex,(q+vec3(e,0,0))/tile,lod).g,
+                   textureLod(noiseTex,(q+vec3(0,e,0))/tile,lod).g,
+                   textureLod(noiseTex,(q+vec3(0,0,e))/tile,lod).g)-h0;
+      vec3 g=vec3(c*dq.x-s*dq.z,dq.y,s*dq.x+c*dq.z);
+      slope+=g/e*tile*amp*fade;
+      if(i==0)cavity=(h0-.6)*fade;
+    }
     tile*=.31;amp*=.8;
   }
   slope-=n*dot(slope,n);
