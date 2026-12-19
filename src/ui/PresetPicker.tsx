@@ -13,6 +13,7 @@ export interface PresetPickerProps<Id extends string> {
   readonly value: Id;
   readonly thumbnails: Readonly<Partial<Record<Id, string>>>;
   readonly open: boolean;
+  readonly note?: string;
   readonly onToggle: () => void;
   readonly onSelect: (id: Id) => void;
 }
@@ -22,7 +23,7 @@ function Thumbnail({ src }: { src: string | undefined }) {
 }
 
 function PresetPickerInner<Id extends string>(props: PresetPickerProps<Id>) {
-  const { label, options, value, thumbnails, open, onToggle, onSelect } = props;
+  const { label, options, value, thumbnails, open, note, onToggle, onSelect } = props;
   const current = options.find((option) => option.id === value);
   return (
     <div className="picker">
@@ -38,6 +39,7 @@ function PresetPickerInner<Id extends string>(props: PresetPickerProps<Id>) {
       </button>
       {open && (
         <div className="popover picker-popover" role="listbox" aria-label={label}>
+          {note && <p className="picker-note">{note}</p>}
           {options.map((option) => (
             <button
               type="button"

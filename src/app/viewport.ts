@@ -26,9 +26,11 @@ import { GpuAllocationError } from "../engine/gl";
 import type { AccumulationTarget } from "../engine/accumulationTarget";
 import { QUALITY, type Frame, type Region } from "../engine/frame";
 import { LandscapeRenderer } from "../engine/renderer";
+import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { BirdView } from "./birds";
 import { meanBrightness } from "./exportImage";
+import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
 
@@ -74,6 +76,8 @@ const TARGET_FRAME_MS = 50;
 const SLOW_REFINEMENT_FRAME_MS = 40;
 const THUMBNAIL_IDLE_GAP_MS = 24;
 const ORBITAL_SKIP_BAKE_KM = 28;
+const STAR_MAP_ACTIVE_ALTITUDE_KM = 8;
+const STAR_MAP_MIN_STRENGTH = 0.001;
 const SUN_DRAG_BEARING = 0.25;
 const SUN_DRAG_ELEVATION = 0.15;
 const SUN_ELEVATION_RANGE = [-8, 75] as const;
@@ -129,8 +133,8 @@ function decorated(image: ImageData, draw: (context: OffscreenCanvasRenderingCon
   return context.getImageData(0, 0, image.width, image.height);
 }
 
-function isTypingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+function isControlInputTarget(target: EventTarget | null, code?: string): boolean {
+  return isShortcutBlocked(target, code);
 }
 
 /**
@@ -269,6 +273,10 @@ export class ViewportController {
     return this.resolveLocation(this.settings, this.cameraState);
   }
 
+  get resolvedScene(): ResolvedScene {
+    return this.scene;
+  }
+
   get camera(): CameraState {
     return this.cameraState;
   }
@@ -396,14 +404,36 @@ export class ViewportController {
     return this.cameraState;
   }
 
+  /**
+   * Applies a newly jumped Real Earth view and refines the camera onto open fjord/lake water when present
+   * using the baked CPU height probe so coordinates like Geiranger always frame their water and peaks.
+   */
+  frameScenicView(settings: SceneSettings, camera: CameraState): CameraState {
+    const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
+    const candidateScene = resolveScene(settings, this.resolveLocation(settings, clamped));
+    let framed = clamped;
+    if (clamped.altitude < ORBITAL_SKIP_BAKE_KM && !this.contextLost && this.rendererReady()) {
+      this.renderer.prepare(candidateScene);
+      this.liveTerrainStale = false;
+      framed = refineScenicCameraOnTerrain(clamped, candidateScene, (x, z) => this.renderer.groundHeight(x, z));
+    }
+    return this.setView(settings, framed);
+  }
+
   setMode(mode: InteractionMode): void {
     this.mode = mode;
   }
 
   /** Plays or pauses the animation: drifting clouds (and the birds drawn over the view). */
   setPlaying(playing: boolean): void {
+    if (this.playing === playing) return;
     this.playing = playing;
-    this.touch();
+    if (playing) {
+      this.scheduleTick();
+      return;
+    }
+    // Pausing resumes idle refinement cleanly without restarting from motion mode.
+    this.scheduleTick();
   }
 
   /** The view as the birds see it: drawn into an image of the given size. */
@@ -638,9 +668,12 @@ export class ViewportController {
     this.renderer.dispose();
   }
 
-  /** Restarts idle refinement when the NASA star map finishes progressive loading. */
+  /** Restarts idle refinement when the NASA star map finishes loading, only if the active main view shows stars. */
   private onStarMapReady(): void {
     if (this.busy) return;
+    const liveNeedsStars =
+      this.scene.stars > STAR_MAP_MIN_STRENGTH || this.cameraState.altitude >= STAR_MAP_ACTIVE_ALTITUDE_KM;
+    if (!liveNeedsStars) return;
     if (this.target) this.target.samples = 0;
     this.targetKey = "";
     this.scheduleTick();
@@ -654,10 +687,13 @@ export class ViewportController {
 
   private resize(): void {
     const ratio = Math.min(devicePixelRatio, MAX_DEVICE_PIXEL_RATIO);
-    this.canvas.width = Math.max(1, Math.round(this.canvas.clientWidth * ratio));
-    this.canvas.height = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
+    const nextWidth = Math.max(1, Math.round(this.canvas.clientWidth * ratio));
+    const nextHeight = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
     const rect = this.canvas.getBoundingClientRect();
     this.canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    if (nextWidth === this.canvas.width && nextHeight === this.canvas.height) return;
+    this.canvas.width = nextWidth;
+    this.canvas.height = nextHeight;
     this.targetKey = "";
     this.scheduleTick();
     this.notifyViewListeners();
@@ -945,7 +981,7 @@ export class ViewportController {
       this.clearHeldInput();
       return;
     }
-    if (isTypingTarget(event.target)) {
+    if (isControlInputTarget(event.target, event.code)) {
       this.keys.clear();
       return;
     }
@@ -968,7 +1004,13 @@ export class ViewportController {
   };
 
   private readonly onFocusIn = (event: FocusEvent): void => {
-    if (isTypingTarget(event.target)) this.keys.clear();
+    if (isControlInputTarget(event.target)) this.keys.clear();
+  };
+
+  private readonly onWindowPointerDown = (event: PointerEvent): void => {
+    if (event.target !== this.canvas && this.keys.size > 0) {
+      this.keys.clear();
+    }
   };
 
   private readonly onCursorMove = (event: PointerEvent): void => {
@@ -1012,6 +1054,7 @@ export class ViewportController {
     this.canvas.addEventListener("webglcontextlost", this.onContextLost);
     this.canvas.addEventListener("webglcontextrestored", this.onContextRestored);
     addEventListener("pointermove", this.onCursorMove);
+    addEventListener("pointerdown", this.onWindowPointerDown, true);
     document.documentElement.addEventListener("pointerleave", this.onCursorLeave);
     addEventListener("keydown", this.onKeyDown);
     addEventListener("keyup", this.onKeyUp);
@@ -1030,6 +1073,7 @@ export class ViewportController {
     this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
     this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     removeEventListener("pointermove", this.onCursorMove);
+    removeEventListener("pointerdown", this.onWindowPointerDown, true);
     document.documentElement.removeEventListener("pointerleave", this.onCursorLeave);
     removeEventListener("keydown", this.onKeyDown);
     removeEventListener("keyup", this.onKeyUp);

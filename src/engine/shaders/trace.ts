@@ -7,6 +7,7 @@ import { FOG_CONSTANTS } from "./trace/fogConstants";
 import { CLOUD_CONSTANTS } from "./trace/cloudConstants";
 import { NOISE } from "./trace/noise";
 import { GROUND } from "./trace/ground";
+import { LAND_COVER } from "./trace/landCover";
 import { FOREST } from "./trace/forest";
 import { GROUND_DETAIL } from "./trace/groundDetail";
 import { PLANT_MODELS } from "./trace/plantModels";
@@ -49,6 +50,7 @@ const TRACE = [
   CLOUD_CONSTANTS,
   NOISE,
   GROUND,
+  LAND_COVER,
   FOREST,
   GROUND_DETAIL,
   PLANT_MODELS,

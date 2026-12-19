@@ -2,7 +2,7 @@
 export const SURFACE_SHADING = /* glsl */ `
 // ---------------------------------------------------------------- shading
 // Rock is textured in world space (3D noise), so cliffs do not stretch a ground projection.
-const vec3 ROCK_DARK=vec3(.045,.043,.04), ROCK_LIGHT=vec3(.21,.2,.185);
+const vec3 ROCK_DARK=vec3(.068,.065,.060), ROCK_LIGHT=vec3(.22,.21,.192);
 const vec3 SCREE=vec3(.2,.195,.185);
 
 /**
@@ -96,11 +96,11 @@ vec4 foliageBump(vec3 p,vec3 n,float fp){return noiseBump(p,n,fp,.022,.35);}
 
 /** Sun light left after neighbouring crowns drawn as height: a short march toward the sun through the canopy. */
 float canopyShadow(vec3 p,float density){
-  if(sunDir.y<=0.)return 1.;
+  if(sunDir.y<=0.||distance(p,eye)<TREE_MODEL_RANGE.x-.08)return 1.;
   float lit=1.;
   for(int i=1;i<=CANOPY_SHADOW_STEPS;i++){
     vec3 q=p+sunDir*(float(i)*CANOPY_SHADOW_STEP);
-    float ground=groundHeight(q.xz,0.);
+    float ground=baseHeight(q.xz);
     float top=ground+treeCanopy(vec3(q.x,ground,q.z),density).x;
     lit=min(lit,sat((q.y-top)/CANOPY_SHADOW_SOFTNESS+.5));
   }
@@ -131,8 +131,8 @@ vec3 plantAlbedo(vec4 hit,vec3 p,float fp){
     // Sprays of needles and leaves a hand or two across: dark dwarf pine, brighter green alder, bluish juniper.
     float spray=.75+.5*solidNoise(p,.0011,fp).b;
 #endif
-    // Dark dwarf pine, yellow-green willow, grey juniper, russet heather; sprays on top catch more light.
-    vec3 bush=tone<.35?vec3(.02,.03,.016):tone<.6?vec3(.028,.042,.018):tone<.82?vec3(.026,.036,.026):vec3(.04,.031,.023);
+    // Hawthorn, willow-olive, grey juniper, russet heather; sunlit sprays blend naturally with meadow and forest edge.
+    vec3 bush=tone<.35?vec3(.032,.048,.024):tone<.6?vec3(.048,.064,.028):tone<.82?vec3(.042,.054,.034):vec3(.062,.048,.034);
     return bush*spray*(.75+.5*sat(1.-hit.z));
   }
 #ifndef FOLIAGE_VOLUME

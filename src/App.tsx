@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GALLERY } from "./app/gallery";
+import { isShortcutBlocked } from "./app/inputGuards";
 import { useBirds } from "./app/useBirds";
 import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
@@ -11,9 +12,19 @@ import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, landscapeCamera, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
+import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMode } from "./engine/cloudLayers";
 import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
 import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
-import { defaultSettings, randomSeed, withLandscape, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
+import {
+  DEFAULT_EARTH_LOCATION,
+  defaultSettings,
+  randomSeed,
+  resolveScene,
+  withLandscape,
+  withLighting,
+  type AdjustableKey,
+  type SceneSettings,
+} from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
 import { CoordinateField } from "./ui/CoordinateField";
 import { ExportPanel } from "./ui/ExportPanel";
@@ -34,10 +45,6 @@ function readOpeningView(hash: string): ViewState {
   const [firstGalleryItem] = GALLERY;
   const hasSavedView = hash.length > 1;
   return hasSavedView || !firstGalleryItem ? readViewState(hash) : firstGalleryItem.view;
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 function toggleFullscreen(): void {
@@ -118,14 +125,30 @@ export function App() {
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
 
+  const currentEarthLocation = useMemo(() => {
+    if (!earthDem) return DEFAULT_EARTH_LOCATION;
+    if (camera.lat !== undefined && camera.lon !== undefined) {
+      return sampleEarthLocation(earthDem, camera.lat, camera.lon);
+    }
+    return seedToEarthLocation(earthDem, settings.seed);
+  }, [camera.lat, camera.lon, earthDem, settings.seed]);
+
   const currentCoords = useMemo<EarthCoords | null>(() => {
     if (camera.lat !== undefined && camera.lon !== undefined) {
       return { latDeg: camera.lat, lonDeg: camera.lon };
     }
-    return earthDem ? seedToEarthLocation(earthDem, settings.seed) : null;
-  }, [camera.lat, camera.lon, earthDem, settings.seed]);
+    return earthDem ? { latDeg: currentEarthLocation.latDeg, lonDeg: currentEarthLocation.lonDeg } : null;
+  }, [camera.lat, camera.lon, earthDem, currentEarthLocation.latDeg, currentEarthLocation.lonDeg]);
   const currentCoordsRef = useRef(currentCoords);
   currentCoordsRef.current = currentCoords;
+
+  const currentEarthRef = useRef(currentEarthLocation);
+  currentEarthRef.current = currentEarthLocation;
+
+  const liveCloudPreview = useMemo(
+    () => resolveScene(settings, currentEarthLocation),
+    [settings, currentEarthLocation],
+  );
 
   const updateCamera = useCallback(
     (next: CameraState): void => {
@@ -145,6 +168,16 @@ export function App() {
     [controller],
   );
 
+  /** Applies a newly jumped Real Earth view and refines scenic fjord/lake framing when present. */
+  const applyScenicView = useCallback(
+    (view: ViewState): void => {
+      const nextCamera = controller ? controller.frameScenicView(view.settings, view.camera) : view.camera;
+      setSettings(view.settings);
+      setCamera(nextCamera);
+    },
+    [controller],
+  );
+
   useViewHistory({ settings, camera }, applyView);
 
   const changeSeed = useCallback(
@@ -154,7 +187,7 @@ export function App() {
       const location = earthDem ? seedToEarthLocation(earthDem, seed) : null;
       if (location) {
         const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, location.latDeg);
-        applyView({
+        applyScenicView({
           settings: { ...currentSettings, seed, water: 0, ...nextSolar },
           camera: frameEarthTarget(location, currentCamera.fov),
         });
@@ -166,16 +199,16 @@ export function App() {
         camera: { ...currentCamera, x: framing.x, z: framing.z, yaw: framing.yaw },
       });
     },
-    [applyView, earthDem],
+    [applyScenicView, applyView, earthDem],
   );
 
   const changeLandscape = useCallback(
     (landscape: SceneSettings["landscape"]): void => {
       const nextSettings = withLandscape(settingsRef.current, landscape);
       const nextCamera = landscapeCamera(landscape, nextSettings.seed);
-      applyView({ settings: nextSettings, camera: nextCamera });
+      applyScenicView({ settings: nextSettings, camera: nextCamera });
     },
-    [applyView],
+    [applyScenicView],
   );
 
   const changeLighting = useCallback(
@@ -261,8 +294,29 @@ export function App() {
     setSettings((current) => ({ ...current, crowns }));
   }, []);
 
-  const handleCloudType = useCallback((cloudType: SceneSettings["cloudType"]) => {
-    setSettings((current) => ({ ...current, cloudType }));
+  const handleCloudMode = useCallback((nextMode: CloudMode) => {
+    setSettings((current) => {
+      if (current.cloudMode === nextMode) return current;
+      if (nextMode === "manual") {
+        // Copy Auto's exact derived layers as the editable starting point so the sky does not jump.
+        const derived = resolveScene(current, currentEarthRef.current).derivedCloudLayers;
+        return { ...current, cloudMode: "manual", cloudLayers: derived };
+      }
+      return { ...current, cloudMode: "auto" };
+    });
+  }, []);
+
+  const handleCloudLayerChange = useCallback((id: CloudGenusId, patch: Partial<CloudLayerState>) => {
+    setSettings((current) => {
+      const baseLayers =
+        current.cloudMode === "auto" ? resolveScene(current, currentEarthRef.current).derivedCloudLayers : current.cloudLayers;
+      const nextLayer = clampCloudLayer(id, { ...baseLayers[id], ...patch });
+      return {
+        ...current,
+        cloudMode: "manual",
+        cloudLayers: { ...baseLayers, [id]: nextLayer },
+      };
+    });
   }, []);
 
   const handleResetLook = useCallback(() => {
@@ -275,12 +329,15 @@ export function App() {
     const currentLat = currentCamera.lat;
     const currentLon = currentCamera.lon;
     if (earthDem && currentLat !== undefined && currentLon !== undefined) {
-      updateCamera(frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), currentCamera.fov));
+      applyScenicView({
+        settings: currentSettings,
+        camera: frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), currentCamera.fov),
+      });
       return;
     }
     const framing = defaultCamera(currentSettings.landscape, currentSettings.seed);
     updateCamera({ ...framing, lat: currentLat, lon: currentLon });
-  }, [earthDem, updateCamera]);
+  }, [applyScenicView, earthDem, updateCamera]);
 
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
@@ -295,10 +352,9 @@ export function App() {
   shortcutsRef.current = shortcuts;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isShortcutBlocked(event.target, event.code) || event.ctrlKey || event.metaKey || event.altKey) return;
       const shortcut = shortcutsRef.current[event.code];
       if (!shortcut) return;
-      // A focused button would also take Space or Enter as a click.
       event.preventDefault();
       shortcut();
     };
@@ -315,13 +371,17 @@ export function App() {
       const currentCamera = cameraRef.current;
       const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, coords.latDeg);
       const nextSettings: SceneSettings = { ...currentSettings, water: 0, ...nextSolar };
-      const nextCamera =
-        currentCamera.altitude >= ORBITAL_ALTITUDE_KM || !earthDem
-          ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg }
-          : frameEarthTarget(sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg), currentCamera.fov);
-      applyView({ settings: nextSettings, camera: nextCamera });
+      const isOrbital = currentCamera.altitude >= ORBITAL_ALTITUDE_KM || !earthDem;
+      const nextCamera = isOrbital
+        ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg }
+        : frameEarthTarget(sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg), currentCamera.fov);
+      if (isOrbital) {
+        applyView({ settings: nextSettings, camera: nextCamera });
+      } else {
+        applyScenicView({ settings: nextSettings, camera: nextCamera });
+      }
     },
-    [applyView, earthDem],
+    [applyScenicView, applyView, earthDem],
   );
 
   const galleryProps = useMemo(
@@ -365,9 +425,12 @@ export function App() {
             settings={settings}
             camera={camera}
             surfaceElevationKm={controller?.surfaceElevationKm ?? 0}
+            derivedCloudLayers={liveCloudPreview.derivedCloudLayers}
+            resolvedCloudSystem={liveCloudPreview.cloudSystem}
             onSetting={handleSetting}
             onCrowns={handleCrowns}
-            onCloudType={handleCloudType}
+            onCloudMode={handleCloudMode}
+            onCloudLayerChange={handleCloudLayerChange}
             onCamera={updateCamera}
             onResetLook={handleResetLook}
             onClose={closePanel}
@@ -408,18 +471,16 @@ export function App() {
               value={settings.lighting}
               thumbnails={thumbnails.lightings}
               open={panel === "lighting"}
+              note="Changes sun position and light mood only."
               onToggle={toggleLighting}
               onSelect={selectLighting}
             />
             <span className="divider" />
             <div className="seed-group">
               <div className="seed">
-                <div className="seed-header">
-                  <label className="picker-label" htmlFor={seedInputId}>
-                    Seed
-                  </label>
-                  <CoordinateField coords={currentCoords} onChange={jumpToCoords} />
-                </div>
+                <label className="picker-label" htmlFor={seedInputId}>
+                  Seed
+                </label>
                 <input
                   id={seedInputId}
                   type="number"
@@ -431,12 +492,28 @@ export function App() {
                   onChange={(event) => changeSeed(Number(event.target.value) || 0)}
                 />
               </div>
-              <button type="button" className="icon-button" title="Random Earth location (N)" aria-label="New Earth location" onClick={() => changeSeed(randomSeed())}>
+              <button
+                type="button"
+                className="icon-button"
+                title="Random Earth location (N)"
+                aria-label="New Earth location"
+                onClick={() => changeSeed(randomSeed())}
+              >
                 <DiceIcon />
               </button>
             </div>
             <span className="divider" />
-            <button type="button" className={`dock-button${panel === "adjust" ? " active" : ""}`} aria-expanded={panel === "adjust"} onClick={toggleAdjust}>
+            <div className="coords-group">
+              <span className="picker-label">Coordinates</span>
+              <CoordinateField coords={currentCoords} onChange={jumpToCoords} />
+            </div>
+            <span className="divider" />
+            <button
+              type="button"
+              className={`dock-button${panel === "adjust" ? " active" : ""}`}
+              aria-expanded={panel === "adjust"}
+              onClick={toggleAdjust}
+            >
               <SlidersIcon />
               Adjust
             </button>

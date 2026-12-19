@@ -228,7 +228,7 @@ export class LandscapeRenderer {
     const needsStars = frame.scene.stars > STAR_MAP_MIN_STRENGTH || frame.camera.altitude >= STAR_MAP_ORBIT_ALTITUDE_KM;
     if (needsStars) {
       this.starMap.requestRuntime();
-      if (quality !== 2) {
+      if (quality !== 2 && !region) {
         const pixelAngle = (2 * basis.tanHalfFov) / Math.max(1, target.height);
         this.previewNeedsDetail = pixelAngle < PREVIEW_DETAIL_PIXEL_ANGLE_RAD && this.starMap.canUseDetail;
         if (this.previewNeedsDetail) void this.starMap.ensureDetail();
@@ -248,7 +248,7 @@ export class LandscapeRenderer {
     bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
     this.trace(frame.scene.crowns).use({
       ...frame.scene.shading,
-      ...cloudLayerUniforms(frame, this.terrain.peakHeight),
+      ...cloudLayerUniforms(frame),
       heightTex: UNIT.height,
       surfaceTex: UNIT.surface,
       shadowTex: UNIT.shadow,

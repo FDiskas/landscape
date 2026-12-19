@@ -1,12 +1,14 @@
 /** Relief finer than the heightfield: outcrops, boulders, rock beds and ledges. */
 export const GROUND_DETAIL = /* glsl */ `
 /** Outcrops and knolls below the heightfield's 23 m texel, strongest on steep ground. */
-float rockDetail(vec2 xz,float upness){
+float rockDetail(vec2 xz,float upness,float t){
   float steep=1.-smoothstep(.72,.95,upness);
+  // On flat plains past CANOPY_RANGE.y, sub-metre knolls are sub-pixel; keep full outcrops on steeper slopes to DETAIL_FAR.
+  if(steep<.02&&t>CANOPY_RANGE.y)return 0.;
   float ridged=1.-abs(detailNoise(xz,.42,.13,0.).r*2.-1.);
   float knolls=detailNoise(xz,.13,.37,0.).g;
-  float grit=detailNoise(xz,.045,.61,0.).b;
-  return ((ridged-.62)*.011+(knolls-.5)*.006+(grit-.5)*.0018)*(.3+.7*steep);
+  float grit=(steep>.05||t<MICRO_FAR)?(detailNoise(xz,.045,.61,0.).b-.5)*.0018:0.;
+  return ((ridged-.62)*.011+(knolls-.5)*.006+grit)*(.3+.7*steep);
 }
 
 float nearFade(float t){return 1.-smoothstep(MICRO_FAR*.5,MICRO_FAR,t);}
@@ -22,14 +24,17 @@ float microRelief(vec2 xz,float upness,float fp){
   return soft+broken*rough;
 }
 
-/** Share of ground cells that hold a boulder: stony slopes, alpine pasture and scree, not woods or shore. */
+/** Share of ground cells that hold a boulder: stony slopes, alpine moraine/scree, and rocky banks, never flat lowland lawns. */
 float boulderDensity(vec2 xz,float ground,float upness){
-  float patches=planarNoise(xz,.38,.83,0.).g;
-  float steep=1.-smoothstep(.78,.96,upness);
+  float steep=1.-smoothstep(.66,.84,upness);
   float alpine=smoothstep(treeLine-.15,treeLine+.1,ground);
+  float rockyBank=(1.-smoothstep(.002,.009,ground-waterLevel))*(1.-smoothstep(.80,.92,upness));
+  float geology=sat(steep*.55+alpine*.30+rockyBank*.35);
+  if(geology<=.02)return 0.;
+  float patches=detailNoise(xz,.38,.83,0.).g;
   float dry=smoothstep(waterLevel+.002,waterLevel+.01,ground);
   float woods=forestDensity(xz,ground,upness);
-  return sat(steep*.35+alpine*.18+(patches-.6)*.7)*dry*(1.-woods)*(1.-smoothstep(snowLine-.05,snowLine+.1,ground));
+  return sat(geology*smoothstep(.42,.82,patches))*dry*(1.-woods)*(1.-smoothstep(snowLine-.05,snowLine+.1,ground));
 }
 
 /** Height above the ground of the tallest boulder (x) and its random tone (y). */
@@ -102,7 +107,7 @@ float rockLedges(vec2 xz,float ground,float upness){
 
 /** Relief of bare ground below the heightfield texel: outcrops, ledges, hummocks and boulders. */
 float groundDetail(vec2 xz,float ground,float upness,float t){
-  float h=rockDetail(xz,upness)+rockLedges(xz,ground,upness);
+  float h=rockDetail(xz,upness,t)+rockLedges(xz,ground,upness);
   float near=nearFade(t);
   if(near>0.){
     float fp=t*pixelAngle;
@@ -112,8 +117,9 @@ float groundDetail(vec2 xz,float ground,float upness,float t){
 }
 
 float detailHeight(vec2 xz,float ground,vec3 nBase,float cover,float t){
-  float canopy=treeCanopy(vec3(xz.x,ground,xz.y),cover).x;
-  if(canopy>0.)canopy*=1.+(planarNoise(xz,LEAF_CLUMP_KM,.5,0.).r-.5)*.25;
-  return (groundDetail(xz,ground,nBase.y,t)+canopy)*detailFade(t);
+  float cFade=canopyFade(t);
+  float canopy=(cFade>0.&&cover>=.02)?treeCanopy(vec3(xz.x,ground,xz.y),cover).x:0.;
+  if(canopy>0.)canopy*=(1.+(planarNoise(xz,LEAF_CLUMP_KM,.5,0.).r-.5)*.42)*cFade;
+  return groundDetail(xz,ground,nBase.y,t)*detailFade(t)+canopy;
 }
 `;

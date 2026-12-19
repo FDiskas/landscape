@@ -250,17 +250,17 @@ vec4 shrub(Plant bush){
   return vec4(d,MAT_SHRUB,sat(1.-shell),bush.seed.z);
 }
 
-/** Shrub cover: thickets along forest edges, a belt of dwarf pine at the tree line, a few bushes in pasture. */
+/** Shrub cover: feathered forest edges, hedgerows, tree-line krummholz, and upland moor scrub (never isolated lawn blobs). */
 float shrubDensity(vec2 xz,float ground,float upness,float woods){
-  float edge=sat(woods*3.)*(1.-smoothstep(.55,.95,woods));
+  float edge=sat(woods*3.4)*(1.-smoothstep(.42,.86,woods));
   float krummholz=smoothstep(treeLine-.14,treeLine-.04,ground)*(1.-smoothstep(treeLine+.06,treeLine+.18,ground));
-  float scatter=smoothstep(.45,.8,planarNoise(xz,.32,.91,0.).g);
   float level=smoothstep(.7,.85,upness);
   float dry=smoothstep(waterLevel+.003,waterLevel+.012,ground);
   float bare=1.-smoothstep(snowLine-.1,snowLine,ground);
-  // Shrubs grow in thickets some tens of metres across, with open ground and the odd loner between.
-  float thicket=smoothstep(.5,.66,planarNoise(xz,.075,.97,0.).b);
-  return sat(edge*.85*(.25+.75*thicket)+krummholz*scatter*.9+scatter*(.025+.6*thicket*thicket))*level*dry*bare*sat(forest*1.5);
+  float thicket=smoothstep(.44,.68,detailNoise(xz,.075,.97,0.).b);
+  float lowland=lowlandSuitability(ground,upness);
+  float uplandScatter=smoothstep(.48,.82,detailNoise(xz,.32,.91,0.).g)*(1.-lowland);
+  return sat(edge*.95*(.32+.68*thicket)+krummholz*uplandScatter*.9+uplandScatter*(.02+.55*thicket*thicket))*level*dry*bare*sat(forest*1.4);
 }
 
 /** Share of shrubs drawn as a tint of the ground rather than modelled, at a distance from the eye. */

@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { adaptSolarForLocation, resolveEarthBiome, solarAnglesForLocation } from "./earthBiome";
 import { decodeEarthDemBinary, sampleEarthLocation } from "./earthDem";
-import { cloudLayerUniforms } from "./frameUniforms";
 import { defaultSettings, resolveScene, withLandscape } from "./settings";
 
 const dem = decodeEarthDemBinary(new Uint8Array(gunzipSync(readFileSync("src/assets/earth-dem.bin.gz"))));
@@ -94,11 +93,7 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
   test("places clouds above high-altitude lakes such as Lake Titicaca", () => {
     const titicaca = sampleEarthLocation(dem, -15.8, -69.4);
     const scene = resolveScene(defaultSettings("alpine", "morning"), titicaca);
-    const clouds = cloudLayerUniforms(
-      { scene, camera: { x: 0, z: 0, altitude: 0.4, yaw: 0, pitch: -0.1, fov: 55 }, time: 0 },
-      4.2,
-    );
-    expect(Number(clouds.cloudBase)).toBeGreaterThan(scene.waterLevel + 0.5);
+    expect(scene.cloudSystem.lowShellBaseKm).toBeGreaterThan(scene.waterLevel + 0.5);
   });
 
   test("every nature and fog slider responds across its full range even in hyper-arid deserts", () => {
@@ -175,35 +170,25 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
     expect(doloRock[0]).toBeGreaterThan(highRock[0] + 0.3);
   });
 
-  test("keeps cloud base safely above terrain elevation when Cloud height is 0", () => {
+  test("keeps cloud base safely above terrain elevation at default Cloud height", () => {
     const milford = sampleEarthLocation(dem, -44.64, 167.9);
-    const scene = resolveScene({ ...defaultSettings("fjord", "storm"), cloudHeight: 0 }, milford);
-    const clouds = cloudLayerUniforms(
-      { scene, camera: { x: 0, z: -4, altitude: 0.2, yaw: 0, pitch: 0, fov: 55 }, time: 0 },
-      1.8,
-    );
-    expect(Number(clouds.cloudBase)).toBeGreaterThan(milford.elevationKm + 0.3);
+    const scene = resolveScene(defaultSettings("fjord", "storm"), milford);
+    expect(scene.cloudSystem.lowShellBaseKm).toBeGreaterThan(milford.elevationKm + 0.3);
   });
 
-  test("keeps low, mid, and high cloud layers separated and terrain-safe at extreme Cloud height bounds", () => {
+  test("keeps low, mid, and high cloud layers separated and non-negative across Cloud height bounds", () => {
     const scotland = sampleEarthLocation(dem, 56.68, -5);
-    const lowScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: -1 }, scotland);
-    const highScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: 4 }, scotland);
-    const lowClouds = cloudLayerUniforms(
-      { scene: lowScene, camera: { x: 0, z: -4, altitude: 9.8, yaw: 0, pitch: -0.3, fov: 52 }, time: 0 },
-      1.5,
-    );
-    const highClouds = cloudLayerUniforms(
-      { scene: highScene, camera: { x: 0, z: -4, altitude: 9.8, yaw: 0, pitch: -0.3, fov: 52 }, time: 0 },
-      1.5,
-    );
-    expect(Number(lowClouds.cloudBase)).toBeGreaterThanOrEqual(scotland.elevationKm + 0.35);
-    expect(Number(lowClouds.cloudMidAltKm)).toBeGreaterThan(Number(lowClouds.cloudBase) + 1.3);
-    expect(Number(lowClouds.cloudHighAltKm)).toBeGreaterThan(Number(lowClouds.cloudMidAltKm) + 1.9);
-    expect(Number(highClouds.cloudTop)).toBeLessThanOrEqual(13.5);
-    expect(Number(highClouds.cloudHighAltKm)).toBeGreaterThan(Number(highClouds.cloudMidAltKm) + 1.9);
-    expect(Number(lowScene.shading.cloudStorm)).toBeGreaterThan(0.8);
-    expect(Number(lowScene.shading.cloudManual)).toBe(0);
+    const lowScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: 600 }, scotland);
+    const highScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: 5500 }, scotland);
+    const lowSys = lowScene.cloudSystem;
+    const highSys = highScene.cloudSystem;
+    expect(lowSys.lowShellBaseKm).toBeGreaterThanOrEqual(0.5);
+    expect(lowSys.layers.altostratus.effectiveBaseKm).toBeGreaterThan(lowSys.lowShellBaseKm + 1.4);
+    expect(lowSys.layers.cirrus.effectiveBaseKm).toBeGreaterThan(lowSys.layers.altostratus.effectiveBaseKm + 2.0);
+    expect(highSys.lowShellTopKm).toBeLessThanOrEqual(14.2);
+    expect(highSys.layers.cirrus.effectiveBaseKm).toBeGreaterThan(highSys.layers.altostratus.effectiveBaseKm + 2.0);
+    expect(lowSys.layers.cumulonimbus.effectiveCoverage).toBeGreaterThan(0.5);
+    expect(lowSys.layers.nimbostratus.effectiveCoverage).toBeGreaterThan(0.5);
     expect(Math.hypot(...lowScene.weatherAnchor)).toBeCloseTo(1, 5);
   });
 

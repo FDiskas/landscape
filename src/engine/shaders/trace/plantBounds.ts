@@ -9,29 +9,35 @@ float plantBounds(vec3 p,Plot plot){
   float bound=1e3;
   float fromEye=distance(p,eye);
   if(plot.woods>0.){
-    vec2 i=floor(p.xz/TREE_CELL);
-    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-      vec2 cell=i+vec2(x,y);
-      vec3 r=treeHash(cell);
-      float presence=sat((plot.woods*GROVE_DENSITY.y-r.z)*6.);
-      if(presence<=0.)continue;
-      vec2 trunk=trunkPosition(cell,r);
-      float radial=distance(p.xz,trunk);
-      // A tree this far beyond the nearest bound so far cannot lower it.
-      if((radial-MAX_BOUND_GIRTH)*.95>=bound)continue;
-      vec3 traits=treeTraits(cell);
-      vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
-      if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
-      float height=treeHeight(r.x,presence,foot.y);
-      float rise=p.y-foot.y;
-      float species=treeSpecies(r.y,foot.y);
-      // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
-      float girth=species==BROADLEAF?height*BROADLEAF_REACH+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06))+height*.07*sat(rise/height);
-      bound=min(bound,max((radial-girth)*.95,rise-height*1.08-.001));
+    float slope=length(plot.normal.xz)/max(plot.normal.y,.2);
+    float treeClearance=p.y-plot.ground-TALLEST_TREE*(1.08+.4*slope)-.003;
+    if(treeClearance>0.){
+      bound=min(bound,treeClearance);
+    }else{
+      vec2 i=floor(p.xz/TREE_CELL);
+      for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 cell=i+vec2(x,y);
+        vec3 r=treeHash(cell);
+        float presence=sat((plot.woods*GROVE_DENSITY.y-r.z)*6.);
+        if(presence<=0.)continue;
+        vec2 trunk=trunkPosition(cell,r);
+        float radial=distance(p.xz,trunk);
+        // A tree this far beyond the nearest bound so far cannot lower it.
+        if((radial-MAX_BOUND_GIRTH)*.95>=bound)continue;
+        vec3 traits=treeTraits(cell);
+        vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
+        if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
+        float height=treeHeight(r.x,presence,foot.y);
+        float rise=p.y-foot.y;
+        float species=treeSpecies(r.y,foot.y);
+        // Conifers fit a cone, so rays skimming the spires stay outside their bounds.
+        float girth=species==BROADLEAF?height*BROADLEAF_REACH+.0015:(height*(species==LARCH?.24:.21)+.0012)*sat(1.-rise/(height*1.06))+height*.07*sat(rise/height);
+        bound=min(bound,max((radial-girth)*.95,rise-height*1.08-.001));
+      }
     }
   }
-  // Shrubs stand within SHRUB_REACH of the ground, so high above it they cannot lower a bound already found.
-  if(fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&p.y-plot.ground-SHRUB_REACH-.002<bound){
+  // Shrubs stand within SHRUB_REACH of the ground; skip completely on open flat farmland where shrubDensity is zero.
+  if(fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&p.y-plot.ground-SHRUB_REACH-.002<bound&&(plot.woods>0.||lowlandSuitability(plot.ground,plot.normal.y)<.98)){
     // The density is looked up once, and only for a cell near enough to matter.
     float density=-1.;
     vec2 i=floor(p.xz/SHRUB_CELL);
@@ -81,9 +87,14 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
 #endif
   if(detailFade(t)<=0.)return gaps;
   vec3 normal=bakedNormal(surfaceAt(p.xz));
-  Plot plot=Plot(ground,normal,modelledWoods(p,ground,normal.y),forestDensity(p.xz,ground,normal.y));
-  gaps.soil-=detailHeight(p.xz,ground,plot.normal,plot.cover,t);
-  if(!amongPlantModels(t))return gaps;
+  bool nearModels=amongPlantModels(t);
+  float mWoods=nearModels?modelledWoods(p,ground,normal.y):0.;
+  bool needCanopy=canopyFade(t)>0.;
+  float cover=(!needCanopy||(nearModels&&mWoods<=0.))?0.:forestDensity(p.xz,ground,normal.y);
+  Plot plot=Plot(ground,normal,mWoods,cover);
+  float canopyCover=(exactWithin<1.&&gaps.soil>.044)?0.:plot.cover;
+  gaps.soil-=detailHeight(p.xz,ground,plot.normal,canopyCover,t);
+  if(!nearModels)return gaps;
   gaps.bound=plantBounds(p,plot);
 #ifndef FOLIAGE_VOLUME
   if(gaps.bound<=exactWithin)gaps.plant=vegetation(p,plot);

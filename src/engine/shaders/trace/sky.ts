@@ -93,12 +93,13 @@ vec3 skyRadiance(vec3 rd,float mu,float coneAngle,out vec3 air){
   vec3 low=mix(below,horizon,exp(-6.5*fall));
   vec3 color=mix(low,high,smoothstep(-.09,.06,y));
   float a=max(0.,1.-mu);
-  vec3 glow=sunColor*halo;
+  float sunClear=1.-cloudSunDiffusion*.86;
+  vec3 glow=sunColor*halo*sunClear;
   color+=glow*(.028*exp(-4.9*a)+.152*exp(-30.*a));
   air=color;
   if(stars>0.&&rd.y>0.)color+=starField(rd,mu,color,coneAngle);
   float disk=smoothstep(.99996,.999985,mu);
-  vec3 sun=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a))+sunColor*40.*disk;
+  vec3 sun=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a))+sunColor*40.*disk*sunClear;
   return color+sun;
 }
 
@@ -135,25 +136,22 @@ const float FAR_RIDGE_NEAR_KM=11.,FAR_RIDGE_FAR_KM=24.;
  * The shadow's edge widens with distance, as the sun's disc does.
  */
 float farRidgeVisibility(vec3 p){
-  if(length(p.xz)>LOCAL_PATCH_LIMIT_KM)return 1.;
+  if(length(p.xz)>LOCAL_PATCH_LIMIT_KM||p.y+sunDir.y*FAR_RIDGE_NEAR_KM>maxHeight+.04*FAR_RIDGE_NEAR_KM)return 1.;
   float vis=1.;
   for(int i=0;i<2;i++){
     float reach=i==0?FAR_RIDGE_NEAR_KM:FAR_RIDGE_FAR_KM;
     vec3 q=p+sunDir*reach;
-    if(length(q.xz)>LOCAL_PATCH_LIMIT_KM)continue;
+    if(q.y>maxHeight+.04*reach||length(q.xz)>LOCAL_PATCH_LIMIT_KM)continue;
     vis*=smoothstep(-.02*reach,.04*reach,q.y-baseHeight(q.xz));
   }
   return vis;
 }
 
-/**
- * Share of the air along a ray that the sun reaches. Each sample looks toward the sun over
- * the heightfield, as the fog does, so that valleys in the lee of a range hold dark air and
- * the air between sunlit peaks glows: ridges separate into layers by their light, and
- * shafts stand out of the peaks. Samples are weighted by the aerosol density they see.
- */
 float airSunShare(vec3 ro,vec3 rd,float t){
   if(sunRise()<=0.)return 1.;
+  // When even the lowest point along the ray clears maxHeight along the shortest sun tap, the whole ray is sunlit.
+  float minEndY=min(ro.y,ro.y+rd.y*t);
+  if(minEndY+sunDir.y*.3>maxHeight+.15)return 1.;
   float lit=0.,total=0.;
   for(int i=0;i<AIR_STEPS;i++){
     float f=(float(i)+fract(lightJitter+float(i)*.618))/float(AIR_STEPS);
@@ -162,10 +160,10 @@ float airSunShare(vec3 ro,vec3 rd,float t){
     vec3 p=ro+rd*s;
     float weight=exp(-max(p.y,0.)*MIE_FALLOFF)*f*exp(-s*.035);
     float vis=1.;
-    if(length(p.xz)<=LOCAL_PATCH_LIMIT_KM){
+    if(length(p.xz)<=LOCAL_PATCH_LIMIT_KM&&p.y+sunDir.y*.3<=maxHeight+.15){
       for(int j=0;j<3;j++){
         vec3 q=p+sunDir*(j==0?.3:j==1?1.3:4.5);
-        if(length(q.xz)<=LOCAL_PATCH_LIMIT_KM){
+        if(q.y<=maxHeight+.15&&length(q.xz)<=LOCAL_PATCH_LIMIT_KM){
           vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
         }
       }
@@ -184,20 +182,32 @@ float airSunShare(vec3 ro,vec3 rd,float t){
 AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
+  // Grazing rays through the low surface boundary layer accumulate extra humidity/aerosol airmass,
+  // softening the distant plain and dissolving the horizon gently into pale horizon air instead of a hard edge.
+  float baseFloor=max(waterLevel,0.);
+  float startY=max(pointAltitudeKm(ro)-baseFloor,0.);
+  float endY=max(pointAltitudeKm(ro+rd*t)-baseFloor,0.);
+  float lowLayer=exp(-min(startY,endY)*2.0)*exp(-max(endY-startY,0.)*1.4);
+  float nearGroundCam=1.-smoothstep(2.,8.,cameraAltitudeKm);
+  float grazing=(1.-smoothstep(.003,.055,abs(rd.y)))*smoothstep(4.,23.,t)*lowLayer*nearGroundCam;
+  float horizonRim=(1.-smoothstep(.001,.020,abs(rd.y)))*smoothstep(10.,27.,t)*lowLayer*nearGroundCam;
+  float blTau=(grazing*3.8+horizonRim*3.2)*(.65+.35*sat(haze));
+  tauR+=RAYLEIGH*blTau*3.6;
+  tauM+=blTau;
   vec3 transmit=exp(-tauR-tauM);
   float sunUp=sunRise();
   float share=airSunShare(ro,rd,t);
+  float sunClear=1.-cloudSunDiffusion*.82;
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   // In shadow only skylight scatters: the air is dimmer, and bluer, than in the beam.
-  vec3 shade=mix(vec3(.62,.72,.95),vec3(1),share);
-  vec3 aerosol=mix(air,grey,.45)*.9*mix(vec3(.55,.62,.8),vec3(1),share)
-    +sunColor*(hg(dot(rd,sunDir),.76)*SUN_HAZE_GLOW+.006)*sunUp*share;
+  vec3 shade=mix(vec3(.64,.75,.98),vec3(1),share);
+  vec3 aerosol=mix(air,grey,.38)*.92*mix(vec3(.58,.66,.86),vec3(1),share)
+    +sunColor*(hg(dot(rd,sunDir),.76)*SUN_HAZE_GLOW+.005)*sunUp*share*sunClear;
   vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
-  // Over a green land the far air leans slightly teal; fade this out in arid climates and at far horizons so skies stay band-free.
-  float cool=sat((air.b-air.r)/max(air.b,1e-3)*5.)*(1.-aridity)*(1.-smoothstep(28.,95.,t));
-  scatter*=mix(vec3(1),vec3(.92,1.03,.99),cool);
-  // Ease distant horizon haze cleanly into the sky dome colour so the planet limb dissolves without a tinted band.
-  scatter=mix(scatter,air,smoothstep(35.,120.,t));
+  // Match the pale misty horizon sky right at the geometric horizon so land dissolves into air with zero dark rim.
+  vec3 horizonAir=mix(air,horizon*(1.-cloudAmbientCut*.36),sat(grazing*.65+horizonRim*.35));
+  float horizonMerge=sat(max(smoothstep(15.,60.,t),max(grazing*.92,horizonRim)));
+  scatter=mix(scatter,horizonAir,horizonMerge);
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 

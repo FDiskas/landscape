@@ -18,7 +18,7 @@ uniform uint seed;
 uniform int baseCells, octaves;
 uniform float ridge, warp, sharpness, terrace, reliefScale;
 uniform float erosion, reliefKm, tileSize, noiseTileSize, baseWaterLevelKm;
-uniform float isOcean, hasLake, fjordPreset, isArchipelago;
+uniform float isOcean, hasLake, fjordPreset, isArchipelago, presetBasinStrength, hasValleyLake;
 out vec4 frag;
 
 const float EARTH_RADIUS_KM=6371.;
@@ -241,15 +241,18 @@ void main(){
   float localAvg=(eEast+eWest+eNorth+eSouth)*.25;
   float prominence=realElevKm-localAvg;
 
-  float minNear=realElevKm,maxNear=realElevKm;
+  float minNear=realElevKm,maxNear=realElevKm,minCoast=realElevKm;
   for(int k=0;k<8;k++){
     float a=float(k)*(TAU/8.);
-    float se=sampleEarth(relKm+vec2(cos(a),sin(a))*18.).x;
+    vec2 dir=vec2(cos(a),sin(a));
+    float se=sampleEarth(relKm+dir*18.).x;
     minNear=min(minNear,se);
     maxNear=max(maxNear,se);
+    minCoast=min(minCoast,se);
+    if((k&1)==0)minCoast=min(minCoast,sampleEarth(relKm+dir*56.).x);
   }
   float texelReliefKm=max(0.,maxNear-minNear);
-  float texelOceanProx=1.-smoothstep(.02,.25,minNear);
+  float texelOceanProx=1.-smoothstep(.02,.28,minCoast);
 
   // Per-texel geographic biome signals matching earthBiome.ts so transitions across recenter boundaries stay seamless.
   float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
@@ -318,14 +321,55 @@ void main(){
   float alpineAmpKm=mix(.032,reliefKm*.88,mountainShare)*reliefScale;
 
   // Alpine ridges add dramatic sub-texel peaks to real DEM ranges; dunes sculpt sand seas.
-  float alpineSignal=(h-.32)+carved*1.35+clamp(prominence*.42,-.2,.34);
+  // Compensate sharpness exponent so tall tower presets (Dolomites) grow dramatic jagged spires instead of dipping below zero.
+  float sharpMid=mix(.32,.20,smoothstep(1.2,1.7,sharpness));
+  float spireBoost=pow(sat(h*1.42),1.40)*.64*smoothstep(.25,.60,texelTerrace);
+  float alpineSignal=(h-sharpMid)+spireBoost+carved*1.35+clamp(prominence*.42,-.2,.34);
   float duneSignal=(duneField3D(baseTile,fracPos)-.42);
   float duneAmpKm=.34*reliefScale;
   float detailKm=mix(alpineSignal*alpineAmpKm,duneSignal*duneAmpKm,texelDune)*land*dry;
 
+  // Gentle multi-scale lowland relief (broad rolling swells, dry rises, wet hollows and winding drainage draws)
+  // breaks flat plains and feeds natural branching drainage into erosion while leaving mountains/dunes/fjords untouched.
+  float lowlandShare=(1.-mountainShare)*(1.-texelDune)*land*dry*(1.-texelFjord)*(1.-texelCanyon)*(1.-isArchipelago);
+  if(lowlandShare>.01){
+    vec3 lWarp=vec3(
+      sampleGrad3(baseTile,fracPos,6,vec3(7,19,11),seed+307u).x,
+      sampleGrad3(baseTile,fracPos,6,vec3(29,3,17),seed+313u).x,
+      sampleGrad3(baseTile,fracPos,6,vec3(13,23,5),seed+317u).x
+    )*.09;
+    vec3 lPos=fracPos+lWarp;
+    float broadSwell=sampleGrad3(baseTile,lPos,7,vec3(5,11,23),seed+331u).x;
+    float midRise=sampleGrad3(baseTile,lPos,19,vec3(17,7,29),seed+337u).x;
+    float smallHollow=sampleGrad3(baseTile,lPos,41,vec3(31,13,3),seed+347u).x;
+    float drawRaw=abs(sampleGrad3(baseTile,lPos,11,vec3(23,17,7),seed+353u).x);
+    float drawCut=1.-smoothstep(.04,.24,drawRaw);
+    float lowlandKm=(broadSwell*.038+midRise*.015+smallHollow*.0045-drawCut*.013)*reliefScale;
+    detailKm+=lowlandKm*lowlandShare;
+  }
+
   // Rivers carve a gentle descending thalweg following the local DEM elevation.
   float riverThalweg=riverMask*.022*land;
   float landHeightKm=demElevKm+detailKm-riverThalweg;
+
+  // World-fixed glacial valley lake / loch basins in moist mountain ranges (Alps, Highlands, Dolomites)
+  // when no mapped Natural Earth lake covers the local patch.
+  if(hasValleyLake>.5&&dry>.01&&texelFjord<.1&&texelCanyon<.1&&isArchipelago<.5){
+    vec3 bWarp=vec3(
+      sampleGrad3(baseTile,fracPos,3,vec3(11,5,17),seed+233u).x,
+      sampleGrad3(baseTile,fracPos,3,vec3(23,13,7),seed+239u).x,
+      sampleGrad3(baseTile,fracPos,3,vec3(5,29,19),seed+241u).x
+    )*.14;
+    vec3 bPos=fracPos+bWarp;
+    float bField=sampleGrad3(baseTile,bPos,4,vec3(9,17,23),seed+251u).x;
+    float basinMask=1.-smoothstep(-.22,-.01,bField);
+    float basinU=basinMask*basinMask*(3.-2.*basinMask)*presetBasinStrength;
+    float cirqueRim=smoothstep(-.04,.22,bField)*(1.-smoothstep(.44,.76,bField))*presetBasinStrength;
+    float rimLift=cirqueRim*(.16+1.18*h)*reliefScale*max(.68,mountainShare);
+    float valleyBed=baseWaterLevelKm-.018-.085*basinU;
+    float framedLand=landHeightKm+rimLift;
+    landHeightKm=mix(framedLand,valleyBed,basinU*dry);
+  }
 
   // Archipelago preset sculpts world-fixed forested rocky islands in coastal waters.
   if(isArchipelago>.5&&dry>.01){
@@ -335,24 +379,24 @@ void main(){
     landHeightKm=mix(landHeightKm,archHeight,dry*archMask);
   }
 
-  // World-fixed branching glaciated fjord network on coastal mountain terrain (never over open ocean).
+  // World-fixed branching glaciated fjord network on coastal mountain terrain (wide reflective sea corridors with dramatic walls).
   if(texelFjord>.01){
     vec3 fWarp=vec3(
       sampleGrad3(baseTile,fracPos,4,vec3(3,7,11),seed+131u).x,
       sampleGrad3(baseTile,fracPos,4,vec3(19,5,23),seed+137u).x,
       sampleGrad3(baseTile,fracPos,4,vec3(13,29,7),seed+143u).x
-    )*.18;
+    )*.16;
     vec3 fPos=fracPos+fWarp;
     float fMain=abs(sampleGrad3(baseTile,fPos,4,vec3(5,13,17),seed+167u).x);
     float fBranch=abs(sampleGrad3(baseTile,fPos,8,vec3(23,3,31),seed+179u).x);
-    float fjordDist=min(fMain,fBranch*1.15+.05);
-    float channelInlet=1.-smoothstep(.045,.17,fjordDist);
+    float fjordDist=min(fMain,fBranch*1.18+.06);
+    float channelInlet=1.-smoothstep(.13,.29,fjordDist);
     float fjordU=channelInlet*channelInlet*(3.-2.*channelInlet);
-    float wallBand=smoothstep(.10,.28,fjordDist)*(1.-smoothstep(.38,.72,fjordDist));
-    float fjordLandMask=smoothstep(-.06,.16,realElevKm)*(1.-smoothstep(1.6,2.6,realElevKm));
-    float sheerWall=wallBand*(.5+.55*h)*reliefScale*texelFjord*fjordLandMask;
+    float wallBand=smoothstep(.23,.43,fjordDist)*(1.-smoothstep(.56,.86,fjordDist));
+    float fjordLandMask=smoothstep(-.06,.12,realElevKm)*(1.-smoothstep(1.85,2.9,realElevKm));
+    float sheerWall=wallBand*(.14+.86*h)*reliefScale*texelFjord*fjordLandMask;
     float fjordLand=landHeightKm+sheerWall;
-    float fjordBed=baseWaterLevelKm-.14-.05*fjordU;
+    float fjordBed=baseWaterLevelKm-.16-.06*fjordU;
     landHeightKm=mix(fjordLand,fjordBed,fjordU*texelFjord*fjordLandMask*dry);
   }
 

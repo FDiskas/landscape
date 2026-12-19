@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { GALLERY } from "../app/gallery";
-import { writeViewState, readViewState } from "../app/urlState";
+import { readViewState, writeViewState } from "../app/urlState";
 import { defaultCamera, landscapeCamera } from "./camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./catalog";
+import { singleGenusLayers } from "./cloudLayers";
 import {
   areSettingsEqual,
   DEFAULT_SEED,
@@ -19,7 +20,9 @@ const HEAVILY_CUSTOMIZED: SceneSettings = {
   lighting: "sunset",
   seed: 98765,
   crowns: "volume",
-  cloudType: "cumulonimbus",
+  cloudMode: "manual",
+  cloudStorminess: 0.72,
+  cloudLayers: singleGenusLayers("cumulonimbus"),
   relief: 1.75,
   erosion: 2.3,
   water: 1.25,
@@ -31,11 +34,11 @@ const HEAVILY_CUSTOMIZED: SceneSettings = {
   bearing: -145,
   elevation: 62,
   clouds: 0.92,
-  cloudHeight: 3.5,
+  cloudHeight: 3400,
   haze: 6.4,
   fog: 2.6,
   fogHeight: 0.45,
-  exposure: -1.8,
+  exposure: -0.8,
   contrast: 0.85,
   saturation: 0.25,
   warmth: 1.2,
@@ -61,12 +64,14 @@ describe("withLandscape", () => {
     expect(next.crowns).toBe("solid");
   });
 
-  test("preserves all sky and film settings", () => {
+  test("preserves all sky, cloud, and film settings", () => {
     const next = withLandscape(HEAVILY_CUSTOMIZED, "fjord");
     expect(next.lighting).toBe(HEAVILY_CUSTOMIZED.lighting);
     expect(next.bearing).toBe(HEAVILY_CUSTOMIZED.bearing);
     expect(next.elevation).toBe(HEAVILY_CUSTOMIZED.elevation);
-    expect(next.cloudType).toBe(HEAVILY_CUSTOMIZED.cloudType);
+    expect(next.cloudMode).toBe(HEAVILY_CUSTOMIZED.cloudMode);
+    expect(next.cloudStorminess).toBe(HEAVILY_CUSTOMIZED.cloudStorminess);
+    expect(next.cloudLayers).toEqual(HEAVILY_CUSTOMIZED.cloudLayers);
     expect(next.clouds).toBe(HEAVILY_CUSTOMIZED.clouds);
     expect(next.cloudHeight).toBe(HEAVILY_CUSTOMIZED.cloudHeight);
     expect(next.haze).toBe(HEAVILY_CUSTOMIZED.haze);
@@ -100,26 +105,27 @@ describe("landscapeCamera", () => {
 });
 
 describe("withLighting", () => {
-  test("restores all sky and film parameters to the lighting preset defaults", () => {
+  test("changes light mood and sun position only without overwriting user cloud, fog, or film values", () => {
     for (const id of LIGHTING_IDS) {
       const next = withLighting(HEAVILY_CUSTOMIZED, id);
-      const expected = defaultSettings("alpine", id);
       expect(next.lighting).toBe(id);
       expect(next.bearing).toBe(LIGHTING[id].bearing);
       expect(next.elevation).toBe(LIGHTING[id].elevation);
-      expect(next.cloudType).toBe("auto");
-      expect(next.clouds).toBe(LIGHTING[id].clouds);
-      expect(next.cloudHeight).toBe(expected.cloudHeight);
-      expect(next.haze).toBe(expected.haze);
-      expect(next.fog).toBe(LIGHTING[id].fog);
-      expect(next.fogHeight).toBe(expected.fogHeight);
-      expect(next.exposure).toBe(LIGHTING[id].exposure);
-      expect(next.contrast).toBe(expected.contrast);
-      expect(next.saturation).toBe(expected.saturation);
-      expect(next.warmth).toBe(expected.warmth);
-      expect(next.bloom).toBe(expected.bloom);
-      expect(next.grain).toBe(expected.grain);
-      expect(next.vignette).toBe(expected.vignette);
+      expect(next.cloudMode).toBe(HEAVILY_CUSTOMIZED.cloudMode);
+      expect(next.cloudStorminess).toBe(HEAVILY_CUSTOMIZED.cloudStorminess);
+      expect(next.cloudLayers).toEqual(HEAVILY_CUSTOMIZED.cloudLayers);
+      expect(next.clouds).toBe(HEAVILY_CUSTOMIZED.clouds);
+      expect(next.cloudHeight).toBe(HEAVILY_CUSTOMIZED.cloudHeight);
+      expect(next.haze).toBe(HEAVILY_CUSTOMIZED.haze);
+      expect(next.fog).toBe(HEAVILY_CUSTOMIZED.fog);
+      expect(next.fogHeight).toBe(HEAVILY_CUSTOMIZED.fogHeight);
+      expect(next.exposure).toBe(HEAVILY_CUSTOMIZED.exposure);
+      expect(next.contrast).toBe(HEAVILY_CUSTOMIZED.contrast);
+      expect(next.saturation).toBe(HEAVILY_CUSTOMIZED.saturation);
+      expect(next.warmth).toBe(HEAVILY_CUSTOMIZED.warmth);
+      expect(next.bloom).toBe(HEAVILY_CUSTOMIZED.bloom);
+      expect(next.grain).toBe(HEAVILY_CUSTOMIZED.grain);
+      expect(next.vignette).toBe(HEAVILY_CUSTOMIZED.vignette);
     }
   });
 
@@ -157,6 +163,16 @@ describe("gallery and urlState round-trip", () => {
     };
     const restored = readViewState(writeViewState(original));
     expect(restored).toEqual(original);
+  });
+
+  test("legacy prod share links without coordinates open at the landscape preset coordinates with positive cloudHeight", () => {
+    const legacyHash =
+      "#landscape=fjord&seed=51147&lighting=golden&clouds=0.45&cloudHeight=0&fog=0&exposure=0&c.x=-0.8481&c.z=-8.9194&c.altitude=0.1&c.yaw=0.1&c.pitch=-0.05&c.fov=60";
+    const restored = readViewState(legacyHash);
+    expect(restored.settings.landscape).toBe("fjord");
+    expect(restored.settings.cloudHeight).toBeGreaterThanOrEqual(600);
+    expect(restored.camera.lat).toBe(LANDSCAPES.fjord.previewCoords.lat);
+    expect(restored.camera.lon).toBe(LANDSCAPES.fjord.previewCoords.lon);
   });
 });
 

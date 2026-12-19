@@ -19,12 +19,15 @@ float waterDistance(vec3 ro,vec3 rd){
   return t>0.?t:1e9;
 }
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
+// Heightfield tree crowns hand off cleanly to crown-bumped distantWoods over this range (km),
+// keeping rock ledges/outcrops at full DETAIL_FAR while cutting distant 3x3 canopy march cost by ~65%.
+const vec2 CANOPY_RANGE=vec2(.65,1.15);
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
-const vec2 CUBIC_RANGE=vec2(5.,9.);
-const float TREE_CELL=.0105, TREE_HEIGHT=.021, TALLEST_TREE=TREE_HEIGHT*1.4;
+const vec2 CUBIC_RANGE=vec2(2.4,4.5);
+const float TREE_CELL=.0105, TREE_HEIGHT=.021, TALLEST_TREE=TREE_HEIGHT*1.42;
 // Trees nearer than this (km) are solid models with a trunk and branch tiers; further out,
 // a crown height over the ground. Each tree switches at its own distance, so there is no seam.
-const vec2 TREE_MODEL_RANGE=vec2(.28,.5);
+const vec2 TREE_MODEL_RANGE=vec2(.24,.38);
 // No tree stands this close to the camera (km), so the view never starts inside a crown.
 const float TREE_CLEARING=.012;
 // Trees stand in groves some GROVE_KM across with open glades between: a tree's density is scaled by a factor between
@@ -61,7 +64,7 @@ const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWO
 // A conifer's trunk ends in a point at this share of the tree's height.
 const float CONIFER_TRUNK_TOP=.85;
 #ifndef FOLIAGE_VOLUME
-const int MODEL_SHADOW_STEPS=14;
+const int MODEL_SHADOW_STEPS=10;
 #else
 const int MODEL_SHADOW_STEPS=24;
 #endif
@@ -82,9 +85,9 @@ const float FOLIAGE_HIDDEN=.04;
 // Optical depth toward the sun past which a point gets no sun through the foliage.
 const float FOLIAGE_OPAQUE=10.;
 #endif
-const float LEAF_CLUMP_KM=.03;
-const int CANOPY_SHADOW_STEPS=6;
-const float CANOPY_SHADOW_STEP=.0035, CANOPY_SHADOW_SOFTNESS=.002;
+const float LEAF_CLUMP_KM=.0075;
+const int CANOPY_SHADOW_STEPS=4;
+const float CANOPY_SHADOW_STEP=.0048, CANOPY_SHADOW_SOFTNESS=.0024;
 const float FLOWER_TILE_KM=.045;
 // Share of the grass blades that is lost to the shade of woods at full cover.
 // How deep (m) the widest part of a trunk's flare lies below its foot.
@@ -103,5 +106,5 @@ const int GRASS_STEPS=12;
 // Thickness of one rock bed (km).
 const float STRATA_KM=.011;
 const int BED_MIP=1;
-const vec3 FLOWER_GOLD=vec3(.7,.5,.04), FLOWER_VIOLET=vec3(.32,.16,.46), FLOWER_WHITE=vec3(.78);
+const vec3 FLOWER_GOLD=vec3(.52,.40,.07), FLOWER_CLOVER=vec3(.34,.21,.24), FLOWER_WHITE=vec3(.58,.57,.50), FLOWER_BLUE=vec3(.16,.24,.42);
 `;

@@ -49,6 +49,8 @@ void addTrees(vec3 p,Plot plot,inout PlantSample plants){
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     vec2 cell=i+vec2(x,y);
     vec3 r=treeHash(cell);
+    // plot.woods is the loosened forest cover ceiling and groveFactor <= 1, so r.z >= plot.woods guarantees presence == 0.
+    if(r.z>=plot.woods)continue;
     vec2 trunk=trunkPosition(cell,r);
 #ifndef FOLIAGE_VOLUME
     if(distance(p.xz,trunk)-crownReach(r,plot.ground)>=best.x)continue;
@@ -110,7 +112,7 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
     if(distance(p.xz,centre)-shrubSize(r.x)*SHRUB_SPAN>=best.x)continue;
     if(fract(r.z*31.7)<shrubsAsTint(distance(centre,eye.xz)))continue;
     float foot=rootHeight(centre);
-    if(r.z>=shrubDensity(centre,foot,plot.normal.y,forestDensity(centre,foot,plot.normal.y)))continue;
+    if(r.z>=shrubDensity(centre,foot,plot.normal.y,plot.cover))continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),13),263u);
     Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,shrubSize(r.x)*1000.,seed,p);
     vec4 hit=shrub(bush);
@@ -141,7 +143,7 @@ PlantSample vegetation(vec3 p,Plot plot){
   float fromEye=distance(p,eye);
 #ifndef FOLIAGE_VOLUME
   if(plot.woods>0.)best=nearestTree(p,plot,best);
-  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)best=nearestShrub(p,plot,best);
+  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&(plot.woods>0.||lowlandSuitability(plot.ground,plot.normal.y)<.98))best=nearestShrub(p,plot,best);
   return best;
 #else
   if(plot.woods>0.)addTrees(p,plot,plants);
@@ -151,7 +153,7 @@ PlantSample vegetation(vec3 p,Plot plot){
     plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
     plants.foliage.z*=.5+clumps.b;
   }
-  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.)plants.solid=nearestShrub(p,plot,plants.solid);
+  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&(plot.woods>0.||lowlandSuitability(plot.ground,plot.normal.y)<.98))plants.solid=nearestShrub(p,plot,plants.solid);
   return plants;
 #endif
 }

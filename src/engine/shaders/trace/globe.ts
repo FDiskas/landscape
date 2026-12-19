@@ -214,11 +214,15 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
       micro=mix(micro,detailTex,nearGlobe*.72);
     }
     float lushLat=1.-smoothstep(46.,70.,absLat);
-    vec3 rainforest=vec3(.024,.082,.026);
-    vec3 temperate=vec3(.052,.108,.036);
-    vec3 boreal=vec3(.036,.068,.034);
+    vec3 rainforest=vec3(.028,.072,.028);
+    // Temperate lowlands read as a muted countryside mosaic of olive pasture, golden fields and woodlots, matching local terrain.
+    float fieldMacro=sphereNoise(ecef,95.);
+    float woodPatch=smoothstep(.54,.72,sphereNoise(ecef,145.));
+    vec3 cropPlain=mix(vec3(.068,.082,.042),vec3(.132,.118,.066),smoothstep(.36,.74,fieldMacro));
+    vec3 temperate=mix(cropPlain,vec3(.042,.058,.030),woodPatch*.55*sat(forest));
+    vec3 boreal=vec3(.036,.060,.034);
     vec3 veg=mix(boreal,mix(temperate,rainforest,1.-smoothstep(8.,26.,absLat)),lushLat);
-    veg*=.72+.56*micro;
+    veg*=.78+.44*micro;
     // Greenery slider controls vegetation across its full 0..2 range (0 = bare soil/rock, 1 = natural, 2 = lush).
     float vegAmount=sat(greenerySetting)*mix(1.,1.25,sat(greenerySetting-1.));
     vec3 bareSoil=vec3(.14,.12,.085)*(.82+.36*micro);

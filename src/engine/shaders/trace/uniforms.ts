@@ -27,19 +27,19 @@ uniform float fogPhase;
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint, desertSand;
 uniform float aridity, duneStrength, wetland, glacier;
-// Low cloud (the volume layer): its sky cover, base and top (km), how tall its puffs grow and by how much the sky cover raises them, how much of it is a sheet, how dark its bases are.
-uniform float cloudCoverage, cloudGlobalCover, cloudStorm, cloudManual;
-uniform float cloudBase, cloudTop, cloudMidAltKm, cloudHighAltKm;
-uniform float cloudTower, cloudTowerShift, cloudLayer, cloudDark;
-// The kind of low cloud: how complete and featureless (stratus, nimbostratus), its extinction against the tuned one, how much of it is cumulonimbus with an anvil.
-uniform float cloudSolid, cloudDensity, cloudAnvil;
-// How high the layer has been lifted (0..1): its clouds turn from cumulus into thin altocumulus, small cells with wide gaps.
-uniform float cloudHigh;
-// Sky cover of the veils in the dome: cirrus, cirrocumulus, cirrostratus; altocumulus, altostratus.
-uniform vec3 cloudIce;
-uniform vec2 cloudMid;
-// Cloud over the whole sky: how much the sun's shadows lose their edge, and the share of the sky's own light it takes away.
+// Unified 10-layer cloud system uniforms:
+// Aggregate bounds & global sky darkening.
+uniform float cloudGlobalCover, cloudBase, cloudTop;
 uniform float cloudSunDiffusion, cloudAmbientCut;
+// High ice shells: vec4(coverage, baseKm, density, scale) + vec2 windDir (east, north).
+uniform vec4 cloudCi, cloudCc, cloudCs;
+uniform vec2 cloudCiWind, cloudCcWind, cloudCsWind;
+// Mid mixed shells: vec4(coverage, baseKm, density, scale) + vec2 windDir (east, north).
+uniform vec4 cloudAc, cloudAs;
+uniform vec2 cloudAcWind, cloudAsWind;
+// Low & vertical volumetric layers: vec4(coverage, baseKm, thickKm, density) + vec3(scale, windEast, windNorth).
+uniform vec4 cloudCu, cloudSc, cloudSt, cloudNs, cloudCb;
+uniform vec3 cloudCuGeom, cloudScGeom, cloudStGeom, cloudNsGeom, cloudCbGeom;
 uniform vec2 cloudShift;
 uniform float cloudTime, cloudEvolve;
 uniform int quality;

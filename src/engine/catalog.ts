@@ -186,9 +186,9 @@ export const LIGHTING = {
     name: "High summer", bearing: 165, elevation: 55,
     zenith: [0.01, 0.07, 0.25], horizon: [0.6, 0.95, 1.35], below: [0.1, 0.25, 0.5],
     direct: [3, 2.9, 2.75], sky: [0.33, 0.52, 0.88], bounce: [0.15, 0.17, 0.2],
-    mist: 0.6, halo: 0.25, clouds: 0.5, fog: 0, cirrus: 0.2, stars: 0, exposure: -0.3,
+    mist: 0.78, halo: 0.25, clouds: 0.5, fog: 0, cirrus: 0.2, stars: 0, exposure: -0.3,
     cloudType: { dewSpread: 12, tower: 0.15, layer: 0, dark: 0.3 },
-    grade: { shadows: [0.97, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.02 },
+    grade: { shadows: [0.95, 0.98, 1.05], highlights: [1.02, 1.0, 0.97], punch: -0.02 },
   },
   golden: {
     name: "Golden hour", bearing: 60, elevation: 7,

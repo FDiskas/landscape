@@ -7,15 +7,17 @@ updated: 2026-12-19
 ---
 
 ### Rule / Fact
-- Unified three-layer spherical cloud system (`weather.ts`, `clouds.ts`, `cloudShade.ts`, `cloudConstants.ts`, `frameUniforms.ts`): low/convective volume (`[cloudBase, cloudTop]`), mid shell (`cloudMidAltKm`, Ac/As), and high shell (`cloudHighAltKm`, Ci/Cc/Cs), depth-sorted front-to-back in `compositeAllClouds` from ground to orbit with no local/orbital switch.
-- `weather.ts` (`sampleWeather`) drives latitude belts (ITCZ, subtropical highs, mid-latitude storm tracks), DEM west-coast marine stratocumulus, arid-land suppression, C-infinity analytic Rossby cyclones (CCW in NH via `cross(gradP, ecef)`, CW in SH via `coriolis`), and a world-fixed `weatherAnchor` ECEF local bias (preserved across flight recentering in `viewport.ts` so moving the camera never crawls or pops clouds).
-- Non-repeating coordinates and distance merging: `cloudBody` and `cloudDetail` use orthogonally rotated (`CLOUD_ROT3`), decorrelated isotropic warps (`isotropicWarp` from separate rotated `.g` samples) and fade billow/wisp/micro octaves by pixel footprint into their statistical mean, handing over to synoptic macro bands in orbit.
-- Orbital step cap: in `traceLowClouds`, cap `ds` with `min(baseDs, max(shellSpan / 8, 0.14))` above 20 km altitude so 2–7 km shells are never skipped at 6,500 km distance.
-- Cross-layer shadows: `highLayerShadow` shades mid/low/ground; `midLayerShadow` shades low clouds and ground; `cloudShadow` reuses one `sampleWeather` call for local terrain, water, fog, and orbital globe.
-- Measured (Highlands storm 9.78 km repro, Mac Metal, 1px canvas readPixels median): desktop 1440x900 68.9 ms -> 63.8 ms (-7.4%); phone 390x844 DPR 2 64.2 ms -> 54.8 ms (-14.6%).
-- Early-out cloud occlusion (`frame.ts`, `globe.ts`): when `eyeAlt > max(cloudTop, maxHeight) + 0.4` and `cloudBase > maxHeight + 0.15`, `renderLocalView` evaluates `evaluateAllClouds` in stage 0 of a 2-stage single-call-site loop and skips terrain, water, globe, and fog when `cloud.a <= CLOUD_OPAQUE`. `cloudBody` exports `macroWarpOut` so `cloudDetail` reuses it without 2 extra 3D texture taps.
-- Cloud weather = `cloudWeather(preset.cloudType, settings.fog)` in settings.ts; `storm` preset enables cirrus outflow (`0.45`) and flanking altocumulus alongside localized Cb storm towers and downwind anvils (only atop active convective cores, never a flat sky blanket).
-- Layer altitudes (`cloudLayerUniforms` in `frameUniforms.ts`): `cloudBase >= terrainAnchor + 0.35 km`, `cloudTop <= 13.5 km`, mid and high shells stay separated across `cloudHeight` `-1..4 km`.
+- Unified 10-layer spherical cloud system (`cloudLayers.ts`, `weather.ts`, `clouds.ts`, `cloudShade.ts`, `cloudConstants.ts`, `frameUniforms.ts`): high ice shells (Ci/Cc/Cs >= 6 km ASL), mid mixed shells (Ac/As >= 2 km ASL), and low/vertical 3D volumetric raymarch (Cu/Sc/St/Ns/Cb >= 0.5 km ASL), depth-sorted front-to-back in `evaluateAllClouds` from ground to orbit with one single `hazedVolume` call per sky pixel.
+- `weather.ts` (`sampleOrbitalWeather`) returns neutral `coverMod = 1.0` and zero swirl near ground so the 10 editable layers behave predictably with zero redundant DEM lookups, and smoothly blends planetary belts, ITCZ, subtropical highs, arid suppression, and C-infinity analytic Rossby cyclones above 24 km altitude.
+- Non-repeating km-scale wind-aligned coordinates (`windAlignedCoord`, 10–28 km tiles) with gentle post-scale warp and footprint-driven distance merging eliminate both giant opaque ribbons and marbled swirls.
+- Orbital step cap: in `traceLowClouds`, cap `ds` with `min(baseDs, max(shellSpan / 9, 0.14))` above 20 km altitude so 2–7 km shells are never skipped at 6,500 km distance.
+- Cross-layer shadows: `highLayerShadow` shades mid/low/ground; `midLayerShadow` shades low clouds and ground (with `w1`/`w2` warp taps skipped when `cellKeep <= 0.01`); `cloudShadow` runs 2 shadow taps (`CLOUD_SHADOW_FOOTPRINT_KM = 0.32`).
+- Measured (Mac Metal M4 Pro, 1px canvas readPixels median):
+  - Swiss Alps golden hour (after): desktop 1440x900 **47.3 ms**, phone 390x844 DPR 2 **44.8 ms**.
+  - Geirangerfjord golden hour (wide fjord water, after): desktop **57.6 ms** (active GPU clock) / **105.9 ms** (idle headless clock), phone **109.6 ms** (vs prod `land.coders.lt` **104.2 ms** desktop / **121.0 ms** phone on the same wide-water scene; before localhost narrow-wall view was **56.1 ms** desktop / **50.4 ms** phone).
+  - Note: macOS headless Chrome shifts Metal GPU clocks between ~2x low-power and boost states across runs; always compare against prod or same-run baseline.
+- Early-out occlusion: `evaluateAllClouds` and `traceClouds` skip mid/high layers when low clouds are already opaque (`<= CLOUD_OPAQUE`); water reflections (`stepScale > 1.35`) cap low-cloud steps to 18 with 1 sun step and broadened `reflCone`.
+- Cloud height (`settings.cloudHeight`) is always positive metres ASL (`800..8000`, default `2000`, never negative) and shifts bands together while keeping vertical separation and `localPeakEstimateM + 550 m` terrain clearance.
 
 ### Why
 - Bases at 0.4 and 0.6 of the peak height filled the sky with a dark lid and moved landing/alpine brightness by -15 %/+14 %. 0.72 (about 0.45 km lower than before) was kept; landing still reads -7 %, because the flat bases are darker.

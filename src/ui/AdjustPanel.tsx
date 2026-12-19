@@ -1,8 +1,15 @@
 import { memo, useEffect, useState } from "react";
 import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
-import { CLOUD_GENERA, CLOUD_GENUS_IDS, type CloudLevel, type CloudTypeSelection } from "../engine/cloudGenera";
+import type {
+  CloudGenusId,
+  CloudLayersState,
+  CloudLayerState,
+  CloudMode,
+  ResolvedCloudSystem,
+} from "../engine/cloudLayers";
 import { SLIDER_GROUPS, WATER_LEVEL_STEP_METERS, type AdjustableKey, type SceneSettings } from "../engine/settings";
+import { CloudLayerEditor } from "./CloudLayerEditor";
 import { CloseIcon } from "./icons";
 import { Slider } from "./Slider";
 
@@ -11,9 +18,13 @@ interface AdjustPanelProps {
   readonly camera: CameraState;
   /** Surface elevation (km ASL) beneath the camera, used to show both AGL and ASL height. */
   readonly surfaceElevationKm: number;
+  /** Live derived cloud layers (Auto) and effective resolved system from the single source of truth. */
+  readonly derivedCloudLayers: CloudLayersState;
+  readonly resolvedCloudSystem: ResolvedCloudSystem;
   readonly onSetting: (key: AdjustableKey, value: number) => void;
   readonly onCrowns: (crowns: CrownModel) => void;
-  readonly onCloudType: (cloudType: CloudTypeSelection) => void;
+  readonly onCloudMode: (mode: CloudMode) => void;
+  readonly onCloudLayerChange: (id: CloudGenusId, patch: Partial<CloudLayerState>) => void;
   readonly onCamera: (camera: CameraState) => void;
   readonly onResetLook: () => void;
   readonly onClose: () => void;
@@ -63,30 +74,6 @@ function cameraForAltitudeSlider(camera: CameraState, nextAltitude: number): Cam
 
 const CROWN_OPTIONS = Object.entries(CROWN_MODELS) as [CrownModel, string][];
 
-const CLOUD_LEVEL_GROUPS: readonly { readonly level: CloudLevel; readonly label: string }[] = [
-  { level: "high", label: "High · 6–12 km" },
-  { level: "mid", label: "Mid · 2–6 km" },
-  { level: "low", label: "Low · 0–2 km" },
-  { level: "vertical", label: "Vertical · convective" },
-];
-
-interface SelectGroup {
-  readonly label: string;
-  readonly options: readonly (readonly [string, string])[];
-}
-
-const CLOUD_TYPE_GROUPS: readonly SelectGroup[] = CLOUD_LEVEL_GROUPS.map(({ level, label }) => ({
-  label,
-  options: CLOUD_GENUS_IDS
-    .filter((id) => CLOUD_GENERA[id].level === level)
-    .map((id) => [id, `${CLOUD_GENERA[id].name} (${CLOUD_GENERA[id].code})`] as const),
-}));
-
-function cloudTypeSummary(selection: CloudTypeSelection): string {
-  if (selection === "auto") return "Follows lighting preset, Clouds, Cloud height and Fog";
-  return CLOUD_GENERA[selection].summary;
-}
-
 function formatWaterOffset(value: number): string {
   const meters = Math.round(value * WATER_LEVEL_STEP_METERS);
   if (meters === 0) return "0 m (natural)";
@@ -95,18 +82,20 @@ function formatWaterOffset(value: number): string {
 
 /** The fog top is stored in km, but read in metres above the water (or the valley floor where no water lies below). */
 function formatFogTop(km: number): string {
-  return `${Math.round(km * METERS_PER_KM)} m above water`;
+  return `${Math.round(km * METRES_PER_KM)} m above water`;
 }
 
-const METERS_PER_KM = 1000;
+function formatCloudHeightMeters(meters: number): string {
+  return `${Math.round(meters).toLocaleString("en-US")} m ASL`;
+}
 
 const SLIDER_FORMATS: Partial<Record<AdjustableKey, (value: number) => string>> = {
   water: formatWaterOffset,
   fogHeight: formatFogTop,
+  cloudHeight: formatCloudHeightMeters,
 };
 
 function extremeSliderWarning(key: AdjustableKey, value: number): string | null {
-  if (key === "cloudHeight" && value <= -0.5) return "Very low cloud base; clouds may brush mountain ridges.";
   if (key === "forest" && value >= 1.7) return "Very dense forest cover; slopes become heavily wooded.";
   if (key === "greenery" && value >= 1.7) return "Extreme greenery; overrides arid desert and rock tones.";
   if (key === "relief" && value >= 1.55) return "Exaggerated vertical relief.";
@@ -141,18 +130,7 @@ type ChoiceControl = {
   readonly onChange: (id: string) => void;
 };
 
-type SelectControl = {
-  readonly kind: "select";
-  readonly id: string;
-  readonly label: string;
-  readonly defaultOption: readonly [string, string];
-  readonly groups: readonly SelectGroup[];
-  readonly value: string;
-  readonly hint: string;
-  readonly onChange: (id: string) => void;
-};
-
-type Control = SliderControl | ChoiceControl | SelectControl;
+type Control = SliderControl | ChoiceControl;
 
 const ADJUST_TABS = [
   ...SLIDER_GROUPS.map((group) => ({ id: group.title.toLowerCase(), title: group.title })),
@@ -161,38 +139,6 @@ const ADJUST_TABS = [
 
 function ControlView({ control }: { control: Control }) {
   if (control.kind === "slider") return <Slider {...control} />;
-  if (control.kind === "select") {
-    const hintId = `${control.id}-hint`;
-    return (
-      <div className="select-field">
-        <label className="choice-label" htmlFor={control.id}>
-          {control.label}
-        </label>
-        <select
-          id={control.id}
-          name={control.id}
-          className="select-control"
-          value={control.value}
-          aria-describedby={hintId}
-          onChange={(event) => control.onChange(event.target.value)}
-        >
-          <option value={control.defaultOption[0]}>{control.defaultOption[1]}</option>
-          {control.groups.map((group) => (
-            <optgroup key={group.label} label={group.label}>
-              {group.options.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-        <p id={hintId} className="select-hint">
-          {control.hint}
-        </p>
-      </div>
-    );
-  }
   return (
     <div className="choice">
       <span className="choice-label">{control.label}</span>
@@ -219,9 +165,12 @@ export const AdjustPanel = memo(function AdjustPanel({
   settings,
   camera,
   surfaceElevationKm,
+  derivedCloudLayers,
+  resolvedCloudSystem,
   onSetting,
   onCrowns,
-  onCloudType,
+  onCloudMode,
+  onCloudLayerChange,
   onCamera,
   onResetLook,
   onClose,
@@ -288,7 +237,8 @@ export const AdjustPanel = memo(function AdjustPanel({
     }
 
     const group = SLIDER_GROUPS.find((candidate) => candidate.title.toLowerCase() === id) ?? SLIDER_GROUPS[0]!;
-    const controls: Control[] = group.sliders.map(({ key, ...spec }) => ({
+    const sliders = group.sliders.filter((spec) => !(spec.key === "cloudStorminess" && settings.cloudMode === "manual"));
+    const controls: Control[] = sliders.map(({ key, ...spec }) => ({
       kind: "slider",
       id: key,
       ...spec,
@@ -299,20 +249,6 @@ export const AdjustPanel = memo(function AdjustPanel({
       onDragStart: () => setActiveSliderId(key),
       onChange: (value: number) => onSetting(key, value),
     }));
-    if (group.title === "Sky") {
-      const cloudsIndex = controls.findIndex((control) => control.id === "clouds");
-      const insertAt = cloudsIndex >= 0 ? cloudsIndex : controls.length;
-      controls.splice(insertAt, 0, {
-        kind: "select",
-        id: "cloudType",
-        label: "Cloud type",
-        defaultOption: ["auto", "Auto (weather)"],
-        groups: CLOUD_TYPE_GROUPS,
-        value: settings.cloudType,
-        hint: cloudTypeSummary(settings.cloudType),
-        onChange: (selection) => onCloudType(selection as CloudTypeSelection),
-      });
-    }
     if (group.title === "Nature") {
       controls.push({
         kind: "choice",
@@ -328,6 +264,7 @@ export const AdjustPanel = memo(function AdjustPanel({
   }
 
   const controls = controlsForTab(tabId);
+  const displayLayers = settings.cloudMode === "auto" ? derivedCloudLayers : settings.cloudLayers;
 
   const tabBar = (
     <nav className="adjust-tabs" role="tablist" aria-label="Adjust groups">
@@ -366,6 +303,17 @@ export const AdjustPanel = memo(function AdjustPanel({
         {controls.map((control) => (
           <ControlView key={control.id} control={control} />
         ))}
+        {tabId === "sky" && (
+          <CloudLayerEditor
+            mode={settings.cloudMode}
+            layers={displayLayers}
+            resolved={resolvedCloudSystem}
+            activeSliderId={activeSliderId}
+            onSliderDragStart={setActiveSliderId}
+            onModeChange={onCloudMode}
+            onLayerChange={onCloudLayerChange}
+          />
+        )}
       </div>
     </div>
   );

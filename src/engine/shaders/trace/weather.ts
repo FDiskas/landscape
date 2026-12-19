@@ -1,7 +1,8 @@
 /**
- * Shared spherical Earth coordinates, climate aridity, and unified planetary-to-local synoptic weather field.
- * Uses C-infinity analytic spherical Rossby waves for smooth hemisphere-correct cyclonic swirl (zero texel
- * step artifacts), combined with real Earth DEM geography and world-fixed local weather anchoring.
+ * Shared spherical Earth coordinates, climate aridity, and orbital synoptic weather modulation.
+ * Near the ground the unified 10-layer cloud uniforms drive exact local coverage and altitudes with zero
+ * redundant DEM fetches; in high flight and orbit this blends in planetary latitude belts, ITCZ,
+ * subtropical marine stratocumulus, and analytic C-infinity Rossby cyclones.
  */
 export const WEATHER = /* glsl */ `
 // ---------------------------------------------------------------- weather
@@ -113,35 +114,21 @@ float rossbyPressure(vec3 ecef,out vec3 gradTan){
 }
 
 /**
- * Local-to-planetary weather state at an ECEF direction:
- * - lowCover, midCover, highCover: per-layer cloudiness (0..1)
- * - convect: active convective storm/tower energy (0..1)
- * - front: frontal band organization (0..1)
- * - scud: ragged low sub-cloud fractus near storm cores (0..1)
- * - layerBias: stratiform sheet (1) vs broken cellular cumulus (0)
- * - darkness: storm-core optical depth and dark base intensity (0..1)
- * - swirlOffset: gentle synoptic ECEF tangent offset (keeps local puffs isotropic while curving planetary cyclones)
+ * Planetary weather envelope used smoothly above 24 km altitude (high flight -> orbital globe view).
+ * Near ground (orbitMix == 0) it returns neutral 1.0 cover multiplier and zero swirl so the 10 editable
+ * cloud layers behave with exact predictability and zero redundant DEM lookups.
  */
-struct WeatherState{
-  float lowCover;
-  float midCover;
-  float highCover;
-  float convect;
-  float front;
-  float scud;
-  float layerBias;
-  float darkness;
+struct OrbitalWeather{
+  float coverMod;
   vec3 swirlOffset;
 };
 
-/** Evaluates synoptic weather systems, latitude belts, marine stratocumulus, fronts, and local anchor at ecef. */
-WeatherState sampleWeather(vec3 ecef){
-  WeatherState w;
-  w.lowCover=0.;w.midCover=0.;w.highCover=0.;
-  w.convect=0.;w.front=0.;w.scud=0.;
-  w.layerBias=cloudLayer;w.darkness=cloudDark;
-  w.swirlOffset=vec3(0);
-  if(cloudGlobalCover<=.005)return w;
+OrbitalWeather sampleOrbitalWeather(vec3 ecef){
+  OrbitalWeather ow;
+  ow.coverMod=1.;
+  ow.swirlOffset=vec3(0);
+  float orbitMix=smoothstep(24.,120.,cameraAltitudeKm);
+  if(orbitMix<=.005)return ow;
 
   float sinLat=clamp(ecef.y,-1.,1.);
   float latRad=asin(sinLat);
@@ -153,166 +140,35 @@ WeatherState sampleWeather(vec3 ecef){
   vec2 demHere=textureLod(earthDemTex,demUv,0.).rg;
   float isSea=1.-smoothstep(-.02,.05,demHere.x);
 
-  // Latitude climate belts: cloudy ITCZ, clearer subtropical highs, active mid-latitude storm tracks.
   float itcz=exp(-pow((latDeg-3.5*sin(lonRad*2.+.4))/8.5,2.));
   float stormTrack=exp(-pow((absLat-50.)/16.,2.));
   float coriolis=sign(sinLat)*smoothstep(3.,20.,absLat);
 
-  // Marine stratocumulus off continental west coasts in subtropical eastern-boundary currents.
-  float marineSc=0.;
-  float subBand=smoothstep(8.,15.,absLat)*(1.-smoothstep(34.,42.,absLat));
-  if(isSea>.05&&subBand>.01){
-    float eEast1=textureLod(earthDemTex,vec2(fract(demUv.x+.018),demUv.y),0.).r;
-    float eEast2=textureLod(earthDemTex,vec2(fract(demUv.x+.042),demUv.y),0.).r;
-    float eWest=textureLod(earthDemTex,vec2(fract(demUv.x-.025),demUv.y),0.).r;
-    float landEast=smoothstep(.01,.20,max(eEast1,eEast2));
-    float openWest=1.-smoothstep(.01,.18,eWest);
-    marineSc=isSea*subBand*landEast*openWest;
-  }
-
-  float subtropDry=exp(-pow((absLat-26.)/9.0,2.))*(1.-marineSc);
+  float subtropDry=exp(-pow((absLat-26.)/9.0,2.));
   float arid=globeAridity(ecef,latDeg,lonDeg,demHere.x,demHere.y)*(1.-isSea);
 
-  // Zonal drift: westward trade winds in tropics, eastward westerlies in mid-latitudes.
   float zonalSpeed=mix(-.45,1.,smoothstep(18.,38.,absLat));
   vec3 drifted=spinY(ecef,-cloudTime*.000018*zonalSpeed);
-
-  // Smooth C-infinity Rossby cyclones and hemisphere-correct geostrophic swirl (CCW in NH, CW in SH around lows).
   vec3 gradP;
   float pWave=rossbyPressure(drifted,gradP);
   float gradMag=length(gradP);
-  // Cross(gradP, drifted) is CCW around low-pressure minima viewed from above; coriolis flips SH to CW.
   vec3 geoFlow=coriolis*cross(gradP,drifted);
   float cyclonic=smoothstep(.25,-.55,pWave)*(.35+.65*stormTrack);
-  float swirlAmp=(.044+.082*stormTrack)*(1.-.55*itcz);
-  vec3 macroSwirl=-geoFlow*swirlAmp-gradP*(.018*cyclonic);
+  float swirlAmp=(.042+.078*stormTrack)*(1.-.55*itcz);
+  vec3 macroSwirl=-geoFlow*swirlAmp-gradP*(.016*cyclonic);
   vec3 qEcef=normalize(drifted+macroSwirl);
 
-  // World-fixed local weather anchor at the chosen place (zero crawl/boil when moving the camera).
-  vec3 anchor=weatherAnchor;
-  float distToAnchorKm=length(ecef-anchor)*EARTH_RADIUS;
-  float localEnv=exp(-distToAnchorKm*distToAnchorKm/(2.*96.*96.));
-  float orbitRelax=1.-smoothstep(24.,150.,cameraAltitudeKm)*.94;
-  float localWeight=localEnv*orbitRelax;
+  float sysA=normWorley(textureLod(noiseTex,qEcef*2.4+cloudSeed*.23,0.).g);
+  float sysB=normWorley(textureLod(noiseTex,CLOUD_ROT3*(qEcef*6.4+vec3(.41,.17,.63))+cloudSeed*.37,0.).g);
+  float frontRibbon=smoothstep(1.0,2.5,gradMag)*smoothstep(.18,.72,sysA*.6+sysB*.4)*(.48+.52*stormTrack);
+  float lowPress=smoothstep(.35,-.52,pWave)*smoothstep(.20,.74,sysA*.62+sysB*.38);
+  float cycloneBands=sat(lowPress*.85+frontRibbon*.95);
+  float itczBands=itcz*smoothstep(.22,.72,sysA*.5+sysB*.5)*.95;
+  float drySuppress=(1.-.78*subtropDry)*(1.-.88*arid);
+  float planetField=sat(max(itczBands,cycloneBands*(.56+.44*stormTrack)*drySuppress));
 
-  // Coherent mesoscale storm system for Storm light: sweeping frontal deck + towering storm cores + clear post-frontal rifts.
-  float stormSystem=0.;
-  float stormDrySlot=0.;
-  float stormFrontBand=0.;
-  float stormCores=0.;
-  if(cloudStorm>.01&&distToAnchorKm<560.){
-    float seedAng=cloudSeed.x*TAU;
-    vec3 aT1,aT2;
-    sphereTangents(anchor,aT1,aT2);
-    vec3 vortexDir=normalize(cos(seedAng)*aT1+sin(seedAng)*aT2);
-    vec3 vortexCenter=normalize(anchor+vortexDir*(98./EARTH_RADIUS));
-    vec3 relV=ecef-vortexCenter;
-    vec3 relTan=relV-vortexCenter*dot(relV,vortexCenter);
-    float rKm=length(relTan)*EARTH_RADIUS;
-    float hemiSign=abs(coriolis)>.05?sign(coriolis):1.;
-    vec3 anchorRel=anchor-vortexCenter;
-    vec3 anchorTan=normalize(anchorRel-vortexCenter*dot(anchorRel,vortexCenter));
-    vec3 anchorPerp=normalize(cross(anchorTan,vortexCenter));
-    float ang=atan(dot(relTan,anchorPerp),dot(relTan,anchorTan));
-    float spiralPhase=ang*hemiSign-(rKm-98.)*.019;
-    // Broad sweeping curved frontal deck near anchor + distant secondary front 180..360 km out + clear dry slot channel!
-    float commaArm=smoothstep(-.28,.52,cos(spiralPhase))*exp(-pow((rKm-96.)/92.,2.));
-    float outerBand=smoothstep(-.05,.68,cos(spiralPhase*2.+.85))*smoothstep(115.,195.,rKm)*exp(-rKm/480.)*.90;
-    stormDrySlot=smoothstep(.16,.78,cos(spiralPhase+2.52))*smoothstep(26.,82.,distToAnchorKm)*exp(-distToAnchorKm/260.);
-    stormFrontBand=sat(commaArm*.96+outerBand);
-    // Distinct separated convective storm cells along the frontal crest so tall Cb domes burst above the broken deck.
-    float cellWave=sin(ang*4.4+rKm*.072+cloudSeed.y*6.)*.5+.5;
-    stormCores=sat(smoothstep(.24,.76,stormFrontBand)*smoothstep(.34,.82,cellWave));
-    stormSystem=sat(stormFrontBand*(1.-.84*stormDrySlot));
-  }
-
-  // Normalized 0..1 multi-scale synoptic & mesoscale weather fields on the swirled sphere.
-  float sysA=normWorley(textureLod(noiseTex,qEcef*2.2+cloudSeed*.23,0.).g);
-  float sysB=normWorley(textureLod(noiseTex,CLOUD_ROT3*(qEcef*6.2+vec3(.41,.17,.63))+cloudSeed*.37,0.).g);
-  float sysC=normWorley(textureLod(noiseTex,qEcef*16.+vec3(.13,.73,.29)-cloudSeed*.19,0.).g);
-  // Coherent 30..90 km cloud banks and decks (not tiny isolated dots!) with ragged clear channels between them.
-  float bankMask=smoothstep(.20,.78,sysA*.35+sysB*.45+sysC*.20);
-
-  // Cohesive swirling mid-latitude cyclones & sweeping curved fronts separated by crisp clear high-pressure ridges.
-  float frontRibbon=smoothstep(1.05,2.55,gradMag)*smoothstep(.18,.70,sysA*.60+sysB*.40)*(.48+.52*stormTrack);
-  float lowPress=smoothstep(.38,-.50,pWave);
-  float distantSystems=smoothstep(.44,.80,sysA*.50+sysB*.50)*(.38+.62*stormTrack)*.76;
-  float cycloneBands=sat(lowPress*.78*smoothstep(.18,.72,sysA*.65+sysB*.35)+frontRibbon*.92+distantSystems);
-
-  // Climate belts: bright ITCZ convection, cohesive silky marine Sc off west coasts, clear deserts & subtropical highs.
-  float itczClouds=itcz*smoothstep(.20,.70,sysA*.50+sysB*.50)*.94;
-  float marineDeck=marineSc*smoothstep(.22,.72,sysA*.55+sysB*.45)*.82;
-  float stormBeltClouds=cycloneBands*(.54+.46*stormTrack);
-  float drySuppress=(1.-.82*subtropDry)*(1.-.90*arid);
-  float globalScale=smoothstep(0.,.18,cloudGlobalCover)*mix(.58,1.32,cloudGlobalCover);
-  float planetBase=sat(max(max(itczClouds,marineDeck),stormBeltClouds*drySuppress)*globalScale);
-
-  // Local weather anchored to the Clouds slider: coherent banks & decks with dramatic breaks unless full overcast.
-  float fullOvercast=smoothstep(.95,1.,cloudGlobalCover);
-  float localTarget=sat(cloudGlobalCover*mix(.20,1.32,bankMask));
-  if(cloudStorm>.01){
-    // Storm preset builds sweeping frontal decks, towering convective cores, and clear dry-slot channels!
-    float stormLocal=sat(cloudGlobalCover*(.26+1.04*stormSystem)*(.46+.74*bankMask)*(1.-.82*stormDrySlot)+.36*frontRibbon);
-    localTarget=mix(localTarget,stormLocal,cloudStorm*(1.-fullOvercast));
-  }
-  localTarget=mix(localTarget,1.,max(fullOvercast,cloudSolid));
-
-  float weatherCover=mix(planetBase,localTarget,localWeight);
-  weatherCover=mix(weatherCover,1.,max(fullOvercast*localWeight,cloudSolid*(.35+.65*localWeight)));
-
-  // Active convective towers: storm cores, ITCZ, and cold fronts (localized so tall domes punch above surrounding decks).
-  float frontLine=sat(frontRibbon+stormFrontBand*cloudStorm*localWeight);
-  float convRaw=sat(
-    stormCores*cloudStorm*localWeight*1.28
-    +(cloudTower*.48+cloudAnvil*.50)*localWeight*smoothstep(.38,.80,sysB*.5+sysC*.5)
-    +itcz*.85*smoothstep(.34,.74,sysB)
-    +frontRibbon*.58*smoothstep(.38,.76,sysC)
-  );
-  convRaw*=(1.-.85*marineSc)*(1.-.72*arid*(1.-localWeight*.5));
-
-  float lowC=sat(max(weatherCover,marineDeck*globalScale));
-
-  // Mid layer (Ac/As): silky translucent frontal shields & flanking altocumulus bands with wide clear windows.
-  float midNoise=smoothstep(.26,.74,sysA*.45+sysB*.55);
-  float midAuto=sat((.56*frontLine+.52*stormFrontBand*cloudStorm+.32*planetBase)*midNoise*globalScale);
-  float midFromPreset=max(cloudMid.x,cloudMid.y);
-  float midC=mix(midAuto,max(midAuto,midFromPreset*smoothstep(.24,.74,sysB*.55+sysC*.45)*.86),localWeight);
-
-  // High layer (Ci/Cc/Cs): delicate sweeping upper-jet wisps and storm outflow streaks with clear sky between filaments.
-  float highNoise=smoothstep(.22,.74,sysA*.55+sysC*.45);
-  float outflow=sat(stormSystem*cloudStorm*1.12+itcz*.82+frontLine*.78)*highNoise;
-  float highFromPreset=max(cloudIce.x,max(cloudIce.y,cloudIce.z));
-  float highAuto=sat((.74*outflow+.46*highNoise*globalScale)*smoothstep(.04,.22,cloudGlobalCover));
-  float highC=mix(highAuto,max(highAuto,highFromPreset*(.48+.78*highNoise)),localWeight);
-
-  // Manual Cloud type override: cleanly isolate the chosen genus at every altitude.
-  if(cloudManual>.5){
-    float pat=smoothstep(.20,.80,sysA*.45+sysB*.35+sysC*.20);
-    float manualMod=mix(.26+1.15*pat,1.,max(fullOvercast,cloudSolid));
-    lowC=cloudCoverage>.001?sat(cloudCoverage*manualMod):0.;
-    midC=midFromPreset>.001?sat(midFromPreset*manualMod):0.;
-    highC=highFromPreset>.001?sat(highFromPreset*manualMod):0.;
-    convRaw=cloudAnvil>.5?sat(smoothstep(.30,.78,sysB*.55+sysC*.45)):cloudTower*smoothstep(.28,.78,sysB);
-  }
-
-  // Stratiform sheet vs cellular cumulus: sweeping frontal & marine banks stay cohesive while storm cores tower vertically!
-  float frontalDeck=sat(marineSc*.88+frontLine*.56+stormSystem*cloudStorm*.46+.22*isSea);
-  float localLayer=sat(mix(max(cloudLayer,frontalDeck*.62),frontalDeck,1.-localWeight*.65));
-  localLayer=mix(localLayer,.08,smoothstep(.46,.84,convRaw)*(1.-cloudSolid));
-  localLayer=mix(localLayer,1.,cloudSolid);
-
-  // Ragged low scud forms beneath active storm cores and moist fronts.
-  float scudField=sat((stormCores*cloudStorm*.95+frontLine*.50)*smoothstep(.20,.70,lowC))*(1.-cloudSolid)*(1.-cloudManual);
-
-  w.lowCover=lowC;
-  w.midCover=midC;
-  w.highCover=highC;
-  w.convect=convRaw;
-  w.front=frontLine;
-  w.scud=scudField;
-  w.layerBias=localLayer;
-  w.darkness=sat(max(cloudDark*localWeight*.88,convRaw*.82+frontLine*.42));
-  w.swirlOffset=macroSwirl*mix(.10,.88,smoothstep(18.,130.,cameraAltitudeKm));
-  return w;
+  ow.coverMod=mix(1.,planetField*1.45,orbitMix);
+  ow.swirlOffset=macroSwirl*orbitMix*.85;
+  return ow;
 }
 `;

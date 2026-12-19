@@ -31,13 +31,37 @@ const GALLERY_HEIGHT = 180;
 const GALLERY_SAMPLES = 6;
 const THUMB_LANDSCAPE: LandscapeId = "alpine";
 const THUMB_LIGHTING: LightingId = "golden";
+const THUMB_CACHE_KEY = "landscape-lab-thumbs-v3";
+
+function loadCachedThumbnails(): Thumbnails {
+  try {
+    const raw = localStorage.getItem(THUMB_CACHE_KEY);
+    if (!raw) return { landscapes: {}, lightings: {}, gallery: {} };
+    const parsed = JSON.parse(raw) as Partial<Thumbnails>;
+    return {
+      landscapes: parsed.landscapes ?? {},
+      lightings: parsed.lightings ?? {},
+      gallery: parsed.gallery ?? {},
+    };
+  } catch {
+    return { landscapes: {}, lightings: {}, gallery: {} };
+  }
+}
+
+function persistCachedThumbnails(next: Thumbnails): void {
+  try {
+    localStorage.setItem(THUMB_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage quota exceeded or unavailable; keep in-memory cache only.
+  }
+}
 
 function toDataUrl(image: ImageData): string {
   const canvas = document.createElement("canvas");
   canvas.width = image.width;
   canvas.height = image.height;
   canvas.getContext("2d")?.putImageData(image, 0, 0);
-  return canvas.toDataURL("image/jpeg", 0.86);
+  return canvas.toDataURL("image/jpeg", 0.84);
 }
 
 function lightingThumbnailSettings(id: LightingId): SceneSettings {
@@ -72,21 +96,29 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
- * Renders only the thumbnails currently needed on screen after the main view refines:
- * the two active dock previews when idle, and a picker's full list only when opened.
+ * Restores cached thumbnails immediately on reload (avoiding grey dock placeholders) and renders
+ * missing thumbnails lazily after the main view finishes refining without ever restarting refinement.
  */
 export function useThumbnails(controller: ViewportController | null, request: ThumbnailRequest): Thumbnails {
   const { mainRefined, category, activeLandscape, activeLighting } = request;
-  const [thumbnails, setThumbnails] = useState<Thumbnails>({ landscapes: {}, lightings: {}, gallery: {} });
+  const [thumbnails, setThumbnails] = useState<Thumbnails>(loadCachedThumbnails);
   const doneRef = useRef({
-    landscapes: new Set<LandscapeId>(),
-    lightings: new Set<LightingId>(),
-    gallery: new Set<string>(),
+    landscapes: new Set<LandscapeId>(Object.keys(thumbnails.landscapes) as LandscapeId[]),
+    lightings: new Set<LightingId>(Object.keys(thumbnails.lightings) as LightingId[]),
+    gallery: new Set<string>(Object.keys(thumbnails.gallery)),
   });
 
   useEffect(() => {
     if (!controller || !mainRefined) return;
     const abort = new AbortController();
+
+    function updateThumbnails(updater: (previous: Thumbnails) => Thumbnails): void {
+      setThumbnails((previous) => {
+        const next = updater(previous);
+        persistCachedThumbnails(next);
+        return next;
+      });
+    }
 
     async function renderLandscapeThumb(id: LandscapeId): Promise<void> {
       if (!controller || doneRef.current.landscapes.has(id)) return;
@@ -100,7 +132,7 @@ export function useThumbnails(controller: ViewportController | null, request: Th
       });
       if (abort.signal.aborted) return;
       doneRef.current.landscapes.add(id);
-      setThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
+      updateThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
     }
 
     async function renderLightingThumb(id: LightingId): Promise<void> {
@@ -115,7 +147,7 @@ export function useThumbnails(controller: ViewportController | null, request: Th
       });
       if (abort.signal.aborted) return;
       doneRef.current.lightings.add(id);
-      setThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
+      updateThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
     }
 
     (async () => {
@@ -126,7 +158,7 @@ export function useThumbnails(controller: ViewportController | null, request: Th
           const url = await renderGalleryThumbnail(controller, view, abort.signal);
           if (abort.signal.aborted) return;
           doneRef.current.gallery.add(id);
-          setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
+          updateThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
         }
       } else if (category === "landscape") {
         for (const id of LANDSCAPE_IDS) {

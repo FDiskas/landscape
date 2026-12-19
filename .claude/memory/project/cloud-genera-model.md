@@ -1,25 +1,27 @@
 ---
 name: cloud-genera-model
-description: The ten WMO cloud genera as a typed table (cloudGenera.ts), manual cloudType selection, volumetric shape/lighting upgrades, dome veils, and test traps
-keywords: [clouds, genera, cloudType, cirrus, cirrostratus, altocumulus, altostratus, nimbostratus, cumulonimbus, optical depth, sunDiffusion, ambientCut, dome veils, anvil, cloudSunAt]
-source: user cloud-physics tasks, 2026-12-18 (full render paths + Cloud type selector + lighting/shape realism)
+description: Unified 10-layer WMO cloud model (cloudLayers.ts), Auto weather generator, Auto-to-Manual copy, positive metres-ASL cloudHeight, and shader architecture
+keywords: [clouds, genera, cloudLayers, cloudMode, cirrus, cirrostratus, altocumulus, altostratus, nimbostratus, cumulonimbus, optical depth, sunDiffusion, ambientCut, anvil, cloudSunAt]
+source: user deploy-readiness cloud rewrite, 2026-12-19
 updated: 2026-12-19
 ---
 
 ### Rule / Fact
-- `src/engine/cloudGenera.ts` holds `CLOUD_GENERA` (altitude, extinction, thickness, cover range, `name`, `summary`), `SHELL_GENUS_PROFILES`, `resolveManualCloudShell`, `isCloudTypeSelection`, and `resolveCloudSky`. Tests: `cloudGenera.test.ts` (`bun test`, 38 tests).
-- Manual override: `SceneSettings.cloudType` (`"auto" | CloudGenusId`, persisted in URL hash `cloudType`, exposed in `Adjust -> Sky` as a grouped `<select>`). `"auto"` follows preset weather + sliders; picking a dome genus clears the low shell; picking a shell genus clears dome veils and uses `resolveManualCloudShell` for natural base/thickness.
-- Shell (volume) genera: Cu, Sc, St, Ns, Cb (`clouds.ts`). Wind shear tilts turrets downwind (`CLOUD_WIND_SHEAR_KM`) and pulls the Cb anvil downwind (`CLOUD_ANVIL_SHEAR_KM`). `cloudDetail` uses continuous non-inverting Worley carving (`CLOUD_BILLOW_KM = 1.25`, `CLOUD_WISP_KM = .42`) — never flip `mix(billow, 1.-billow, upper)` or a horizontal mid-cloud seam appears. Micro-erosion acts only inside `rimBand` to avoid edge stipple; virga is capped at `.65` with widened `baseFade` to prevent vertical icicles.
-- Cloud lighting (`clouds.ts`, `sky.ts`): `cloudSunAt(altitudeKm)` models altitude-dependent low-sun reddening and curved Earth shadow at negative sun elevation (hoisted at `cloudBase`/`cloudTop`). `sunOpticalDepth` runs `CLOUD_SUN_STEPS = 6` with one `cloudBody` call site (D3D compile rule); step `i == 0` adds billow self-shadowing. `traceClouds` uses 4-octave Mie-to-isotropic multiple scattering, sky ambient occlusion (`skyOcc`), and smooth `hg(mu, .91)` silver lining (avoid `hg(mu, .975)` — it adds sun-cone firefly noise).
-- Dome genera (`sky.ts` `skyVeils`): Ci (curved mare's-tail groups), Cc, Cs (dispersive 22° halo), Ac (directional sun-offset self-shading in `skyVeils` only, not `sunVeilDepth`), As. Opacity comes from zenith optical depth (`cloudConstants.ts`).
-- Ground light: `cloudShadow` multiplies by `exp(-sunVeilDepth())` (Cs, Ac, As only); `sunShadow()` fades terrain/tree shadows with `cloudSunDiffusion`; `overcastSky` scales by `1 - cloudAmbientCut`.
+- `src/engine/cloudLayers.ts` is the single source of truth for all 10 WMO cloud genera grouped by altitude band (`high`: Ci/Cc/Cs >= 6,000 m; `mid`: Ac/As >= 2,000 m; `low`: Cu/Sc/St/Ns/Cb >= 500 m ASL). Each layer stores `enabled`, `coverage`, `baseMeters`, `thicknessMeters`, `density`, `scale`, and `windDirectionDeg`.
+- `SceneSettings.cloudMode` (`"auto" | "manual"`), `cloudStorminess` (`0..1`), `cloudHeight` (positive metres ASL, `800..8000`, never negative; legacy km offsets auto-migrated via `normalizeCloudHeightMeters`), and `cloudLayers` (compact URL encoding `Ci:cov,base,thick,dens,scl,wind;...`).
+- `Auto` (`deriveAutoCloudLayers`) is a computed view of the same 10-layer model driven by location relief/elevation/aridity, latitude, season, solar elevation, lighting preset, global `clouds`, `cloudStorminess`, and `cloudHeight`. Switching `Auto -> Manual` copies `resolved.derivedCloudLayers` so the sky does not jump.
+- Global `clouds` scales every enabled layer's coverage proportionally through the calibrated `cloudCoverMask` (`clouds.ts`), so `0..1` has identical visual meaning across every genus (`0.01` sparse wisps, `0.5` ~50% sky coverage, `1.0` full overcast).
+- Global `cloudHeight` shifts all bands together while preserving vertical band separation and enforcing safe terrain clearance (`localPeakEstimateM + 550 m`) so clouds never sit below mountain peaks as a wall.
+- High ice layers (`Ci`, `Cc`, `Cs`) and mid layers (`Ac`, `As`) sample km-scale wind-aligned spherical coordinates (`windAlignedCoord`, 13–28 km tiles — never 455 km planetary Worley) with gentle post-scale warp so no giant peach ribbon or marbled swirls appear.
+- UI (`src/ui/CloudLayerEditor.tsx`): Auto/Manual switch, High/Mid/Low `<details>` accordions with vector genus icons, expandable per-layer controls, and `popover="hint"` info toggletips.
 
 ### Why
-- Inverting billow carve near `h = 0.1` flattened contrast into a horizontal seam on Golden hour / Afterglow puffs, and `CLOUD_BILLOW_KM = 1.9` with `* 2.2` clamping produced smooth loaves.
-- Rules from the user: high ice cloud never opaque or 100 % except Cs, cover decoupled from opacity, Cs direct light 85–95 % with sharp shadows, As diffuses, Ns and Cb leave 0–10 %, explicit `Cloud type` selector in `Adjust -> Sky`.
+- The prior `cloudGenera.ts` + `highLayerOpticalDepth` sampled `jetEcef * 14` (~455 km wavelength) with `ICE_SCATTER = 4.0`, producing one opaque peach ribbon across the sky at `clouds = 0.01..1.0`, while `cloudHeight` allowed negative values (`-1 km`) and `0.15 km` presets intersected peaks.
+- A single 10-layer uniform model (`cloudCi..cloudCb` + wind vectors) removes Auto-vs-Manual drift and guarantees Cirrus can never drop below 6,000 m ASL.
 
 ### How to apply
 - `patch` and `smooth` are reserved GLSL words. Never use backticks in GLSL comments.
-- Keep one `cloudBody` call site in `sunOpticalDepth` and keep `sunVeilDepth` free of extra offset taps for D3D/ANGLE shader link speed.
+- Keep one `cloudBody` call site in `sunOpticalDepth` and one `hazedVolume` call per sky pixel in `evaluateAllClouds` (calling `hazedVolume` 3x adds 60 extra `baseHeight` taps per sky pixel).
+- Keep `w1`/`w2` warp samples inside `if (cellKeep > .01)` in `evalAltocumulusTau` so `midLayerShadow` on terrain does not pay for unused cellular warp fetches.
 
 Related: [[cloud-model-and-costs]], [[shader-compile-time]]

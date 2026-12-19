@@ -93,6 +93,8 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
       lo=previous;hi=t;bisections=HIT_BISECTIONS;
       continue;
     }
+    // Beyond CANOPY_RANGE.y, if terrain clearance is steady (flat plain/valley, not a rising cliff), step faster safely.
+    float soilRate=(t>CANOPY_RANGE.y&&gaps.soil>.012&&gaps.soil>=lastGap*.86)?.74:.42;
     previous=t;
     lastGap=gap;
     // The heightfield and the plant bounds allow long strides; inside the bounds,
@@ -105,13 +107,13 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     float stride=.0004+t*.0016;
 #ifndef FOLIAGE_VOLUME
     float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(gaps.plant.x*.7,.00003+t*pixelAngle);
-    t+=min(max(gaps.soil*.42,stride),near);
+    t+=min(max(gaps.soil*soilRate,stride),near);
 #else
     PlantSample near=gaps.plants;
     float pixel=.00003+t*pixelAngle;
     float crown=near.crownGap>0.?max(near.crownGap*.7,pixel):foliageStep(t,i);
     float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(near.solid.x*.7,pixel),crown);
-    float ds=min(max(gaps.soil*.42,stride),reach);
+    float ds=min(max(gaps.soil*soilRate,stride),reach);
     addFoliage(plants.view,near.foliage,t,ds,(ro+rd*t).xz);
     if(hideBehindFoliage(plants.view)){
       hi=-1.;probe=beginProbe(plants,ro,rd,hi);
@@ -129,9 +131,10 @@ vec3 terrainNormal(vec2 xz,float t,vec3 nBase,float ground){
   if(detailFade(t)<=0.)return nBase;
   // Differences at the pixel footprint, but no finer than the smallest relief.
   float e=max(.00003,t*pixelAngle);
-  float d0=detailHeight(xz,ground,nBase,forestDensity(xz,ground,nBase.y),t);
-  float dx=detailHeight(xz+vec2(e,0),ground,nBase,forestDensity(xz+vec2(e,0),ground,nBase.y),t);
-  float dz=detailHeight(xz+vec2(0,e),ground,nBase,forestDensity(xz+vec2(0,e),ground,nBase.y),t);
+  bool hasCanopy=canopyFade(t)>0.;
+  float d0=detailHeight(xz,ground,nBase,hasCanopy?forestDensity(xz,ground,nBase.y):0.,t);
+  float dx=detailHeight(xz+vec2(e,0),ground,nBase,hasCanopy?forestDensity(xz+vec2(e,0),ground,nBase.y):0.,t);
+  float dz=detailHeight(xz+vec2(0,e),ground,nBase,hasCanopy?forestDensity(xz+vec2(0,e),ground,nBase.y):0.,t);
   vec3 g=nBase/nBase.y;
   return normalize(vec3(g.x-(dx-d0)/e,1.,g.z-(dz-d0)/e));
 }

@@ -5,6 +5,7 @@ float baseHeight(vec2 xz){return textureLod(heightTex,xz/tileSize,0.).r;}
 vec4 surfaceAt(vec2 xz){return textureLod(surfaceTex,xz/tileSize,0.);}
 vec3 bakedNormal(vec4 s){return vec3(s.x,sqrt(max(1.-dot(s.xy,s.xy),0.)),s.y);}
 float detailFade(float t){return 1.-smoothstep(DETAIL_NEAR,DETAIL_FAR,t);}
+float canopyFade(float t){return 1.-smoothstep(CANOPY_RANGE.x,CANOPY_RANGE.y,t);}
 
 /** Height (x) and drainage (y): cubic near the camera, where bilinear texels show as facets. */
 vec2 groundSample(vec2 xz,float t){
