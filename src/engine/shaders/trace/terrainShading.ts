@@ -183,26 +183,45 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
   if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
   float swardShade=1.;
-  // Close up, the sward is a layer of blades over dark soil; further out, its mean.
-  // Under trees the turf gives way to needle litter and moss: few blades grow in that shade.
+  // Close up, the sward is a layer of blades over dark soil; under trees the same slice march renders
+  // patchy shade-tolerant forest understory (fern fronds and bilberry tufts) over needle duff, with zero new march loops.
   float understorey=sat(woods*1.6);
-  float bladeView=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover)*landSurf.a*(1.-FLOOR_BLADE_LOSS*understorey);
+  vec3 floorCol=forestFloor(xz,fp,fine,woods);
+  float closeRange=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover);
+  float filteredLight=smoothstep(.15,.42,understorey)*(1.-smoothstep(.74,1.04,woods));
+  float fernPatch=closeRange>0.&&understorey>.15?smoothstep(.42,.70,detailNoise(xz,.016,.41,fp).g)*filteredLight:0.;
+  float bilberryPatch=closeRange>0.&&understorey>.15?smoothstep(.46,.74,detailNoise(xz,.009,.63,fp).b)*smoothstep(.18,.48,understorey)*(1.-smoothstep(.88,1.12,woods)):0.;
+  float understoryCover=sat(max(fernPatch*.95,bilberryPatch*.75));
+  float turfBladeView=closeRange*landSurf.a*(1.-FLOOR_BLADE_LOSS*understorey);
+  float understoryView=closeRange*understoryCover;
+  float bladeView=max(turfBladeView,understoryView);
+  float understoryShare=bladeView>0.?sat(understoryView/(bladeView+1e-4)):0.;
   float slant=max(dot(-rd,nBase),0.);
   float meanShade=mix(.92,.76,slant);
+  grass=mix(grass,floorCol,understorey*.9);
   if(bladeView>0.){
-    vec3 blade=grassBlades(p,rd,nBase,swardHeight(xz,ground,drainage,sward),sward.density);
+    float frondHeight=mix(.00042,.00095,fernPatch);
+    float layerHeight=mix(swardHeight(xz,ground,drainage,sward),frondHeight,understoryShare);
+    float layerDensity=mix(sward.density,mix(.68,.94,understoryCover),understoryShare);
+    vec3 blade=grassBlades(p,rd,nBase,layerHeight,layerDensity);
     float hit=step(.001,blade.x);
     vec3 straw=vec3(.17,.14,.075);
     // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
     // more toward the tips of dry clumps.
     vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z)*(.55+.9*sward.lit);
     // Harmonize close-up blade tint with the field parcel (wheat, hay, young crop, pasture) so blades match at handoff.
-    vec3 fieldTint=grass/max(swardAlbedo(sward,alpine,fine,broad),vec3(.02));
+    vec3 fieldTint=landSurf.rgb/max(swardAlbedo(sward,alpine,fine,broad),vec3(.02));
     struck*=clamp(fieldTint,vec3(.55),vec3(1.65));
     float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
     struck=mix(struck,straw*(.7+.6*blade.z),dead);
     if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground,drainage,woods)*.28)struck=petalField(xz,0.,fine);
-    vec3 bladeColor=mix(SOIL,struck,hit);
+    // Shade-tolerant fern fronds and bilberry leaves in filtered woodland light.
+    vec3 fernCol=mix(vec3(.034,.068,.020),vec3(.062,.094,.026),blade.y)*(.72+.56*blade.z);
+    vec3 bilberryCol=mix(vec3(.024,.046,.017),vec3(.042,.064,.022),blade.z);
+    vec3 understoryLeaf=mix(bilberryCol,fernCol,smoothstep(.15,.65,fernPatch));
+    struck=mix(struck,understoryLeaf,understoryShare);
+    vec3 baseDirt=mix(SOIL,floorCol,understorey);
+    vec3 bladeColor=mix(baseDirt,struck,hit);
     float bladeShade=mix(.54,mix(.48,1.,pow(blade.x,1.4)),hit);
     grass=mix(grass,bladeColor,bladeView);
     swardShade=mix(meanShade,bladeShade,bladeView);
@@ -213,7 +232,6 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   }else{
     swardShade=meanShade;
   }
-  grass=mix(grass,forestFloor(xz,fp,fine,woods),understorey*.9);
   // Shrubs too far to model feather forest edges and hedgerows into scrub instead of a hard dark strip.
   float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.68:0.;
   vec3 scrubCol=mix(vec3(.042,.060,.028),vec3(.066,.076,.036),fine.g);
@@ -275,32 +293,46 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 woodsColour=needles;
   float woodsAo=.82;
   if(distantWoods>.01){
-    // Beyond modelled crowns a forest reads as uneven sunlit tree canopies, gaps and deciduous/conifer stands,
-    // never a dark flat wall. Crown-scale texture and normal relief fade cleanly with footprint.
-    vec4 crowns=detailNoise(xz,.042,.5,fp);
-    vec4 subCrowns=detailNoise(xz,.016,.31,fp);
-    float crownResolve=1.-smoothstep(.005,.042,fp);
-    float crownHeight=crowns.b*.58+subCrowns.g*.42;
-    float clump=mix(.58,smoothstep(.18,.84,crownHeight),crownResolve);
+    // Footprint-filtered directional crown relief + clumped species stands (spruce, larch, broadleaf).
+    float crownTile=.022;
+    float crownResolve=resolvedAt(fp,crownTile);
+    vec4 crowns=detailNoise(xz,crownTile,.5,fp);
+    vec4 subCrowns=detailNoise(xz,.012,.31,fp);
+    float crownHeight=crowns.b*.64+subCrowns.g*.36;
+    float clump=mix(.56,smoothstep(.16,.84,crownHeight),crownResolve);
+
+    // One directional offset tap along sunDir.xz estimates sun-facing crown tops vs leeward self-shadowing.
+    float sunRelief=0.;
+    vec2 sunHoriz=sunDir.xz/max(length(sunDir.xz),.15);
+    float tapKm=.0075;
+    if(crownResolve>.02){
+      float crownSun=detailNoise(xz+sunHoriz*tapKm,crownTile,.5,fp).b*.64+subCrowns.r*.36;
+      sunRelief=clamp((crownHeight-crownSun)*3.4,-.65,.85)*crownResolve*smoothstep(.02,.22,sunDir.y);
+      if(detailed){
+        vec2 orthoHoriz=vec2(-sunHoriz.y,sunHoriz.x);
+        float crownOrtho=detailNoise(xz+orthoHoriz*tapKm,crownTile,.5,fp).b;
+        vec2 canopySlope=(sunHoriz*(crownSun-crownHeight)+orthoHoriz*(crownOrtho-crowns.b))*(1.45*crownResolve*distantWoods);
+        n=normalize(vec3(n.x-canopySlope.x*n.y,n.y,n.z-canopySlope.y*n.y));
+      }
+    }
+
+    // Coherent species patches: broadleaf in moist lower hollows, spruce on mid slopes, larch groups higher up.
+    vec4 standPatch=planarNoise(xz,.16,.71,fp);
     float bShare=broadleafShare(ground);
-    float leafy=sat(bShare*(.65+.55*smoothstep(.30,.72,fine.g)));
-    float birchLarch=smoothstep(.60,.82,crowns.r)*(.35+.45*bShare);
-    vec3 coniferCol=foliageColour(SPRUCE,fine.g);
+    float moistPocket=sat(drainage*1.4-convex*.5+.25);
+    float broadleafGroup=sat(bShare*smoothstep(.24,.72,standPatch.g*.72+moistPocket*.28));
+    float highElev=smoothstep(treeLine-.50,treeLine-.06,ground);
+    float larchGroup=smoothstep(.46,.78,standPatch.b+.24*highElev)*(1.-broadleafGroup*.82)*(.28+.72*highElev);
+    vec3 coniferCol=foliageColour(SPRUCE,crowns.r);
     vec3 broadCol=foliageColour(BROADLEAF,crowns.g);
-    vec3 warmCrown=foliageColour(LARCH,fine.b);
-    woodsColour=mix(coniferCol,broadCol,leafy);
-    woodsColour=mix(woodsColour,warmCrown,birchLarch*.42);
+    vec3 larchCol=foliageColour(LARCH,standPatch.r);
+    woodsColour=mix(coniferCol,broadCol,broadleafGroup);
+    woodsColour=mix(woodsColour,larchCol,larchGroup*.72);
     // Feathered young-tree/scrub rim along forest edges so edges never read as a dark wall.
     float edgeRim=smoothstep(.04,.35,distantWoods)*(1.-smoothstep(.35,.78,distantWoods));
     woodsColour=mix(woodsColour,vec3(.062,.082,.034),edgeRim*.42);
-    woodsColour*=(.74+.66*clump)*standTint(xz);
-    woodsAo*=mix(.92,.78+.38*clump,crownResolve);
-    // Subtle crown-top relief normal catches directional sunlight across mid-distance woods.
-    float normResolve=1.-smoothstep(.003,.022,fp);
-    if(normResolve>.05&&detailed){
-      vec2 canopySlope=reliefSlope(xz,.038,.5,fp,.18)*normResolve*distantWoods;
-      n=normalize(vec3(n.x-canopySlope.x*n.y,n.y,n.z-canopySlope.y*n.y));
-    }
+    woodsColour*=(.72+.62*clump)*(1.+sunRelief*.34)*standTint(xz);
+    woodsAo*=mix(.90,.74+.42*clump+sunRelief*.16,crownResolve);
   }
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);

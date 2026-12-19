@@ -25,8 +25,9 @@ float plantBounds(vec3 p,Plot plot){
         // A tree this far beyond the nearest bound so far cannot lower it.
         if((radial-MAX_BOUND_GIRTH)*.95>=bound)continue;
         vec3 traits=treeTraits(cell);
+        if(clearedForCamera(trunk,traits))continue;
         vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
-        if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
+        if(!drawnAsModel(foot,traits))continue;
         float height=treeHeight(r.x,presence,foot.y);
         float rise=p.y-foot.y;
         float species=treeSpecies(r.y,foot.y);
@@ -78,8 +79,8 @@ struct SceneGaps{float soil;vec4 plant;float bound;};
 struct SceneGaps{float soil;PlantSample plants;float bound;};
 #endif
 
-SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
-  float ground=groundHeight(p.xz,t);
+SceneGaps sceneGaps(vec3 p,float t,float exactWithin,bool needSoil){
+  float ground=needSoil?groundHeight(p.xz,t):baseHeight(p.xz);
 #ifndef FOLIAGE_VOLUME
   SceneGaps gaps=SceneGaps(p.y-ground,vec4(1e3,0,0,0),1e3);
 #else
@@ -89,13 +90,17 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin){
   vec3 normal=bakedNormal(surfaceAt(p.xz));
   bool nearModels=amongPlantModels(t);
   float mWoods=nearModels?modelledWoods(p,ground,normal.y):0.;
-  bool needCanopy=canopyFade(t)>0.;
-  float cover=(!needCanopy||(nearModels&&mWoods<=0.))?0.:forestDensity(p.xz,ground,normal.y);
+  bool needCanopy=needSoil&&canopyFade(t)>0.;
+  float cover=(!needCanopy&&(!nearModels||mWoods<=0.))?0.:forestDensity(p.xz,ground,normal.y);
   Plot plot=Plot(ground,normal,mWoods,cover);
-  float canopyCover=(exactWithin<1.&&gaps.soil>.044)?0.:plot.cover;
-  gaps.soil-=detailHeight(p.xz,ground,plot.normal,canopyCover,t);
+  if(needSoil){
+    float canopyCover=(exactWithin<1.&&gaps.soil>.044)?0.:plot.cover;
+    gaps.soil-=detailHeight(p.xz,ground,plot.normal,canopyCover,t);
+  }
   if(!nearModels)return gaps;
-  gaps.bound=plantBounds(p,plot);
+  // Hit and normal-tap probes always measure exact plants (ALWAYS_EXACT), so skip the unused plantBounds pass
+  // while keeping strictly one call site each for plantBounds and vegetation.
+  gaps.bound=exactWithin>=ALWAYS_EXACT?0.:plantBounds(p,plot);
 #ifndef FOLIAGE_VOLUME
   if(gaps.bound<=exactWithin)gaps.plant=vegetation(p,plot);
 #else

@@ -1,3 +1,13 @@
+import {
+  BROADLEAF_BOX_RADIUS,
+  CONIFER_BOX_RADIUS,
+  TREE_ATLAS_TILES,
+  TREE_SDF_RANGE,
+  TREE_TILE,
+  TREE_Y_MIN,
+  TREE_Y_SPAN,
+} from "../../treeAtlas";
+
 /** Tuning constants of terrain detail, trees, shrubs, grass, rock and the lake bed. */
 export const LAND_CONSTANTS = /* glsl */ `
 const float MAX_DIST=110.;
@@ -39,17 +49,22 @@ const float GROVE_KM=.055, TREELINE_STUNT=.55;
 const vec2 WIND_DIRECTION=vec2(.915,.407);
 const float WIND_SWAY=.03, GUST_RAD_PER_KM=12.;
 // How far a crown reaches sideways from its trunk, as a share of the tree's height (leaning trunk and crown noise included).
-const float BROADLEAF_REACH=.72, CONIFER_REACH=.36;
-// A broadleaf crown is this much fuller on its heavy side than on average; its limbs climb at this slope (rise over run of unit direction y).
-const float BROADLEAF_LOPSIDE=.16, LIMB_CLIMB=.75;
+const float BROADLEAF_REACH=.58, CONIFER_REACH=.36;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
-// Spruce branch tips sink this far (m) per metre of reach; larch branches lift.
-const float SPRUCE_DROOP=.42, LARCH_DROOP=-.12;
-// A conifer whorl is a star of branches: the sharpness of each branch's angular lobe, and how far the whorl reaches between two branches as a share of a branch's reach.
-const float BRANCH_SHARPNESS=1.7, BRANCH_GAP=.16;
-// Where the tip of a crown is thin, sky shows through holes in it: noise level above which foliage is missing, and the depth (m) of foliage the holes cut through.
-const float SKY_HOLE_LEVEL=.56, SKY_HOLE_DEPTH=.7;
+// Baked 3D tree archetype atlas layout (shared with treeAtlas.ts and bakeTree.ts).
+const float TREE_ATLAS_TILES_F=${TREE_ATLAS_TILES}.;
+const float TREE_SDF_RANGE_F=${TREE_SDF_RANGE};
+const float TREE_Y_MIN_F=${TREE_Y_MIN};
+const float TREE_Y_SPAN_F=${TREE_Y_SPAN};
+const float CONIFER_BOX_R_F=${CONIFER_BOX_RADIUS};
+const float BROADLEAF_BOX_R_F=${BROADLEAF_BOX_RADIUS};
+const float TREE_TILE_SPRUCE_A=${TREE_TILE.spruceA}.;
+const float TREE_TILE_SPRUCE_B=${TREE_TILE.spruceB}.;
+const float TREE_TILE_LARCH=${TREE_TILE.larch}.;
+const float TREE_TILE_BROAD_A=${TREE_TILE.broadleafA}.;
+const float TREE_TILE_BROAD_B=${TREE_TILE.broadleafB}.;
+const float TREE_TILE_SNAG=${TREE_TILE.snag}.;
 // Share of the woods' density that stands at the water's edge, and the height (km) above the water by which it is full.
 const float SHORE_DENSITY=.45, SHORE_WOODS_KM=.045;
 // How much sparser (stand threshold) a wooded flank is on its steepest ground.
@@ -60,9 +75,8 @@ const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
 const float SHRUB_SPAN=2.4, SHRUB_REACH=.0035;
 /** Size (km) of a shrub from its random: many small bushes and a few big ones. */
 float shrubSize(float r){return SHRUB_SIZE*(.35+1.1*r*r);}
-const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6.;
-// A conifer's trunk ends in a point at this share of the tree's height.
-const float CONIFER_TRUNK_TOP=.85;
+const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6., MAT_BARK_BROAD=7.;
+bool isWoodMaterial(float m){return m==MAT_BARK||m==MAT_BARK_BROAD||m==MAT_DEADWOOD;}
 #ifndef FOLIAGE_VOLUME
 const int MODEL_SHADOW_STEPS=10;
 #else
@@ -90,8 +104,6 @@ const int CANOPY_SHADOW_STEPS=4;
 const float CANOPY_SHADOW_STEP=.0048, CANOPY_SHADOW_SOFTNESS=.0024;
 const float FLOWER_TILE_KM=.045;
 // Share of the grass blades that is lost to the shade of woods at full cover.
-// How deep (m) the widest part of a trunk's flare lies below its foot.
-const float TRUNK_FLARE_DEPTH=2.5;
 const float FLOOR_BLADE_LOSS=.85;
 // Share of the sky's light that reaches the floor of dense woods.
 const float FLOOR_SHADE=.82;

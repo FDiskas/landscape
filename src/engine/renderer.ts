@@ -22,9 +22,11 @@ import {
   EROSION_SEED,
   EROSION_STEP,
 } from "./shaders/bake";
+import { BAKE_TREE_VOLUME } from "./shaders/bakeTree";
 import { FINISH } from "./shaders/finish";
 import { traceShader } from "./shaders/trace";
 import { TerrainBake, type TerrainPrograms } from "./terrainBake";
+import { bakeTreeVolume, type TreeVolumeAtlas } from "./treeTextures";
 
 /** Ping-pong index: the texture a given sample writes. */
 const slot = (sample: number) => (sample % 2) as 0 | 1;
@@ -41,6 +43,7 @@ const STILL_DETAIL_MIN_EDGE = 3840;
 
 interface Programs extends TerrainPrograms {
   readonly noise: ShaderProgram;
+  readonly tree: ShaderProgram;
   readonly finish: ShaderProgram;
 }
 
@@ -56,6 +59,7 @@ export class LandscapeRenderer {
   private readonly terrain: TerrainBake;
   private readonly targets: AccumulationTargets;
   private readonly noiseVolume: WebGLTexture;
+  private readonly treeVolume: TreeVolumeAtlas;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
   private readonly starMap: StarMapLoader;
@@ -82,10 +86,12 @@ export class LandscapeRenderer {
       shadow: createProgram(gl, BAKE_SHADOW, "Shadow"),
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
       noise: createProgram(gl, BAKE_NOISE_VOLUME, "Noise"),
+      tree: createProgram(gl, BAKE_TREE_VOLUME, "Tree volume"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
     this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
+    this.treeVolume = bakeTreeVolume(gl, this.programs.tree, this.capabilities.deviceClass);
     this.terrain = new TerrainBake(gl, {
       surfaceFormat: this.capabilities.surfaceFormat,
       programs: this.programs,
@@ -254,6 +260,12 @@ export class LandscapeRenderer {
       shadowTex: UNIT.shadow,
       valleyFloorTex: UNIT.valleyFloor,
       noiseTex: UNIT.noise,
+      treeTex: UNIT.tree,
+      treeTileSize: [
+        this.treeVolume.dimensions.tileWidth,
+        this.treeVolume.dimensions.tileHeight,
+        this.treeVolume.dimensions.tileDepth,
+      ],
       blueNoiseTex: UNIT.blueNoise,
       earthDemTex: UNIT.earthDem,
       starMapTex: UNIT.starMap,
@@ -360,6 +372,7 @@ export class LandscapeRenderer {
     const gl = this.gl;
     this.terrain.bindTextures();
     bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
+    bindTexture(gl, UNIT.tree, gl.TEXTURE_3D, this.treeVolume.texture);
     bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
     bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
     bindTexture(gl, UNIT.starMap, gl.TEXTURE_CUBE_MAP, this.starMap.state.texture);

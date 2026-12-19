@@ -67,9 +67,11 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     if(detailed){
       // The hit and its normal taps measure the plants exactly, as their surface
       // must be continuous; the march and the shadow trust the bounds when far.
+      // Normal taps and shadow steps never inspect gaps.soil, so skip detailHeight there.
       bool shadowStep=probing&&isShadowStep(probe);
       float exactWithin=!probing?PLANT_BOUND_MARGIN:shadowStep?shadowExactWithin(plants):ALWAYS_EXACT;
-      gaps=sceneGaps(pFlat,shadowStep?0.:s,exactWithin);
+      bool needSoil=!probing||probe==0;
+      gaps=sceneGaps(pFlat,shadowStep?0.:s,exactWithin,needSoil);
     }
     if(probing){
       if(!addProbeSample(plants,probe,gaps))break;
@@ -106,13 +108,15 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
 #endif
     float stride=.0004+t*.0016;
 #ifndef FOLIAGE_VOLUME
-    float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(gaps.plant.x*.7,.00003+t*pixelAngle);
+    float plantStep=gaps.plant.x*(isPlantSurface(gaps.plant)?.78:.9);
+    float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(plantStep,.00003+t*pixelAngle);
     t+=min(max(gaps.soil*soilRate,stride),near);
 #else
     PlantSample near=gaps.plants;
     float pixel=.00003+t*pixelAngle;
-    float crown=near.crownGap>0.?max(near.crownGap*.7,pixel):foliageStep(t,i);
-    float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(near.solid.x*.7,pixel),crown);
+    float crown=near.crownGap>0.?max(near.crownGap*.82,pixel):foliageStep(t,i);
+    float solidStep=near.solid.x*(isPlantSurface(near.solid)?.78:.9);
+    float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(solidStep,pixel),crown);
     float ds=min(max(gaps.soil*soilRate,stride),reach);
     addFoliage(plants.view,near.foliage,t,ds,(ro+rd*t).xz);
     if(hideBehindFoliage(plants.view)){
@@ -131,7 +135,8 @@ vec3 terrainNormal(vec2 xz,float t,vec3 nBase,float ground){
   if(detailFade(t)<=0.)return nBase;
   // Differences at the pixel footprint, but no finer than the smallest relief.
   float e=max(.00003,t*pixelAngle);
-  bool hasCanopy=canopyFade(t)>0.;
+  // Inside model-only range treeCanopy always returns 0, so skip 3 redundant forestDensity evaluations.
+  bool hasCanopy=canopyFade(t)>0.&&t>=TREE_MODEL_RANGE.x-TREE_CELL*2.5;
   float d0=detailHeight(xz,ground,nBase,hasCanopy?forestDensity(xz,ground,nBase.y):0.,t);
   float dx=detailHeight(xz+vec2(e,0),ground,nBase,hasCanopy?forestDensity(xz+vec2(e,0),ground,nBase.y):0.,t);
   float dz=detailHeight(xz+vec2(0,e),ground,nBase,hasCanopy?forestDensity(xz+vec2(0,e),ground,nBase.y):0.,t);
