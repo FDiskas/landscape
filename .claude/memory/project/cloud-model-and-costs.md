@@ -3,23 +3,19 @@ name: cloud-model-and-costs
 description: How the cloud layer is built now (base height, type per preset and per Fog value, sheets vs puffs, cirrus streaks, lighting, evolution), what it cost, what was rejected, how clouds were timed on this Mac
 keywords: [clouds, cloudBody, traceClouds, base height, dew spread, cloudType, powder, streets, evolution, performance, probe]
 source: user cloud task, 2026-12-18 (clouds against nature rules)
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 ### Rule / Fact
-- Cloud code is in `src/engine/shaders/trace/clouds.ts` (`cloudBody`, `cloudDetail`, `traceClouds`, `sunOpticalDepth`); `cloudShadow` is in `cloudShade.ts`; the cloud constants are in `cloudConstants.ts`. Layer height is in `src/engine/frameUniforms.ts` `cloudLayerUniforms`.
-- Cloud weather = `cloudWeather(preset.cloudType, settings.fog)` in settings.ts. Preset `dewSpread`, `tower` (0 humilis, 1 congestus), `layer` (0 cumulus, .6 stratocumulus, 1 stratus), `dark`. Fog value is air at its dew point: `smoothstep(.25, 1.1, fog)` pushes `layer` up (max with the preset), `tower` to 0, dewSpread to 1.5 (low base), bases grey (dark >= .55). So high Fog = stratus whatever the Cloud slider says; the slider only sets amount.
-- Shell depth per weather (not fixed): sheet 0.8 km, puffs 2.0 + 0.6*tower km. Base = `min(old height, max(valley floor + dewSpread*125 m, share*peak))`, share .72 for cumulus, .6 for sheets, + the Cloud height slider.
-- Shader (`cloudBody`, `cloudDetail`, uniform `cloudLayer`): layer mixes the coverage map (few gaps), a broad soft `sheet` body in place of isolated puffs, a deeper top (.5 of shell, swelling), softer carve and rim. Presets: dawn .65, golden .55, bluehour .5, sunset .35, night .3, others 0; morning/noon tower .15 (humilis).
-- Cirrus is a sky-dome veil (`cirrusDepth` in `skyVeils`, sky.ts): streaks along the wind, 4x narrower across it, warped into hooks. The ten-genus model is in [[cloud-genera-model]].
-- Weather map: `local` noise is stretched 2.2x along the wind (streets). Tops come from the map and `cloudTower`; the base stays level (offset 40 m).
-- Light: powder (darkens thin sun-facing edges), multiple scatter paler than the beam, blue-grey cool fill in the lowest 22 % of the layer.
-- Shape evolves with `cloudEvolve` (km of vertical noise slide per second of animation); at time 0 it is a no-op, so stills are unchanged.
-- Form follows sky cover (resolved in `resolveCloudSky`, cloudGenera.ts, into the `cloudLayer`, `cloudDark`, `cloudTowerShift` uniforms; `cloudHumidity` is in `trace/sky.ts`): cover < .3 small broken puffs, .4-.6 taller sculpted, > .7 deck with dark thick bases. Humidity = Haze above 1 and Fog; it lowers and softens the base and adds forward aerosol glow.
-- Base: rises `CLOUD_BASE_RISE` of the shell so virga columns (`CLOUD_VIRGA_KM` streak noise, only in the base slab) can hang to the shell floor; undulates at three scales; ridges below lift it. Terrain: `cloudClearance` thins cloud near ground and walls; the 3 extra wall taps run only for the primary march (footprint < `CLOUD_WALL_FOOTPRINT_KM`), not the light march or shadows.
-- Edges: `cloudDetail` subtracts a .15 km octave near the boundary (fades out by 8 m footprint). `cloudShadow` uses `cloudShadowDensity` (billow-bitten edges, .12 km footprint), not `cloudCoarse`.
-- Light: stronger powder (`1-exp(-7d)`, .75), cavity contrast, slate fill from `overcastSky` halved with `skyLight`, water-tinted bounce near lakes, silver lining from `hg(mu,.93)` grows at low sun.
-- Measured (A/B, 1600x900 highlands, median ms): +3 to +15 % per sample; luma morning -4 %, dawn -4 %, golden -4 %, storm -3 %, summer +2 %, fog-high +13 % (deck is more continuous). An `overcastSky` fill at full strength made decks brighter: it can reach 2x `skyLight`.
+- Unified three-layer spherical cloud system (`weather.ts`, `clouds.ts`, `cloudShade.ts`, `cloudConstants.ts`, `frameUniforms.ts`): low/convective volume (`[cloudBase, cloudTop]`), mid shell (`cloudMidAltKm`, Ac/As), and high shell (`cloudHighAltKm`, Ci/Cc/Cs), depth-sorted front-to-back in `compositeAllClouds` from ground to orbit with no local/orbital switch.
+- `weather.ts` (`sampleWeather`) drives latitude belts (ITCZ, subtropical highs, mid-latitude storm tracks), DEM west-coast marine stratocumulus, arid-land suppression, C-infinity analytic Rossby cyclones (CCW in NH via `cross(gradP, ecef)`, CW in SH via `coriolis`), and a world-fixed `weatherAnchor` ECEF local bias (preserved across flight recentering in `viewport.ts` so moving the camera never crawls or pops clouds).
+- Non-repeating coordinates and distance merging: `cloudBody` and `cloudDetail` use orthogonally rotated (`CLOUD_ROT3`), decorrelated isotropic warps (`isotropicWarp` from separate rotated `.g` samples) and fade billow/wisp/micro octaves by pixel footprint into their statistical mean, handing over to synoptic macro bands in orbit.
+- Orbital step cap: in `traceLowClouds`, cap `ds` with `min(baseDs, max(shellSpan / 8, 0.14))` above 20 km altitude so 2–7 km shells are never skipped at 6,500 km distance.
+- Cross-layer shadows: `highLayerShadow` shades mid/low/ground; `midLayerShadow` shades low clouds and ground; `cloudShadow` reuses one `sampleWeather` call for local terrain, water, fog, and orbital globe.
+- Measured (Highlands storm 9.78 km repro, Mac Metal, 1px canvas readPixels median): desktop 1440x900 68.9 ms -> 63.8 ms (-7.4%); phone 390x844 DPR 2 64.2 ms -> 54.8 ms (-14.6%).
+- Early-out cloud occlusion (`frame.ts`, `globe.ts`): when `eyeAlt > max(cloudTop, maxHeight) + 0.4` and `cloudBase > maxHeight + 0.15`, `renderLocalView` evaluates `evaluateAllClouds` in stage 0 of a 2-stage single-call-site loop and skips terrain, water, globe, and fog when `cloud.a <= CLOUD_OPAQUE`. `cloudBody` exports `macroWarpOut` so `cloudDetail` reuses it without 2 extra 3D texture taps.
+- Cloud weather = `cloudWeather(preset.cloudType, settings.fog)` in settings.ts; `storm` preset enables cirrus outflow (`0.45`) and flanking altocumulus alongside localized Cb storm towers and downwind anvils (only atop active convective cores, never a flat sky blanket).
+- Layer altitudes (`cloudLayerUniforms` in `frameUniforms.ts`): `cloudBase >= terrainAnchor + 0.35 km`, `cloudTop <= 13.5 km`, mid and high shells stay separated across `cloudHeight` `-1..4 km`.
 
 ### Why
 - Bases at 0.4 and 0.6 of the peak height filled the sky with a dark lid and moved landing/alpine brightness by -15 %/+14 %. 0.72 (about 0.45 km lower than before) was kept; landing still reads -7 %, because the flat bases are darker.
@@ -32,8 +28,11 @@ updated: 2026-12-18
 - Rejected (no gain, A/B 2 rounds x 5 scenes, -2.4 % to +2.2 %): skipping the empty air above each column's cloud top, and a 6-step sun light march. The cost is in the dense steps and the light march, not in empty air.
 
 ### How to apply
-- Time with a headless Chrome CDP script (load the hash, wait for main[data-refined=true]): read back 1 px of the float target with `readPixels(..., FLOAT)` after every trace `drawArrays`; `finish()` and default-framebuffer reads do not wait on Metal. Use the first 40 draws, median.
-- Probe builds: `bun build --define:IDENT` does not substitute plain identifiers; `process.env` is undefined in the browser. Patch the bundle with sed instead. Never start a test server with `| head`: the pipe closes and kills it.
+- Never finite-difference a trilinear 3D texture (`noiseTex`) to warp coordinates: piecewise-constant gradients stamp rectangular tile blocks. Use analytic derivatives (`rossbyPressure`) instead.
+- Never use a single `noiseTex` sample's `.rgb` as a 3D warp vector: `R/G/B` are positively correlated Worley/Perlin densities that shear clouds diagonally along `(1,1,1)`. Use decorrelated `.g` samples from rotated octaves (`isotropicWarp`) and `normWorley` to center `noiseTex.g` (~0.48) into `0..1`.
+- Never cache an absolute swirled ECEF position across ray steps (it smears clouds along rays); cache only the slow synoptic tangent `swirlOffset` and apply it to each step's exact `ecefHere`.
+- Avoid divergent step-back `continue` branches inside `traceLowClouds` (added +12 ms on Metal).
+- Time with headless Chrome CDP (`<main data-refined="true">`) using 1 px canvas `readPixels` after fullscreen resolve draws.
 - Backticks inside GLSL comments break the TS template literal.
 
 Related: [[footprint-lod-audit]], [[renderer-gotchas]]

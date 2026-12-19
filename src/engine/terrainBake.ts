@@ -25,6 +25,7 @@ export interface TerrainBakeConfig {
   readonly surfaceFormat: number;
   readonly programs: TerrainPrograms;
   readonly earthDemTexture: WebGLTexture;
+  readonly noiseVolume: WebGLTexture;
 }
 
 /**
@@ -60,7 +61,7 @@ export class TerrainBake {
       shadow: createFramebuffer(gl, this.shadow),
       probe: createFramebuffer(gl, probe),
     };
-    this.heightfield = new HeightfieldBake(gl, config.programs, config.earthDemTexture);
+    this.heightfield = new HeightfieldBake(gl, config.programs, config.earthDemTexture, config.noiseVolume);
   }
 
   /** Height (km) of the highest peak. */

@@ -1,3 +1,4 @@
+import { NOISE_TILE_KM } from "./bakeLayout";
 import {
   LANDSCAPES,
   LIGHTING,
@@ -9,7 +10,7 @@ import {
 } from "./catalog";
 import { CUMULONIMBUS_SHELL_KM, resolveCloudSky, resolveManualCloudShell, type CloudTypeSelection } from "./cloudGenera";
 import { resolveEarthBiome } from "./earthBiome";
-import { enuFrameAt, type EarthLocation } from "./earthDem";
+import { enuFrameAt, worldTileOrigin, type EarthLocation } from "./earthDem";
 import type { UniformValues } from "./gl";
 import { mix, smoothstep } from "./mathUtil";
 
@@ -177,40 +178,94 @@ export function rigAtElevation(rig: LightingRig, elevation: number): LightingRig
   };
 }
 
-const NEUTRAL_ADJUSTMENTS = {
-  relief: 1, erosion: 1, water: 0, snow: 1, greenery: 1, forest: 1, flowers: 1,
-  ripples: 0.3, haze: 1, fogHeight: 0.15, cloudHeight: 0, contrast: 0.12, saturation: 1.05, warmth: 0, bloom: 1, grain: 0.3, vignette: 0.35,
+const TERRAIN_DEFAULTS = {
+  relief: 1,
+  erosion: 1,
+  water: 0,
+  ripples: 0.3,
 } as const;
 
-const LANDSCAPE_DEFAULTS = {
-  relief: NEUTRAL_ADJUSTMENTS.relief,
-  erosion: NEUTRAL_ADJUSTMENTS.erosion,
-  water: NEUTRAL_ADJUSTMENTS.water,
-  snow: NEUTRAL_ADJUSTMENTS.snow,
-  greenery: NEUTRAL_ADJUSTMENTS.greenery,
-  forest: NEUTRAL_ADJUSTMENTS.forest,
-  flowers: NEUTRAL_ADJUSTMENTS.flowers,
-  ripples: NEUTRAL_ADJUSTMENTS.ripples,
+const NATURE_DEFAULTS = {
+  greenery: 1,
+  forest: 1,
+  flowers: 1,
+  snow: 1,
+  crowns: "solid" as CrownModel,
 } as const;
 
-const DEFAULT_SEED = 7;
+const SKY_NEUTRAL_DEFAULTS = {
+  cloudType: "auto" as CloudTypeSelection,
+  cloudHeight: 0,
+  haze: 1,
+  fogHeight: 0.15,
+} as const;
+
+const FILM_NEUTRAL_DEFAULTS = {
+  contrast: 0.12,
+  saturation: 1.05,
+  warmth: 0,
+  bloom: 1,
+  grain: 0.3,
+  vignette: 0.35,
+} as const;
+
+const GRADE_ONLY_KEYS: ReadonlySet<keyof SceneSettings> = new Set([
+  "exposure",
+  "contrast",
+  "saturation",
+  "warmth",
+  "bloom",
+  "grain",
+  "vignette",
+]);
+
+export const DEFAULT_SEED = 7;
 const MAX_SEED = 99999;
 
 export function lightingDefaults(id: LightingId) {
   const rig = LIGHTING[id];
-  return { lighting: id, bearing: rig.bearing, elevation: rig.elevation, clouds: rig.clouds, fog: rig.fog, exposure: rig.exposure };
+  return {
+    lighting: id,
+    bearing: rig.bearing,
+    elevation: rig.elevation,
+    clouds: rig.clouds,
+    fog: rig.fog,
+    exposure: rig.exposure,
+    ...SKY_NEUTRAL_DEFAULTS,
+    ...FILM_NEUTRAL_DEFAULTS,
+  };
 }
 
 export function defaultSettings(landscape: LandscapeId = "alpine", lighting: LightingId = "golden"): SceneSettings {
-  return { landscape, seed: DEFAULT_SEED, crowns: "solid", cloudType: "auto", ...NEUTRAL_ADJUSTMENTS, ...lightingDefaults(lighting) };
+  return { landscape, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS, ...lightingDefaults(lighting) };
 }
 
 export function withLandscape(settings: SceneSettings, id: LandscapeId): SceneSettings {
-  return { ...settings, landscape: id, ...LANDSCAPE_DEFAULTS };
+  return { ...settings, landscape: id, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS };
 }
 
 export function withLighting(settings: SceneSettings, id: LightingId): SceneSettings {
   return { ...settings, ...lightingDefaults(id) };
+}
+
+export function areSettingsEqual(first: SceneSettings, second: SceneSettings): boolean {
+  if (first === second) return true;
+  for (const key of Object.keys(first) as (keyof SceneSettings)[]) {
+    if (first[key] !== second[key]) return false;
+  }
+  return true;
+}
+
+/** True when only Film post-processing fields changed, so accumulated 3D samples stay valid. */
+export function isGradeOnlyChange(previous: SceneSettings, next: SceneSettings): boolean {
+  if (previous === next) return false;
+  let gradeChanged = false;
+  for (const key of Object.keys(next) as (keyof SceneSettings)[]) {
+    if (previous[key] === next[key]) continue;
+    if (!GRADE_ONLY_KEYS.has(key)) return false;
+    gradeChanged = true;
+  }
+  return gradeChanged;
 }
 
 export function randomSeed(): number {
@@ -260,6 +315,8 @@ export interface ResolvedScene {
   readonly cloudPeakShare: number;
   /** Offset (km) of the cloud field: each seed has its own sky. */
   readonly cloudShift: readonly [number, number];
+  /** World-fixed ECEF direction of the chosen place anchoring local weather systems. */
+  readonly weatherAnchor: Vec3;
   readonly shading: UniformValues;
   readonly grade: UniformValues;
 }
@@ -379,7 +436,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     : 0;
   const hasValleyLake =
     presetBasinStrength > 0.15 && (settings.landscape === "alpine" || settings.landscape === "highlands");
-  const valleyLakeFloorKm = Math.max(earth.patchMinElevationKm + VALLEY_LAKE_LIFT_KM, earth.elevationKm - 0.55);
+  const valleyLakeFloorKm = earth.patchMinElevationKm + VALLEY_LAKE_LIFT_KM;
   const baseWaterLevelKm = localBaseWaterLevelKm({
     earth,
     aridity: biome.aridity,
@@ -393,9 +450,10 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   const waterLevel = baseWaterLevelKm + waterOffsetKm;
   const seaLevel = waterOffsetKm;
   const sunDir = sunDirection(settings.bearing, settings.elevation);
-  const originLat = Number(earth.latDeg.toFixed(4));
-  const originLon = Number(earth.lonDeg.toFixed(4));
-  const enu = enuFrameAt(originLat, originLon);
+  const enu = enuFrameAt(earth.latDeg, earth.lonDeg);
+  const tileOrigin = worldTileOrigin(enu, NOISE_TILE_KM);
+  const originLat = Number(earth.latDeg.toFixed(6));
+  const originLon = Number(earth.lonDeg.toFixed(6));
   const effectiveTerrace = Math.max(land.shape.terrace, biome.strataStrength * 0.72);
   const terrain: UniformValues = {
     baseCells: land.shape.baseCells,
@@ -417,6 +475,8 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     earthEast: enu.east,
     earthUp: enu.up,
     earthNorth: enu.north,
+    worldTileCell: tileOrigin.cell,
+    worldTileFrac: tileOrigin.frac,
     baseWaterLevelKm,
     isOcean: isCoastalWater ? 1 : 0,
     hasLake: earth.lakeElevationKm !== null ? 1 : 0,
@@ -424,6 +484,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     duneStrength: biome.duneStrength,
     strataStrength: biome.strataStrength,
     fjordStrength: effectiveFjord,
+    fjordPreset: settings.landscape === "fjord" ? 1 : 0,
     canyonStrength: effectiveCanyon,
     presetBasinStrength,
     hasValleyLake: hasValleyLake ? 1 : 0,
@@ -476,6 +537,18 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     selected: settings.cloudType,
   });
   const manualShell = resolveManualCloudShell(settings.cloudType);
+  const cloudManual = settings.cloudType === "auto" ? 0 : 1;
+  const cloudStorm =
+    settings.cloudType === "auto"
+      ? smoothstep(0.55, 0.92, weather.tower) * smoothstep(0.55, 0.95, weather.dark)
+      : settings.cloudType === "cumulonimbus"
+        ? 1
+        : 0;
+  const cloudSeed: Vec3 = [
+    ((settings.seed * 0.6180339887) % 1 + 1) % 1,
+    ((settings.seed * 0.3819660113) % 1 + 1) % 1,
+    ((settings.seed * 0.7548776662) % 1 + 1) % 1,
+  ];
   return {
     terrainKey,
     crowns: settings.crowns,
@@ -495,6 +568,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     cloudThicknessKm: manualShell ? manualShell.thicknessKm : mix(weather.thicknessKm, CUMULONIMBUS_SHELL_KM, sky.low.cumulonimbus),
     cloudPeakShare: manualShell ? manualShell.peakShare : weather.peakShare,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
+    weatherAnchor: enu.up,
     shading: {
       sunDir,
       sunColor: rig.direct,
@@ -531,6 +605,10 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
       cloudCoverage: sky.low.coverage,
+      cloudGlobalCover: settings.clouds,
+      cloudStorm,
+      cloudManual,
+      cloudSeed,
       cloudTower: sky.low.tower,
       cloudTowerShift: sky.low.towerShift,
       cloudLayer: sky.low.layer,

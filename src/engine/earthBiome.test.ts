@@ -135,25 +135,33 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
     expect(sossus.waterLevel).toBeLessThan(sossus.earth.patchMinElevationKm - 0.1);
   });
 
-  test("withLandscape resets terrain and nature adjustments without changing lighting or seed", () => {
+  test("withLandscape resets seed, terrain, and nature adjustments without changing lighting", () => {
     const customized = {
       ...defaultSettings("alpine", "sunset"),
       seed: 4242,
+      crowns: "volume" as const,
       water: 1.2,
       snow: 1.8,
       greenery: 0.3,
       forest: 1.9,
+      flowers: 1.8,
       relief: 1.7,
+      erosion: 2.2,
+      ripples: 0.9,
     };
     const switched = withLandscape(customized, "highlands");
     expect(switched.landscape).toBe("highlands");
+    expect(switched.seed).toBe(7);
+    expect(switched.crowns).toBe("solid");
     expect(switched.water).toBe(0);
     expect(switched.snow).toBe(1);
     expect(switched.greenery).toBe(1);
     expect(switched.forest).toBe(1);
+    expect(switched.flowers).toBe(1);
     expect(switched.relief).toBe(1);
+    expect(switched.erosion).toBe(1);
+    expect(switched.ripples).toBe(0.3);
     expect(switched.lighting).toBe("sunset");
-    expect(switched.seed).toBe(4242);
   });
 
   test("applies distinct snow line and rock tint per landscape preset", () => {
@@ -175,6 +183,28 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
       1.8,
     );
     expect(Number(clouds.cloudBase)).toBeGreaterThan(milford.elevationKm + 0.3);
+  });
+
+  test("keeps low, mid, and high cloud layers separated and terrain-safe at extreme Cloud height bounds", () => {
+    const scotland = sampleEarthLocation(dem, 56.68, -5);
+    const lowScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: -1 }, scotland);
+    const highScene = resolveScene({ ...defaultSettings("highlands", "storm"), cloudHeight: 4 }, scotland);
+    const lowClouds = cloudLayerUniforms(
+      { scene: lowScene, camera: { x: 0, z: -4, altitude: 9.8, yaw: 0, pitch: -0.3, fov: 52 }, time: 0 },
+      1.5,
+    );
+    const highClouds = cloudLayerUniforms(
+      { scene: highScene, camera: { x: 0, z: -4, altitude: 9.8, yaw: 0, pitch: -0.3, fov: 52 }, time: 0 },
+      1.5,
+    );
+    expect(Number(lowClouds.cloudBase)).toBeGreaterThanOrEqual(scotland.elevationKm + 0.35);
+    expect(Number(lowClouds.cloudMidAltKm)).toBeGreaterThan(Number(lowClouds.cloudBase) + 1.3);
+    expect(Number(lowClouds.cloudHighAltKm)).toBeGreaterThan(Number(lowClouds.cloudMidAltKm) + 1.9);
+    expect(Number(highClouds.cloudTop)).toBeLessThanOrEqual(13.5);
+    expect(Number(highClouds.cloudHighAltKm)).toBeGreaterThan(Number(highClouds.cloudMidAltKm) + 1.9);
+    expect(Number(lowScene.shading.cloudStorm)).toBeGreaterThan(0.8);
+    expect(Number(lowScene.shading.cloudManual)).toBe(0);
+    expect(Math.hypot(...lowScene.weatherAnchor)).toBeCloseTo(1, 5);
   });
 
   test("adaptSolarForLocation preserves angles in the same hemisphere and flips when crossing the equator", () => {

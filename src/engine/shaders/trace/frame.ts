@@ -16,92 +16,105 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
   vec3 color=skyRadiance(rd,dot(rd,sunDir),pixelAngle,air);
-  float tWater=waterDistance(ro,rd);
-  int steps=quality==0?220:quality==1?360:560;
-  PlantProbe plants;
-  float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
-  float hitRadius=0.;
-  if(tHit>0.){
-    vec3 hitPos=ro+rd*tHit;
-    hitRadius=length(hitPos.xz);
-    if(hitRadius>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
-  }
-#ifdef FOLIAGE_VOLUME
-  FoliageView leaves=plants.view;
-  vec3 foliage=foliageSeen(leaves)?foliageLight(ro,rd,plants,air):vec3(0);
-  // Fully hidden behind foliage: nothing behind it is shaded, but the fog in front of it still is.
-  bool hidden=leaves.transmittance<=0.;
-#endif
+  // When viewing strictly from above clouds that sit cleanly above every mountain peak, trace clouds first so
+  // opaque cloud pixels skip terrain, water, globe, and valley-fog marching completely (one call site per heavy function).
+  bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudTop,maxHeight)+.4&&cloudBase>maxHeight+.15&&cloudGlobalCover>.005;
   float tEnd=MAX_DIST;
+  float tCloudEnd=1e9;
   float open=0.;
-  // How much of the air between the eye and what is seen veils it: all of it for ground and water,
-  // and for the sky only near the horizon, where the view crosses the whole depth of the haze.
   float veil=1.;
   vec4 clinging=vec4(0,0,0,1);
-#ifdef FOLIAGE_VOLUME
-  if(hidden){
-    color=vec3(0);
-    tEnd=foliageDistance(leaves);
-    veil=0.;
-  }else
-#endif
-  if(tHit>0.){
-    vec3 hitPos=ro+rd*tHit;
-    color=shadeTerrain(hitPos,rd,tHit,true,plants);
-    clinging=slopeMist(hitPos,rd,tHit,air);
-    color=color*clinging.a+clinging.rgb;
-    float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
-    if(edgeBlend>.01){
-      color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
-    }
-    tEnd=tHit;
-  }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=LOCAL_PATCH_LIMIT_KM){
-    // The lake or sea sits under the same air as its shores and blends smoothly into distant globe water at the patch edge.
-    vec3 waterPos=ro+rd*tWater;
-    float waterRadius=length(waterPos.xz);
-    color=shadeWater(waterPos,rd,tWater,jitter);
-    float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,waterRadius);
-    if(edgeBlend>.01){
-      vec3 uWater=normalize(waterPos-vec3(0.,-EARTH_RADIUS,0.));
-      float orbitalShare=smoothstep(8.,32.,cameraAltitudeKm);
-      vec3 ambient=mix(skyLight*.75+bounce*.35,skyLight*.26,orbitalShare);
-      vec3 distantWater=shadeGlobeWater(uWater,rd,max(waterLevel-baseHeight(waterPos.xz),.02),1.,orbitalSunColor(),ambient,orbitalShare);
-      color=mix(color,distantWater,edgeBlend);
-    }
-    tEnd=tWater;
-  }else{
-    float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
-    float tGlobe=intersectGlobe(ro,rd,tExit);
-    if(tGlobe>0.){
-      color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
-      // Let distant continents and seas fade naturally into the horizon air instead of stopping at a short cutoff.
-      tEnd=min(tGlobe,320.);
-    }else{
-      open=1.;
-      // Open sky radiance already integrates the horizon atmosphere; avoid re-hazing it into a visible band.
-      veil=0.;
-    }
-  }
-#ifdef FOLIAGE_VOLUME
-  foliage=foliage*clinging.a+clinging.rgb*(1.-leaves.transmittance);
-#endif
-  // One call site for the air, so that the sky's horizon is the colour of the water's far haze.
-  if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
-  float depth;
   vec4 cloud=vec4(0,0,0,1);
-  depth=tEnd;
-  // Fade local volumetric clouds out smoothly as orbital clouds take over (no overlapping double cloud decks).
-  float localCloudShare=1.-smoothstep(10.,26.,cameraAltitudeKm);
+  float cloudSunSeen=1.;
+  float stepScale=quality==0?2.4:quality==1?1.3:.75;
 #ifdef FOLIAGE_VOLUME
-  if(!hidden&&localCloudShare>.01)
-#else
-  if(localCloudShare>.01)
+  bool hidden=false;
+  FoliageView leaves;
+  vec3 foliage=vec3(0);
 #endif
-  {
-    cloud=traceClouds(ro,rd,min(tEnd,MAX_DIST),jitter,quality==0?2.4:quality==1?1.3:.75,pixelAngle,depth);
-    cloud=mix(vec4(0,0,0,1),cloud,localCloudShare);
+
+  for(int stage=0;stage<2;stage++){
+    bool runClouds=aboveAllClouds?(stage==0):(stage==1);
+    if(runClouds){
+#ifdef FOLIAGE_VOLUME
+      if(!hidden)
+#endif
+      {
+        cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,pixelAngle,true,false,cloudSunSeen);
+      }
+      if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
+        return vec4(cloud.rgb,0.);
+      }
+    }else{
+      float tWater=waterDistance(ro,rd);
+      float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
+      float tLocalMax=tExit>0.?min(tWater,min(MAX_DIST,tExit+.05)):min(tWater,MAX_DIST);
+      int steps=quality==0?220:quality==1?360:560;
+      PlantProbe plants;
+      float tHit=traceTerrain(ro,rd,tLocalMax,steps,true,plants);
+      float hitRadius=0.;
+      if(tHit>0.){
+        vec3 hitPos=ro+rd*tHit;
+        hitRadius=length(hitPos.xz);
+        if(hitRadius>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
+      }
+#ifdef FOLIAGE_VOLUME
+      leaves=plants.view;
+      foliage=foliageSeen(leaves)?foliageLight(ro,rd,plants,air):vec3(0);
+      hidden=leaves.transmittance<=0.;
+      if(hidden){
+        color=vec3(0);
+        tEnd=foliageDistance(leaves);
+        tCloudEnd=tEnd;
+        veil=0.;
+      }else
+#endif
+      if(tHit>0.){
+        vec3 hitPos=ro+rd*tHit;
+        vec3 hitFlat=vec3(hitPos.x,hitPos.y+earthDrop(length(hitPos.xz)),hitPos.z);
+        color=shadeTerrain(hitFlat,rd,tHit,true,plants);
+        clinging=slopeMist(hitFlat,rd,tHit,air);
+        color=color*clinging.a+clinging.rgb;
+        float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
+        if(edgeBlend>.01){
+          color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
+        }
+        tEnd=tHit;
+        tCloudEnd=tHit;
+      }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=LOCAL_PATCH_LIMIT_KM){
+        vec3 waterPos=ro+rd*tWater;
+        float waterRadius=length(waterPos.xz);
+        color=shadeWater(waterPos,rd,tWater,jitter);
+        float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,waterRadius);
+        if(edgeBlend>.01){
+          vec3 uWater=normalize(waterPos-vec3(0.,-EARTH_RADIUS,0.));
+          float orbitalShare=smoothstep(8.,32.,cameraAltitudeKm);
+          vec3 ambient=mix(skyLight*.75+bounce*.35,skyLight*.26,orbitalShare);
+          vec3 distantWater=shadeGlobeWater(uWater,rd,max(waterLevel-baseHeight(waterPos.xz),.02),1.,orbitalSunColor(),ambient,orbitalShare);
+          color=mix(color,distantWater,edgeBlend);
+        }
+        tEnd=tWater;
+        tCloudEnd=tWater;
+      }else{
+        float tGlobe=intersectGlobe(ro,rd,tExit);
+        if(tGlobe>0.){
+          color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
+          tEnd=min(tGlobe,320.);
+          tCloudEnd=tGlobe;
+        }else{
+          open=1.;
+          veil=0.;
+          tCloudEnd=1e9;
+        }
+      }
+#ifdef FOLIAGE_VOLUME
+      foliage=foliage*clinging.a+clinging.rgb*(1.-leaves.transmittance);
+#endif
+      if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
+    }
   }
-  color=veiledBySky(color,rd,cloud.a)+hazedVolume(cloud,ro,rd,depth,air);
+
+  color=veiledBySky(color,rd,cloud.a)+cloud.rgb;
   if(open>0.&&sunDir.y>-.02){
     float aSun=max(0.,1.-dot(rd,sunDir));
     float tau=-log(max(cloud.a,.001));
@@ -109,29 +122,29 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
     color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
   }
-  // The fog lies low, in front of the clouds.
+  // The fog lies low, in front of the clouds when viewed from the valleys, and under opaque decks from above.
   float fogDepthKm;
 #ifndef FOLIAGE_VOLUME
   vec4 mist=traceFog(ro,rd,min(tEnd,MAX_DIST),air,fogDepthKm);
   color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
-  float clear=open*cloud.a*mist.a;
+  float clear=open*cloudSunSeen*mist.a;
   return vec4(color,clear);
 #else
   float fogEnd=foliageSeen(leaves)?min(min(tEnd,MAX_DIST),foliageDistance(leaves)):min(tEnd,MAX_DIST);
   vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
   vec3 behind=color*leaves.transmittance*mist.a;
   vec3 veiled=(foliage*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air));
-  float clear=open*cloud.a*mist.a;
+  float clear=open*cloudSunSeen*mist.a;
   return vec4(veiled+behind,clear*leaves.transmittance);
 #endif
 }
 
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
-  if(cameraAltitudeKm>=28.)return renderOrbitalView(ro,rd);
+  if(cameraAltitudeKm>=28.)return renderOrbitalView(ro,rd,jitter);
   vec4 local=renderLocalView(ro,rd,jitter);
-  float globeBlend=smoothstep(8.,28.,cameraAltitudeKm);
+  float globeBlend=smoothstep(12.,28.,cameraAltitudeKm);
   if(globeBlend<=0.)return local;
-  return mix(local,renderOrbitalView(ro,rd),globeBlend);
+  return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
 }
 
 /**

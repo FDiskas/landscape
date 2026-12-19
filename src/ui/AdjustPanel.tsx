@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
 import { CLOUD_GENERA, CLOUD_GENUS_IDS, type CloudLevel, type CloudTypeSelection } from "../engine/cloudGenera";
@@ -113,6 +113,8 @@ type SliderControl = {
   readonly unit?: string;
   readonly format?: (value: number) => string;
   readonly warning?: string | null;
+  readonly active?: boolean;
+  readonly onDragStart?: () => void;
   readonly value: number;
   readonly onChange: (value: number) => void;
 };
@@ -139,11 +141,11 @@ type SelectControl = {
 };
 
 type Control = SliderControl | ChoiceControl | SelectControl;
-interface Tab {
-  readonly id: string;
-  readonly title: string;
-  readonly controls: readonly Control[];
-}
+
+const ADJUST_TABS = [
+  ...SLIDER_GROUPS.map((group) => ({ id: group.title.toLowerCase(), title: group.title })),
+  { id: "camera", title: "Camera" },
+] as const;
 
 function ControlView({ control }: { control: Control }) {
   if (control.kind === "slider") return <Slider {...control} />;
@@ -201,63 +203,36 @@ function ControlView({ control }: { control: Control }) {
   );
 }
 
-export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, onCrowns, onCloudType, onCamera, onResetLook, onClose }: AdjustPanelProps) {
+export const AdjustPanel = memo(function AdjustPanel({
+  settings,
+  camera,
+  surfaceElevationKm,
+  onSetting,
+  onCrowns,
+  onCloudType,
+  onCamera,
+  onResetLook,
+  onClose,
+}: AdjustPanelProps) {
   const [tabId, setTabId] = useState("sky");
-  const [dragging, setDragging] = useState(false);
+  const [activeSliderId, setActiveSliderId] = useState<string | null>(null);
+  const dragging = activeSliderId !== null;
 
   // While a slider is held the panel turns see-through, so the change shows in the picture.
   useEffect(() => {
-    const release = () => setDragging(false);
+    if (!dragging) return;
+    const release = () => setActiveSliderId(null);
     addEventListener("pointerup", release);
     addEventListener("pointercancel", release);
     return () => {
       removeEventListener("pointerup", release);
       removeEventListener("pointercancel", release);
     };
-  }, []);
+  }, [dragging]);
 
-  const tabs: Tab[] = [
-    ...SLIDER_GROUPS.map((group): Tab => {
-      const controls: Control[] = group.sliders.map(({ key, ...spec }) => ({
-        kind: "slider",
-        id: key,
-        ...spec,
-        format: key === "water" ? formatWaterOffset : undefined,
-        warning: extremeSliderWarning(key, settings[key]),
-        value: settings[key],
-        onChange: (value: number) => onSetting(key, value),
-      }));
-      if (group.title === "Sky") {
-        const cloudsIndex = controls.findIndex((control) => control.id === "clouds");
-        const insertAt = cloudsIndex >= 0 ? cloudsIndex : controls.length;
-        controls.splice(insertAt, 0, {
-          kind: "select",
-          id: "cloudType",
-          label: "Cloud type",
-          defaultOption: ["auto", "Auto (weather)"],
-          groups: CLOUD_TYPE_GROUPS,
-          value: settings.cloudType,
-          hint: cloudTypeSummary(settings.cloudType),
-          onChange: (id) => onCloudType(id as CloudTypeSelection),
-        });
-      }
-      if (group.title === "Nature") {
-        controls.push({
-          kind: "choice",
-          id: "crowns",
-          label: "Tree crowns",
-          options: CROWN_OPTIONS,
-          value: settings.crowns,
-          hint: (id) => (id === "volume" ? "Foliage as a soft volume, like cloud. Slower." : "Crowns as solid surfaces."),
-          onChange: (id) => onCrowns(id as CrownModel),
-        });
-      }
-      return { id: group.title.toLowerCase(), title: group.title, controls };
-    }),
-    {
-      id: "camera",
-      title: "Camera",
-      controls: [
+  function controlsForTab(id: string): Control[] {
+    if (id === "camera") {
+      return [
         {
           kind: "slider",
           id: "height",
@@ -266,6 +241,8 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
           max: 1,
           step: 0.001,
           value: altitudeToSlider(camera.altitude),
+          active: activeSliderId === "height",
+          onDragStart: () => setActiveSliderId("height"),
           format: () => formatHeightReadout(camera.altitude, surfaceElevationKm),
           onChange: (position) => onCamera(cameraForAltitudeSlider(camera, sliderToAltitude(position))),
         },
@@ -278,6 +255,8 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
           step: 1,
           unit: "°",
           value: camera.fov,
+          active: activeSliderId === "fov",
+          onDragStart: () => setActiveSliderId("fov"),
           onChange: (fov) => onCamera({ ...camera, fov }),
         },
         {
@@ -289,23 +268,64 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
           step: 0.5,
           unit: "°",
           value: (camera.pitch * 180) / Math.PI,
+          active: activeSliderId === "tilt",
+          onDragStart: () => setActiveSliderId("tilt"),
           onChange: (degrees) => onCamera({ ...camera, pitch: (degrees * Math.PI) / 180 }),
         },
-      ],
-    },
-  ];
+      ];
+    }
 
-  const tab = tabs.find((candidate) => candidate.id === tabId) ?? tabs[0]!;
+    const group = SLIDER_GROUPS.find((candidate) => candidate.title.toLowerCase() === id) ?? SLIDER_GROUPS[0]!;
+    const controls: Control[] = group.sliders.map(({ key, ...spec }) => ({
+      kind: "slider",
+      id: key,
+      ...spec,
+      format: key === "water" ? formatWaterOffset : undefined,
+      warning: extremeSliderWarning(key, settings[key]),
+      value: settings[key],
+      active: activeSliderId === key,
+      onDragStart: () => setActiveSliderId(key),
+      onChange: (value: number) => onSetting(key, value),
+    }));
+    if (group.title === "Sky") {
+      const cloudsIndex = controls.findIndex((control) => control.id === "clouds");
+      const insertAt = cloudsIndex >= 0 ? cloudsIndex : controls.length;
+      controls.splice(insertAt, 0, {
+        kind: "select",
+        id: "cloudType",
+        label: "Cloud type",
+        defaultOption: ["auto", "Auto (weather)"],
+        groups: CLOUD_TYPE_GROUPS,
+        value: settings.cloudType,
+        hint: cloudTypeSummary(settings.cloudType),
+        onChange: (selection) => onCloudType(selection as CloudTypeSelection),
+      });
+    }
+    if (group.title === "Nature") {
+      controls.push({
+        kind: "choice",
+        id: "crowns",
+        label: "Tree crowns",
+        options: CROWN_OPTIONS,
+        value: settings.crowns,
+        hint: (choice) => (choice === "volume" ? "Foliage as a soft volume, like cloud. Slower." : "Crowns as solid surfaces."),
+        onChange: (choice) => onCrowns(choice as CrownModel),
+      });
+    }
+    return controls;
+  }
+
+  const controls = controlsForTab(tabId);
 
   const tabBar = (
     <nav className="adjust-tabs" role="tablist" aria-label="Adjust groups">
-      {tabs.map((candidate) => (
+      {ADJUST_TABS.map((candidate) => (
         <button
           key={candidate.id}
           type="button"
           role="tab"
-          aria-selected={candidate.id === tab.id}
-          className={candidate.id === tab.id ? "active" : ""}
+          aria-selected={candidate.id === tabId}
+          className={candidate.id === tabId ? "active" : ""}
           onClick={() => setTabId(candidate.id)}
         >
           {candidate.title}
@@ -315,10 +335,7 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
   );
 
   return (
-    <div
-      className={`popover panel adjust-panel${dragging ? " dragging" : ""}`}
-      onPointerDownCapture={(event) => event.target instanceof HTMLInputElement && setDragging(true)}
-    >
+    <div className={`popover panel adjust-panel${dragging ? " dragging" : ""}`}>
       <header className="panel-head">
         <h2>Adjust</h2>
         <div className="panel-actions">
@@ -334,10 +351,10 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
       {tabBar}
 
       <div className="adjust-controls">
-        {tab.controls.map((control) => (
+        {controls.map((control) => (
           <ControlView key={control.id} control={control} />
         ))}
       </div>
     </div>
   );
-}
+});

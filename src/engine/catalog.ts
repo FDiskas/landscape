@@ -218,7 +218,7 @@ export const LIGHTING = {
     name: "Storm light", bearing: 40, elevation: 9,
     zenith: [0.01, 0.025, 0.041], horizon: [0.257, 0.334, 0.34], below: [0.022, 0.051, 0.077],
     direct: [1.71, 1.64, 1.29], sky: [0.11, 0.19, 0.26], bounce: [0.056, 0.076, 0.1],
-    mist: 1.32, halo: 0.745, clouds: 0.85, fog: 0, cirrus: 0, stars: 0, exposure: 0.35,
+    mist: 1.32, halo: 0.745, clouds: 0.85, fog: 0, cirrus: 0.45, stars: 0, exposure: 0.35,
     cloudType: { dewSpread: 2, tower: 0.95, layer: 0, dark: 1.0 },
     grade: { shadows: [0.96, 1.0, 1.04], highlights: [1.0, 1.0, 0.99], punch: 0.08 },
   },

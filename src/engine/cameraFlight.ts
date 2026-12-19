@@ -1,4 +1,5 @@
 import { clampAltitude, clampPitch, type CameraState } from "./camera";
+import { cameraEarthCoords, transportYaw, type EarthCoords } from "./earthDem";
 
 /** Cursor offset from the viewport center, normalized to [-1, 1] (+x right, +y up). */
 export interface CursorOffset {
@@ -53,6 +54,10 @@ export const BOOST_SPEED_SCALE = 4;
 const BASE_FLY_SPEED_KM_PER_SEC = 0.12;
 const ALTITUDE_SPEED_FACTOR = 1.5;
 export const MAX_SPEED_ALTITUDE_KM = 20_000;
+/** Keep the camera well inside the 96 km local patch so high-res terrain always extends >= 35 km ahead. */
+export const LOCAL_RECENTER_RADIUS_KM = 10;
+export const ORBITAL_RECENTER_ALTITUDE_KM = 35;
+const ORBITAL_RECENTER_RADIUS_KM = 0.05;
 const MANUAL_CLIMB_RATE = 1.4;
 const ORBIT_PITCH_START_KM = 25;
 const ORBIT_PITCH_FULL_KM = 650;
@@ -148,4 +153,15 @@ export function stepCameraFlight(camera: CameraState, controls: FlightControls, 
   }
 
   return { ...camera, x: nextX, z: nextZ, altitude, yaw, pitch };
+}
+
+/** Shifts local (x, z) displacement into geographic (lat, lon) with parallel-transported yaw to avoid polar spin. */
+export function recenterCameraOnEarth(camera: CameraState, fallbackOrigin: EarthCoords): CameraState {
+  const distanceKm = Math.hypot(camera.x, camera.z);
+  const threshold = camera.altitude >= ORBITAL_RECENTER_ALTITUDE_KM ? ORBITAL_RECENTER_RADIUS_KM : LOCAL_RECENTER_RADIUS_KM;
+  if (distanceKm < threshold) return camera;
+  const baseOrigin = { latDeg: camera.lat ?? fallbackOrigin.latDeg, lonDeg: camera.lon ?? fallbackOrigin.lonDeg };
+  const nextCoords = cameraEarthCoords(baseOrigin, camera);
+  const nextYaw = transportYaw(baseOrigin, nextCoords, camera.yaw);
+  return { ...camera, x: 0, z: 0, yaw: nextYaw, lat: nextCoords.latDeg, lon: nextCoords.lonDeg };
 }

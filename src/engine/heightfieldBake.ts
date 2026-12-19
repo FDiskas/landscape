@@ -1,4 +1,4 @@
-import { HEIGHTMAP_SIZE, TILE_KM, UNIT } from "./bakeLayout";
+import { HEIGHTMAP_SIZE, NOISE_TILE_KM, TILE_KM, UNIT } from "./bakeLayout";
 import {
   bindTexture,
   createRenderTexture,
@@ -42,6 +42,7 @@ export class HeightfieldBake {
     private readonly gl: WebGL2RenderingContext,
     private readonly programs: HeightfieldPrograms,
     private readonly earthDemTexture: WebGLTexture,
+    private readonly noiseVolume: WebGLTexture,
   ) {}
 
   /** Writes the eroded heightfield into `target`, the framebuffer of the height texture. */
@@ -51,11 +52,14 @@ export class HeightfieldBake {
     try {
       // Bind after scratch creation because createTexture2D rebinds the active texture unit.
       bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
+      bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
       this.programs.terrain.use({
         ...terrain,
         earthDemTex: UNIT.earthDem,
+        noiseTex: UNIT.noise,
         texSize: [HEIGHTMAP_SIZE, HEIGHTMAP_SIZE],
         tileSize: TILE_KM,
+        noiseTileSize: NOISE_TILE_KM,
       });
       drawInStrips(gl, scratch.source.framebuffer, HEIGHTMAP_SIZE);
       this.seed(scratch);

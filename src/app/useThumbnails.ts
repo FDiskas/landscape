@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { defaultCamera, type CameraState } from "../engine/camera";
+import { landscapeCamera, type CameraState } from "../engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import { solarAnglesForLocation } from "../engine/earthBiome";
 import { defaultSettings, type SceneSettings } from "../engine/settings";
@@ -16,15 +16,21 @@ export interface Thumbnails {
 
 export type ThumbnailCategory = "gallery" | "landscape" | "lighting" | null;
 
+export interface ThumbnailRequest {
+  readonly mainRefined: boolean;
+  readonly category: ThumbnailCategory;
+  readonly activeLandscape: LandscapeId;
+  readonly activeLighting: LightingId;
+}
+
 const THUMB_WIDTH = 192;
 const THUMB_HEIGHT = 108;
-const THUMB_SAMPLES = 6;
+const THUMB_SAMPLES = 4;
 const GALLERY_WIDTH = 320;
 const GALLERY_HEIGHT = 180;
-const GALLERY_SAMPLES = 10;
+const GALLERY_SAMPLES = 6;
 const THUMB_LANDSCAPE: LandscapeId = "alpine";
 const THUMB_LIGHTING: LightingId = "golden";
-const BACKGROUND_CATEGORIES: readonly Exclude<ThumbnailCategory, null>[] = ["landscape", "lighting"];
 
 function toDataUrl(image: ImageData): string {
   const canvas = document.createElement("canvas");
@@ -32,11 +38,6 @@ function toDataUrl(image: ImageData): string {
   canvas.height = image.height;
   canvas.getContext("2d")?.putImageData(image, 0, 0);
   return canvas.toDataURL("image/jpeg", 0.86);
-}
-
-function landscapeThumbnailCamera(id: LandscapeId, seed: number): CameraState {
-  const preview = LANDSCAPES[id].previewCoords;
-  return { ...defaultCamera(id, seed), lat: preview.lat, lon: preview.lon };
 }
 
 function lightingThumbnailSettings(id: LightingId): SceneSettings {
@@ -71,10 +72,11 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
- * Renders Landscape, Lighting, and Gallery thumbnails only after the main 3D view has finished refining.
- * Opens the requested category first, then pre-warms Landscape and Lighting thumbnails while the main view is idle.
+ * Renders only the thumbnails currently needed on screen after the main view refines:
+ * the two active dock previews when idle, and a picker's full list only when opened.
  */
-export function useThumbnails(controller: ViewportController | null, mainRefined: boolean, requested: ThumbnailCategory): Thumbnails {
+export function useThumbnails(controller: ViewportController | null, request: ThumbnailRequest): Thumbnails {
+  const { mainRefined, category, activeLandscape, activeLighting } = request;
   const [thumbnails, setThumbnails] = useState<Thumbnails>({ landscapes: {}, lightings: {}, gallery: {} });
   const doneRef = useRef({
     landscapes: new Set<LandscapeId>(),
@@ -85,55 +87,63 @@ export function useThumbnails(controller: ViewportController | null, mainRefined
   useEffect(() => {
     if (!controller || !mainRefined) return;
     const abort = new AbortController();
-    const categories: Exclude<ThumbnailCategory, null>[] = [];
-    if (requested) categories.push(requested);
-    for (const category of BACKGROUND_CATEGORIES) {
-      if (!categories.includes(category)) categories.push(category);
+
+    async function renderLandscapeThumb(id: LandscapeId): Promise<void> {
+      if (!controller || doneRef.current.landscapes.has(id)) return;
+      const settings = defaultSettings(id, THUMB_LIGHTING);
+      const camera = landscapeCamera(id, settings.seed);
+      const url = await renderThumbnail(controller, settings, camera, {
+        width: THUMB_WIDTH,
+        height: THUMB_HEIGHT,
+        samples: THUMB_SAMPLES,
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted) return;
+      doneRef.current.landscapes.add(id);
+      setThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
+    }
+
+    async function renderLightingThumb(id: LightingId): Promise<void> {
+      if (!controller || doneRef.current.lightings.has(id)) return;
+      const settings = lightingThumbnailSettings(id);
+      const camera = landscapeCamera(THUMB_LANDSCAPE, settings.seed);
+      const url = await renderThumbnail(controller, settings, camera, {
+        width: THUMB_WIDTH,
+        height: THUMB_HEIGHT,
+        samples: THUMB_SAMPLES,
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted) return;
+      doneRef.current.lightings.add(id);
+      setThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
     }
 
     (async () => {
-      for (const category of categories) {
-        if (abort.signal.aborted) return;
-        if (category === "gallery") {
-          for (const { id, view } of GALLERY) {
-            if (doneRef.current.gallery.has(id)) continue;
-            const url = await renderGalleryThumbnail(controller, view, abort.signal);
-            if (abort.signal.aborted) return;
-            doneRef.current.gallery.add(id);
-            setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
-          }
-        } else if (category === "landscape") {
-          for (const id of LANDSCAPE_IDS) {
-            if (doneRef.current.landscapes.has(id)) continue;
-            const settings = defaultSettings(id, THUMB_LIGHTING);
-            const camera = landscapeThumbnailCamera(id, settings.seed);
-            const url = await renderThumbnail(controller, settings, camera, {
-              width: THUMB_WIDTH,
-              height: THUMB_HEIGHT,
-              samples: THUMB_SAMPLES,
-              signal: abort.signal,
-            });
-            if (abort.signal.aborted) return;
-            doneRef.current.landscapes.add(id);
-            setThumbnails((previous) => ({ ...previous, landscapes: { ...previous.landscapes, [id]: url } }));
-          }
-        } else if (category === "lighting") {
-          for (const id of LIGHTING_IDS) {
-            if (doneRef.current.lightings.has(id)) continue;
-            const settings = lightingThumbnailSettings(id);
-            const camera = landscapeThumbnailCamera(THUMB_LANDSCAPE, settings.seed);
-            const url = await renderThumbnail(controller, settings, camera, {
-              width: THUMB_WIDTH,
-              height: THUMB_HEIGHT,
-              samples: THUMB_SAMPLES,
-              signal: abort.signal,
-            });
-            if (abort.signal.aborted) return;
-            doneRef.current.lightings.add(id);
-            setThumbnails((previous) => ({ ...previous, lightings: { ...previous.lightings, [id]: url } }));
-          }
+      if (category === "gallery") {
+        for (const { id, view } of GALLERY) {
+          if (abort.signal.aborted) return;
+          if (doneRef.current.gallery.has(id)) continue;
+          const url = await renderGalleryThumbnail(controller, view, abort.signal);
+          if (abort.signal.aborted) return;
+          doneRef.current.gallery.add(id);
+          setThumbnails((previous) => ({ ...previous, gallery: { ...previous.gallery, [id]: url } }));
+        }
+      } else if (category === "landscape") {
+        for (const id of LANDSCAPE_IDS) {
+          if (abort.signal.aborted) return;
+          await renderLandscapeThumb(id);
+        }
+      } else if (category === "lighting") {
+        for (const id of LIGHTING_IDS) {
+          if (abort.signal.aborted) return;
+          await renderLightingThumb(id);
         }
       }
+
+      if (abort.signal.aborted) return;
+      await renderLandscapeThumb(activeLandscape);
+      if (abort.signal.aborted) return;
+      await renderLightingThumb(activeLighting);
     })().catch((error: unknown) => {
       if (!isAbortError(error)) console.warn("Thumbnail rendering stopped:", error);
     });
@@ -141,7 +151,7 @@ export function useThumbnails(controller: ViewportController | null, mainRefined
     return () => {
       abort.abort();
     };
-  }, [controller, mainRefined, requested]);
+  }, [controller, mainRefined, category, activeLandscape, activeLighting]);
 
   return thumbnails;
 }

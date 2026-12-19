@@ -63,6 +63,11 @@ export interface EnuFrame {
   readonly north: Vec3;
 }
 
+export interface WorldTileOrigin {
+  readonly cell: Vec3;
+  readonly frac: Vec3;
+}
+
 export interface EarthDem {
   readonly width: number;
   readonly height: number;
@@ -418,6 +423,21 @@ export function enuFrameAt(latDeg: number, lonDeg: number): EnuFrame {
     east: [-sinLon, 0, cosLon],
     up: [cosPhi * cosLon, sinPhi, cosPhi * sinLon],
     north: [-sinPhi * cosLon, cosPhi, -sinPhi * sinLon],
+  };
+}
+
+/** Splits the ECEF surface position of `enu.up` into integer tile cell + [0, 1) fraction for float32-safe world noise. */
+export function worldTileOrigin(enu: EnuFrame, tileKm: number): WorldTileOrigin {
+  const scale = EARTH_RADIUS_KM / tileKm;
+  const tileX = enu.up[0] * scale;
+  const tileY = enu.up[1] * scale;
+  const tileZ = enu.up[2] * scale;
+  const cellX = Math.floor(tileX);
+  const cellY = Math.floor(tileY);
+  const cellZ = Math.floor(tileZ);
+  return {
+    cell: [cellX, cellY, cellZ],
+    frac: [tileX - cellX, tileY - cellY, tileZ - cellZ],
   };
 }
 

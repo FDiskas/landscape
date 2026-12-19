@@ -78,6 +78,10 @@ export class BirdFlock {
   private heading = Math.random() * Math.PI * 2;
   private outOfSight = 0;
 
+  get hasBirds(): boolean {
+    return this.birds.length > 0;
+  }
+
   step(dt: number, view: BirdView): void {
     if (this.isLost(dt, view)) this.spawn(view);
     this.heading += (Math.random() - 0.5) * STEER.wander * dt * 4;

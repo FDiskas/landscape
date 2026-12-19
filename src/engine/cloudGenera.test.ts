@@ -169,10 +169,12 @@ describe("a resolved sky", () => {
     expect(resolveCloudSky(STORM).ambientCut).toBeGreaterThan(0.2);
   });
 
-  test("a storm hides the veils above it", () => {
+  test("a storm hides uniform veils above it while keeping flanking altocumulus", () => {
     const sky = resolveCloudSky({ ...STORM, iceCloud: 0.4 });
     expect(sky.coverage.altostratus).toBe(0);
     expect(sky.coverage.cirrostratus).toBe(0);
+    expect(sky.coverage.altocumulus).toBeGreaterThan(0);
+    expect(sky.coverage.cirrus).toBeGreaterThan(0);
   });
 
   test("a heavy sky with no tower grows altostratus and loses its sharp shadows", () => {

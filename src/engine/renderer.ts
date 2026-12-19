@@ -1,10 +1,10 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
-import { TILE_KM, UNIT } from "./bakeLayout";
+import { NOISE_TILE_KM, TILE_KM, UNIT } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
 import { probeCapabilities, type GpuCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
 import { celestialFrameForSky } from "./celestial";
-import { enuFrameAt, sampleEarthDem, uploadEarthDemTexture, type EarthDem } from "./earthDem";
+import { enuFrameAt, sampleEarthDem, uploadEarthDemTexture, worldTileOrigin, type EarthDem } from "./earthDem";
 import type { Frame, Quality, Region } from "./frame";
 import { cloudLayerUniforms, sunShaftUniforms } from "./frameUniforms";
 import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram } from "./gl";
@@ -59,6 +59,7 @@ export class LandscapeRenderer {
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
   private readonly starMap: StarMapLoader;
+  private readonly readyCrowns = new Set<CrownModel>();
   private hasBakedTerrain = false;
   private previewNeedsDetail = false;
 
@@ -84,13 +85,14 @@ export class LandscapeRenderer {
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
+    this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
     this.terrain = new TerrainBake(gl, {
       surfaceFormat: this.capabilities.surfaceFormat,
       programs: this.programs,
       earthDemTexture: this.earthDemTexture,
+      noiseVolume: this.noiseVolume,
     });
     this.targets = new AccumulationTargets(gl, this.capabilities);
-    this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
     this.starMap = new StarMapLoader(gl, {
       deviceClass: this.capabilities.deviceClass,
@@ -121,8 +123,11 @@ export class LandscapeRenderer {
    * program failed to build.
    */
   isReady(scene: ResolvedScene): boolean {
+    if (this.readyCrowns.has(scene.crowns)) return true;
     const programs: ShaderProgram[] = [...Object.values(this.programs), this.trace(scene.crowns)];
-    return programs.every((program) => program.isReady());
+    if (!programs.every((program) => program.isReady())) return false;
+    this.readyCrowns.add(scene.crowns);
+    return true;
   }
 
   private trace(crowns: CrownModel): ShaderProgram {
@@ -219,6 +224,7 @@ export class LandscapeRenderer {
     const viewLat = frame.camera.lat ?? frame.scene.earth.latDeg;
     const viewLon = frame.camera.lon ?? frame.scene.earth.lonDeg;
     const enu = enuFrameAt(viewLat, viewLon);
+    const cloudOriginFrac = worldTileOrigin(enu, NOISE_TILE_KM).frac;
     const needsStars = frame.scene.stars > STAR_MAP_MIN_STRENGTH || frame.camera.altitude >= STAR_MAP_ORBIT_ALTITUDE_KM;
     if (needsStars) {
       this.starMap.requestRuntime();
@@ -255,6 +261,8 @@ export class LandscapeRenderer {
       earthEast: enu.east,
       earthUp: enu.up,
       earthNorth: enu.north,
+      weatherAnchor: frame.scene.weatherAnchor,
+      cloudOriginFrac,
       celestialEast: celestial.east,
       celestialUp: celestial.up,
       celestialNorth: celestial.north,

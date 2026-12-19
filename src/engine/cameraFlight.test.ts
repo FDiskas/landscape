@@ -2,12 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { DEG, MAX_ALTITUDE_KM, MAX_PITCH, MIN_ALTITUDE_KM, clampAltitude, frameEarthTarget, type CameraState } from "./camera";
 import {
   BOOST_SPEED_SCALE,
+  LOCAL_RECENTER_RADIUS_KM,
   MAX_PITCH_RATE_RAD_PER_SEC,
   MAX_SPEED_ALTITUDE_KM,
   MAX_YAW_RATE_RAD_PER_SEC,
+  ORBITAL_RECENTER_ALTITUDE_KM,
   STEERING_DEADZONE,
   computeSteeringRates,
   normalizeCursorOffset,
+  recenterCameraOnEarth,
   stepCameraFlight,
   type FlightControls,
   type ViewportRect,
@@ -329,5 +332,36 @@ describe("stepCameraFlight", () => {
     expect(grandCanyon.pitch).toBeLessThan(0);
     expect(grandCanyon.lat).toBe(36.055);
     expect(grandCanyon.lon).toBe(-112.14);
+  });
+});
+
+describe("recenterCameraOnEarth", () => {
+  const milford = { latDeg: -44.641, lonDeg: 167.897 };
+
+  test("keeps camera local coordinates unchanged below the recenter radius", () => {
+    const inside: CameraState = { ...LEVEL_CAMERA, z: LOCAL_RECENTER_RADIUS_KM - 0.1, lat: milford.latDeg, lon: milford.lonDeg };
+    expect(recenterCameraOnEarth(inside, milford)).toBe(inside);
+  });
+
+  test("shifts local displacement into geographic coordinates once the recenter radius is reached", () => {
+    const atEdge: CameraState = { ...LEVEL_CAMERA, x: 0, z: LOCAL_RECENTER_RADIUS_KM, lat: milford.latDeg, lon: milford.lonDeg };
+    const recentered = recenterCameraOnEarth(atEdge, milford);
+    expect(recentered.x).toBe(0);
+    expect(recentered.z).toBe(0);
+    expect(recentered.lat).toBeGreaterThan(milford.latDeg);
+    expect(recentered.lon).toBeCloseTo(milford.lonDeg, 4);
+  });
+
+  test("recenters orbital cameras on tiny horizontal displacements", () => {
+    const orbital: CameraState = {
+      ...LEVEL_CAMERA,
+      z: 0.1,
+      altitude: ORBITAL_RECENTER_ALTITUDE_KM + 10,
+      lat: milford.latDeg,
+      lon: milford.lonDeg,
+    };
+    const recentered = recenterCameraOnEarth(orbital, milford);
+    expect(recentered.z).toBe(0);
+    expect(recentered.lat).toBeGreaterThan(milford.latDeg);
   });
 });

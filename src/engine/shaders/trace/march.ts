@@ -57,20 +57,20 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     }
     float s=bisections>0?.5*(lo+hi):probing?hi:t;
     vec3 p=probing?probePoint(plants,probe,ro+rd*hi):ro+rd*s;
+    // Lift from the curved (0, -EARTH_RADIUS, 0) sphere back to ASL so terrain, plants, water, and globe share one surface.
+    vec3 pFlat=vec3(p.x,p.y+earthDrop(length(p.xz)),p.z);
 #ifndef FOLIAGE_VOLUME
-    SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),vec4(1e3,0,0,0),1e3);
+    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),vec4(1e3,0,0,0),1e3);
 #else
-    SceneGaps gaps=SceneGaps(p.y-baseHeight(p.xz),noPlantSample(1e3),1e3);
+    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),noPlantSample(1e3),1e3);
 #endif
-    float sink=earthDrop(probing?hi:s);
     if(detailed){
       // The hit and its normal taps measure the plants exactly, as their surface
       // must be continuous; the march and the shadow trust the bounds when far.
       bool shadowStep=probing&&isShadowStep(probe);
       float exactWithin=!probing?PLANT_BOUND_MARGIN:shadowStep?shadowExactWithin(plants):ALWAYS_EXACT;
-      gaps=sceneGaps(p,shadowStep?0.:s,exactWithin);
+      gaps=sceneGaps(pFlat,shadowStep?0.:s,exactWithin);
     }
-    gaps.soil+=sink;
     if(probing){
       if(!addProbeSample(plants,probe,gaps))break;
       probe++;

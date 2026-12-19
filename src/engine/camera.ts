@@ -1,6 +1,6 @@
 import { LANDSCAPES, type LandscapeId, type Vec3 } from "./catalog";
 import { resolveEarthBiome } from "./earthBiome";
-import type { EarthLocation } from "./earthDem";
+import { EARTH_RADIUS_KM, type EarthLocation } from "./earthDem";
 
 /** A camera that rides at a set height above the ground or water. Angles in radians, fov in degrees. */
 export interface CameraState {
@@ -41,6 +41,12 @@ export function defaultCamera(landscape: LandscapeId, seed: number): CameraState
     pitch: recipe.pitch * DEG,
     fov: recipe.fov,
   };
+}
+
+/** Default camera framing combined with the landscape preset's representative Earth coordinates. */
+export function landscapeCamera(landscape: LandscapeId, seed: number): CameraState {
+  const { previewCoords } = LANDSCAPES[landscape];
+  return { ...defaultCamera(landscape, seed), lat: previewCoords.lat, lon: previewCoords.lon };
 }
 
 const DEFAULT_VANTAGE_AZIMUTH_RAD = Math.PI;
@@ -102,8 +108,9 @@ export function cameraBasis(camera: CameraState, surfaceY: number): CameraBasis 
     forward[2] * right[0] - forward[0] * right[2],
     forward[0] * right[1] - forward[1] * right[0],
   ];
+  const earthDropKm = (camera.x * camera.x + camera.z * camera.z) / (2 * EARTH_RADIUS_KM);
   return {
-    eye: [camera.x, surfaceY + camera.altitude, camera.z],
+    eye: [camera.x, surfaceY - earthDropKm + camera.altitude, camera.z],
     forward,
     right,
     up,

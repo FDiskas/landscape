@@ -15,6 +15,7 @@ import { PLANT_BOUNDS } from "./trace/plantBounds";
 import { FOLIAGE_VIEW } from "./trace/foliageView";
 import { PLANT_PROBE } from "./trace/plantProbe";
 import { MARCH } from "./trace/march";
+import { WEATHER } from "./trace/weather";
 import { SKY } from "./trace/sky";
 import { CLOUDS } from "./trace/clouds";
 import { FOG } from "./trace/fog";
@@ -56,6 +57,7 @@ const TRACE = [
   FOLIAGE_VIEW,
   PLANT_PROBE,
   MARCH,
+  WEATHER,
   SKY,
   CLOUDS,
   FOG,

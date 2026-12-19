@@ -132,12 +132,14 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   // The visible waterline is where the detailed ground (outcrops and ledges, mostly below the bilinear heightfield)
   // meets the water, so beside a bank the water lies under the heightfield the reflection is traced against. Started
   // there, the ray hit the bank at once and showed it, sunlit, as a thin bright line along every steep shore.
-  vec3 start=vec3(p.x,max(waterLevel+.0004,baseHeight(p.xz)+.0004),p.z)+r*.001;
+  vec3 start=vec3(p.x,max(waterLevel+.0004,baseHeight(p.xz)+.0004)-earthDrop(length(p.xz)),p.z)+r*.001;
   float tHit=traceTerrain(start,r,MAX_DIST,quality==2?220:130,false,plants);
   if(tHit>0.&&length((start+r*tHit).xz)>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
   float tEnd=MAX_DIST;
   if(tHit>0.){
-    color=aerialPerspective(shadeTerrain(start+r*tHit,r,(travelled+tHit)*cone/pixelAngle,false,plants),start,r,tHit,air);
+    vec3 reflHit=start+r*tHit;
+    vec3 reflFlat=vec3(reflHit.x,reflHit.y+earthDrop(length(reflHit.xz)),reflHit.z);
+    color=aerialPerspective(shadeTerrain(reflFlat,r,(travelled+tHit)*cone/pixelAngle,false,plants),start,r,tHit,air);
     tEnd=tHit;
   }
   float depth;

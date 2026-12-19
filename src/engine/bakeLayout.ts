@@ -4,6 +4,8 @@ export const UNIT = {
   bakeSource: 6, bakeEroded: 7, bakeOriginal: 8, blueNoise: 9, earthDem: 10, starMap: 11,
 } as const;
 
-/** Edge (km) of the square tile the terrain repeats over. */
-export const TILE_KM = 48;
+/** Edge (km) of the local baked terrain patch (radius 48 km). */
+export const TILE_KM = 96;
+/** World-space wavelength reference (km) for procedural terrain noise lattices. */
+export const NOISE_TILE_KM = 48;
 export const HEIGHTMAP_SIZE = 2048;

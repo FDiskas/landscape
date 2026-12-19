@@ -4,6 +4,7 @@ import { gunzipSync } from "node:zlib";
 import {
   cameraEarthCoords,
   decodeEarthDemBinary,
+  EARTH_RADIUS_KM,
   enuFrameAt,
   formatDecimalCoords,
   offsetEarthCoords,
@@ -12,8 +13,10 @@ import {
   sampleEarthLocation,
   seedToEarthLocation,
   transportYaw,
+  worldTileOrigin,
   type EarthDem,
 } from "./earthDem";
+import { NOISE_TILE_KM } from "./bakeLayout";
 
 const dem: EarthDem = decodeEarthDemBinary(new Uint8Array(gunzipSync(readFileSync("src/assets/earth-dem.bin.gz"))));
 
@@ -157,5 +160,43 @@ describe("parseEarthCoords", () => {
     expect(parseEarthCoords("-24.7S, 15.4E")).toBeNull();
     expect(parseEarthCoords("24.7E, 15.4N")).toBeNull();
     expect(parseEarthCoords("not coords")).toBeNull();
+  });
+});
+
+describe("worldTileOrigin", () => {
+  test("splits ECEF tile coordinates into integer cell and unit fraction", () => {
+    const enu = enuFrameAt(-44.641, 167.897);
+    const origin = worldTileOrigin(enu, NOISE_TILE_KM);
+    for (let axis = 0; axis < 3; axis++) {
+      expect(Number.isInteger(origin.cell[axis])).toBe(true);
+      expect(origin.frac[axis]).toBeGreaterThanOrEqual(0);
+      expect(origin.frac[axis]).toBeLessThan(1);
+      expect(origin.cell[axis]! + origin.frac[axis]!).toBeCloseTo((enu.up[axis]! * EARTH_RADIUS_KM) / NOISE_TILE_KM, 10);
+    }
+  });
+
+  test("maps the same physical point on Earth to identical world tile coordinates after recentering", () => {
+    const startOrigin = { latDeg: -44.641, lonDeg: 167.897 };
+    const shiftKm: readonly [number, number] = [3.2, 10.0];
+    const nextOrigin = offsetEarthCoords(startOrigin, shiftKm);
+
+    const worldPosAt = (lat: number, lon: number, relX: number, relZ: number) => {
+      const enu = enuFrameAt(lat, lon);
+      const tile = worldTileOrigin(enu, NOISE_TILE_KM);
+      const r2 = relX * relX + relZ * relZ;
+      const radialDrop = -r2 / (EARTH_RADIUS_KM + Math.sqrt(EARTH_RADIUS_KM * EARTH_RADIUS_KM - r2));
+      return [0, 1, 2].map(
+        (axis) =>
+          tile.cell[axis]! +
+          tile.frac[axis]! +
+          (relX * enu.east[axis]! + relZ * enu.north[axis]! + radialDrop * enu.up[axis]!) / NOISE_TILE_KM,
+      );
+    };
+
+    const fromStart = worldPosAt(startOrigin.latDeg, startOrigin.lonDeg, shiftKm[0], shiftKm[1]);
+    const fromRecentered = worldPosAt(nextOrigin.latDeg, nextOrigin.lonDeg, 0, 0);
+    for (let axis = 0; axis < 3; axis++) {
+      expect(fromStart[axis]).toBeCloseTo(fromRecentered[axis]!, 5);
+    }
   });
 });

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ChevronIcon } from "./icons";
 
 export interface PresetOption<Id extends string> {
@@ -20,7 +21,7 @@ function Thumbnail({ src }: { src: string | undefined }) {
   return src ? <img className="thumb" src={src} alt="" /> : <span className="thumb thumb-empty" />;
 }
 
-export function PresetPicker<Id extends string>(props: PresetPickerProps<Id>) {
+function PresetPickerInner<Id extends string>(props: PresetPickerProps<Id>) {
   const { label, options, value, thumbnails, open, onToggle, onSelect } = props;
   const current = options.find((option) => option.id === value);
   return (
@@ -58,3 +59,5 @@ export function PresetPicker<Id extends string>(props: PresetPickerProps<Id>) {
     </div>
   );
 }
+
+export const PresetPicker = memo(PresetPickerInner) as typeof PresetPickerInner;

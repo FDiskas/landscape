@@ -110,8 +110,8 @@ const SHARP_SHADOW_TAU = [0.3, 1.5] as const;
 /** The most the sky's own light may fall under a sky of the thickest cloud, and the optical depth that reaches 63 % of it. */
 const AMBIENT_CUT_MAX = 0.3;
 const AMBIENT_CUT_TAU = 10;
-/** Shell depth (km) of a cumulonimbus tower. Real tops stand at 12 to 16 km; the render stops where its noise scales still read. */
-export const CUMULONIMBUS_SHELL_KM = 4.5;
+/** Shell depth (km) of a cumulonimbus tower: builds real vertical convective towers well above low decks. */
+export const CUMULONIMBUS_SHELL_KM = 6.8;
 /** A request below this cover is no cloud at all. */
 const PRESENCE = 0.02;
 /** How much of the preset's ice cloud is rippled cirrocumulus, and the cover a heavier sky grows in cirrostratus and altocumulus. */
@@ -327,11 +327,15 @@ function resolveAutoCloudSky(input: CloudSkyInput): CloudSky {
   const heavy = 1 - (1 - weights.nimbostratus) * (1 - weights.cumulonimbus);
   const open = 1 - heavy;
 
+  const stormMidBoost = 0.45 * weights.cumulonimbus;
   const coverage = {
     cirrus: limitCoverage(CLOUD_GENERA.cirrus, input.iceCloud),
     cirrocumulus: limitCoverage(CLOUD_GENERA.cirrocumulus, input.iceCloud * CIRROCUMULUS_SHARE),
     cirrostratus: limitCoverage(CLOUD_GENERA.cirrostratus, CIRROSTRATUS_GAIN * smoothstep(0.5, 0.9, input.cover) * open),
-    altocumulus: limitCoverage(CLOUD_GENERA.altocumulus, ALTOCUMULUS_GAIN * smoothstep(0.2, 0.5, input.cover) * (1 - smoothstep(0.7, 0.9, input.cover)) * open),
+    altocumulus: limitCoverage(
+      CLOUD_GENERA.altocumulus,
+      Math.max(ALTOCUMULUS_GAIN * smoothstep(0.2, 0.5, input.cover) * (1 - smoothstep(0.7, 0.9, input.cover)) * open, stormMidBoost),
+    ),
     altostratus: limitCoverage(CLOUD_GENERA.altostratus, smoothstep(0.72, 0.92, input.cover) * open),
     cumulus: lowCoverage * weights.cumulus,
     stratocumulus: lowCoverage * weights.stratocumulus,

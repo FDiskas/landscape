@@ -1,0 +1,178 @@
+import { describe, expect, test } from "bun:test";
+import { GALLERY } from "../app/gallery";
+import { writeViewState, readViewState } from "../app/urlState";
+import { defaultCamera, landscapeCamera } from "./camera";
+import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./catalog";
+import {
+  areSettingsEqual,
+  DEFAULT_SEED,
+  defaultSettings,
+  isGradeOnlyChange,
+  withLandscape,
+  withLighting,
+  type SceneSettings,
+} from "./settings";
+
+const HEAVILY_CUSTOMIZED: SceneSettings = {
+  landscape: "alpine",
+  lighting: "sunset",
+  seed: 98765,
+  crowns: "volume",
+  cloudType: "cumulonimbus",
+  relief: 1.75,
+  erosion: 2.3,
+  water: 1.25,
+  ripples: 0.95,
+  greenery: 1.9,
+  forest: 1.85,
+  flowers: 1.8,
+  snow: 1.7,
+  bearing: -145,
+  elevation: 62,
+  clouds: 0.92,
+  cloudHeight: 3.5,
+  haze: 6.4,
+  fog: 2.6,
+  fogHeight: 0.45,
+  exposure: -1.8,
+  contrast: 0.85,
+  saturation: 0.25,
+  warmth: 1.2,
+  bloom: 2.7,
+  grain: 1.3,
+  vignette: 1.1,
+};
+
+describe("withLandscape", () => {
+  test("restores terrain, nature, crowns, and seed defaults", () => {
+    const next = withLandscape(HEAVILY_CUSTOMIZED, "dolomites");
+    const expected = defaultSettings("dolomites", "golden");
+    expect(next.landscape).toBe("dolomites");
+    expect(next.seed).toBe(DEFAULT_SEED);
+    expect(next.relief).toBe(expected.relief);
+    expect(next.erosion).toBe(expected.erosion);
+    expect(next.water).toBe(expected.water);
+    expect(next.ripples).toBe(expected.ripples);
+    expect(next.greenery).toBe(expected.greenery);
+    expect(next.forest).toBe(expected.forest);
+    expect(next.flowers).toBe(expected.flowers);
+    expect(next.snow).toBe(expected.snow);
+    expect(next.crowns).toBe("solid");
+  });
+
+  test("preserves all sky and film settings", () => {
+    const next = withLandscape(HEAVILY_CUSTOMIZED, "fjord");
+    expect(next.lighting).toBe(HEAVILY_CUSTOMIZED.lighting);
+    expect(next.bearing).toBe(HEAVILY_CUSTOMIZED.bearing);
+    expect(next.elevation).toBe(HEAVILY_CUSTOMIZED.elevation);
+    expect(next.cloudType).toBe(HEAVILY_CUSTOMIZED.cloudType);
+    expect(next.clouds).toBe(HEAVILY_CUSTOMIZED.clouds);
+    expect(next.cloudHeight).toBe(HEAVILY_CUSTOMIZED.cloudHeight);
+    expect(next.haze).toBe(HEAVILY_CUSTOMIZED.haze);
+    expect(next.fog).toBe(HEAVILY_CUSTOMIZED.fog);
+    expect(next.fogHeight).toBe(HEAVILY_CUSTOMIZED.fogHeight);
+    expect(next.exposure).toBe(HEAVILY_CUSTOMIZED.exposure);
+    expect(next.contrast).toBe(HEAVILY_CUSTOMIZED.contrast);
+    expect(next.saturation).toBe(HEAVILY_CUSTOMIZED.saturation);
+    expect(next.warmth).toBe(HEAVILY_CUSTOMIZED.warmth);
+    expect(next.bloom).toBe(HEAVILY_CUSTOMIZED.bloom);
+    expect(next.grain).toBe(HEAVILY_CUSTOMIZED.grain);
+    expect(next.vignette).toBe(HEAVILY_CUSTOMIZED.vignette);
+  });
+});
+
+describe("landscapeCamera", () => {
+  test("restores preview coordinates and full default camera framing for every landscape", () => {
+    for (const id of LANDSCAPE_IDS) {
+      const camera = landscapeCamera(id, DEFAULT_SEED);
+      const framing = defaultCamera(id, DEFAULT_SEED);
+      expect(camera.lat).toBe(LANDSCAPES[id].previewCoords.lat);
+      expect(camera.lon).toBe(LANDSCAPES[id].previewCoords.lon);
+      expect(camera.x).toBe(framing.x);
+      expect(camera.z).toBe(framing.z);
+      expect(camera.altitude).toBe(framing.altitude);
+      expect(camera.yaw).toBe(framing.yaw);
+      expect(camera.pitch).toBe(framing.pitch);
+      expect(camera.fov).toBe(framing.fov);
+    }
+  });
+});
+
+describe("withLighting", () => {
+  test("restores all sky and film parameters to the lighting preset defaults", () => {
+    for (const id of LIGHTING_IDS) {
+      const next = withLighting(HEAVILY_CUSTOMIZED, id);
+      const expected = defaultSettings("alpine", id);
+      expect(next.lighting).toBe(id);
+      expect(next.bearing).toBe(LIGHTING[id].bearing);
+      expect(next.elevation).toBe(LIGHTING[id].elevation);
+      expect(next.cloudType).toBe("auto");
+      expect(next.clouds).toBe(LIGHTING[id].clouds);
+      expect(next.cloudHeight).toBe(expected.cloudHeight);
+      expect(next.haze).toBe(expected.haze);
+      expect(next.fog).toBe(LIGHTING[id].fog);
+      expect(next.fogHeight).toBe(expected.fogHeight);
+      expect(next.exposure).toBe(LIGHTING[id].exposure);
+      expect(next.contrast).toBe(expected.contrast);
+      expect(next.saturation).toBe(expected.saturation);
+      expect(next.warmth).toBe(expected.warmth);
+      expect(next.bloom).toBe(expected.bloom);
+      expect(next.grain).toBe(expected.grain);
+      expect(next.vignette).toBe(expected.vignette);
+    }
+  });
+
+  test("preserves landscape, seed, terrain, and nature settings", () => {
+    const next = withLighting(HEAVILY_CUSTOMIZED, "morning");
+    expect(next.landscape).toBe(HEAVILY_CUSTOMIZED.landscape);
+    expect(next.seed).toBe(HEAVILY_CUSTOMIZED.seed);
+    expect(next.crowns).toBe(HEAVILY_CUSTOMIZED.crowns);
+    expect(next.relief).toBe(HEAVILY_CUSTOMIZED.relief);
+    expect(next.erosion).toBe(HEAVILY_CUSTOMIZED.erosion);
+    expect(next.water).toBe(HEAVILY_CUSTOMIZED.water);
+    expect(next.ripples).toBe(HEAVILY_CUSTOMIZED.ripples);
+    expect(next.greenery).toBe(HEAVILY_CUSTOMIZED.greenery);
+    expect(next.forest).toBe(HEAVILY_CUSTOMIZED.forest);
+    expect(next.flowers).toBe(HEAVILY_CUSTOMIZED.flowers);
+    expect(next.snow).toBe(HEAVILY_CUSTOMIZED.snow);
+  });
+});
+
+describe("gallery and urlState round-trip", () => {
+  test("every gallery item defines every scene setting and camera coordinate", () => {
+    const expectedKeys = Object.keys(defaultSettings()).sort();
+    for (const item of GALLERY) {
+      expect(Object.keys(item.view.settings).sort()).toEqual(expectedKeys);
+      expect(item.view.camera.lat).toBeDefined();
+      expect(item.view.camera.lon).toBeDefined();
+      expect(Number.isFinite(item.view.camera.altitude)).toBe(true);
+    }
+  });
+
+  test("writeViewState and readViewState preserve every setting and camera field", () => {
+    const original = {
+      settings: HEAVILY_CUSTOMIZED,
+      camera: { x: 1.25, z: -3.5, altitude: 0.42, yaw: 0.31, pitch: -0.14, fov: 48, lat: 46.58, lon: 7.96 },
+    };
+    const restored = readViewState(writeViewState(original));
+    expect(restored).toEqual(original);
+  });
+});
+
+describe("settings change classification", () => {
+  test("areSettingsEqual distinguishes equal and modified copies", () => {
+    const base = defaultSettings();
+    expect(areSettingsEqual(base, { ...base })).toBe(true);
+    expect(areSettingsEqual(base, { ...base, bloom: base.bloom + 0.1 })).toBe(false);
+  });
+
+  test("isGradeOnlyChange returns true only when solely film settings change", () => {
+    const base = defaultSettings();
+    for (const key of ["exposure", "contrast", "saturation", "warmth", "bloom", "grain", "vignette"] as const) {
+      expect(isGradeOnlyChange(base, { ...base, [key]: base[key] + 0.2 })).toBe(true);
+    }
+    expect(isGradeOnlyChange(base, { ...base })).toBe(false);
+    expect(isGradeOnlyChange(base, { ...base, haze: base.haze + 0.2 })).toBe(false);
+    expect(isGradeOnlyChange(base, { ...base, exposure: base.exposure + 0.2, fog: 1 })).toBe(false);
+  });
+});

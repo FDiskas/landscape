@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { InteractionMode } from "../app/viewport";
 import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
 import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
@@ -20,7 +21,18 @@ const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: 
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
 ];
 
-export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onShare, onFullscreen, onHide, gallery }: TopBarProps) {
+export const TopBar = memo(function TopBar({
+  mode,
+  onMode,
+  playing,
+  onPlay,
+  onResetView,
+  onSave,
+  onShare,
+  onFullscreen,
+  onHide,
+  gallery,
+}: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -67,4 +79,4 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
       </div>
     </header>
   );
-}
+});

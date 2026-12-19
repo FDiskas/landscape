@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { formatDecimalCoords, parseEarthCoords, type EarthCoords } from "../engine/earthDem";
 
 export interface CoordinateFieldProps {
@@ -7,7 +7,7 @@ export interface CoordinateFieldProps {
 }
 
 /** Clickable `lat, lon` readout that switches to an inline text input for manual coordinate entry. */
-export function CoordinateField({ coords, onChange }: CoordinateFieldProps) {
+export const CoordinateField = memo(function CoordinateField({ coords, onChange }: CoordinateFieldProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -96,4 +96,4 @@ export function CoordinateField({ coords, onChange }: CoordinateFieldProps) {
       {label}
     </button>
   );
-}
+});

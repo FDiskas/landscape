@@ -1,7 +1,7 @@
 /** Tuning constants of terrain detail, trees, shrubs, grass, rock and the lake bed. */
 export const LAND_CONSTANTS = /* glsl */ `
 const float MAX_DIST=110.;
-const float LOCAL_PATCH_LIMIT_KM=21.5, LOCAL_PATCH_BLEND_KM=15.5;
+const float LOCAL_PATCH_LIMIT_KM=45., LOCAL_PATCH_BLEND_KM=34.;
 // The Earth is round: ground a distance d (km) away sits d*d/(2R) below the eye's horizontal plane,
 // so far ranges sink behind the horizon instead of standing as a flat strip above it.
 const float EARTH_RADIUS=6371.;

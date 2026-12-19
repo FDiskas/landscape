@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { GALLERY } from "../app/gallery";
 import type { SavedView } from "../app/savedView";
 import { ChevronIcon, PlusIcon } from "./icons";
@@ -15,7 +16,16 @@ export interface GalleryMenuProps {
 
 const GALLERY_COLUMNS = 2;
 
-export function GalleryMenu({ open, thumbnails, savedView, saving, onToggle, onSelect, onSelectSaved, onSaveCurrent }: GalleryMenuProps) {
+export const GalleryMenu = memo(function GalleryMenu({
+  open,
+  thumbnails,
+  savedView,
+  saving,
+  onToggle,
+  onSelect,
+  onSelectSaved,
+  onSaveCurrent,
+}: GalleryMenuProps) {
   const cardCount = GALLERY.length + 1;
   return (
     <div className="gallery">
@@ -58,4 +68,4 @@ export function GalleryMenu({ open, thumbnails, savedView, saving, onToggle, onS
       )}
     </div>
   );
-}
+});
