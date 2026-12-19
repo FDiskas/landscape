@@ -21,8 +21,8 @@ const METRES_PER_KM = 1000;
 const SLIDER_MAX_ALTITUDE_KM = 25_000;
 const ALTITUDE_LOG_SPAN = Math.log(SLIDER_MAX_ALTITUDE_KM / MIN_ALTITUDE_KM);
 const ORBIT_AUTO_TILT_START_KM = 30;
-const ORBIT_AUTO_TILT_FULL_KM = 1_200;
-const ORBIT_AUTO_TILT_RAD = (-85 * Math.PI) / 180;
+const ORBIT_AUTO_TILT_FULL_KM = 900;
+const ORBIT_AUTO_TILT_RAD = (-89.6 * Math.PI) / 180;
 
 /** Logarithmic altitude slider spans 4 m (ground) to 25,000 km (full Earth globe in space). */
 function altitudeToSlider(km: number): number {
@@ -255,7 +255,7 @@ export function AdjustPanel({ settings, camera, onSetting, onCrowns, onCloudType
           kind: "slider",
           id: "tilt",
           label: "Tilt",
-          min: -89,
+          min: -89.8,
           max: 45,
           step: 0.5,
           unit: "°",

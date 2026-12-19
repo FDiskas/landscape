@@ -1,4 +1,5 @@
 import { LANDSCAPES, type LandscapeId, type Vec3 } from "./catalog";
+import type { EarthLocation } from "./earthDem";
 
 /** A camera that rides at a set height above the ground or water. Angles in radians, fov in degrees. */
 export interface CameraState {
@@ -24,8 +25,9 @@ export interface CameraBasis {
 export const DEG = Math.PI / 180;
 export const MIN_ALTITUDE_KM = 0.004;
 export const MAX_ALTITUDE_KM = 30_000;
-export const MAX_PITCH = 89 * DEG;
+export const MAX_PITCH = 89.8 * DEG;
 const YAW_VARIATION = 12 * DEG;
+const DEFAULT_FRAME_FOV = 55;
 
 export function defaultCamera(landscape: LandscapeId, seed: number): CameraState {
   const recipe = LANDSCAPES[landscape].camera;
@@ -38,6 +40,18 @@ export function defaultCamera(landscape: LandscapeId, seed: number): CameraState
     pitch: recipe.pitch * DEG,
     fov: recipe.fov,
   };
+}
+
+/** Places the camera at a scenic vantage point south-southwest of `location`, framing the target ahead. */
+export function frameEarthTarget(location: EarthLocation, fov = DEFAULT_FRAME_FOV): CameraState {
+  const base = { lat: location.latDeg, lon: location.lonDeg, fov };
+  if (location.elevationKm >= 1.8 || location.localReliefKm >= 1.1) {
+    return { ...base, x: -1.1, z: -4.8, altitude: 0.55, yaw: Math.atan2(1.1, 4.8), pitch: 2 * DEG };
+  }
+  if (location.elevationKm >= 0.45 || location.localReliefKm >= 0.35) {
+    return { ...base, x: -0.6, z: -3.6, altitude: 0.48, yaw: Math.atan2(0.6, 3.6), pitch: -8 * DEG };
+  }
+  return { ...base, x: 0, z: -2.2, altitude: 0.14, yaw: 0, pitch: -6 * DEG };
 }
 
 export function clampPitch(pitch: number): number {

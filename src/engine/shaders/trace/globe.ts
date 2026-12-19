@@ -5,6 +5,7 @@ const float GLOBE_ATMO_KM=150.;
 const float GLOBE_CLOUD_KM=14.;
 const float GLOBE_MAX_PEAK_KM=11.;
 const float GLOBE_LOCAL_LIMIT_KM=21.5;
+const float GLOBE_LOCAL_BLEND_KM=15.5;
 
 vec3 spaceSunColor(){
   return mix(sunColor,vec3(3.1,2.95,2.75),smoothstep(25.,180.,cameraAltitudeKm));
@@ -18,13 +19,14 @@ vec3 spaceStars(vec3 rd){
   return vec3(.86,.92,1.)*step(.982,h.x)*core*pow(h.y,4.5)*5.5;
 }
 
+/** Cancellation-free ray-sphere intersection, accurate at R = 6371 km even near ground level. */
 vec2 sphereHit(vec3 ro,vec3 rd,vec3 center,float radius){
   vec3 oc=ro-center;
   float b=dot(oc,rd);
-  float c=dot(oc,oc)-radius*radius;
-  float d=b*b-c;
-  if(d<0.)return vec2(1e9,-1e9);
-  float s=sqrt(d);
+  vec3 closest=oc-rd*b;
+  float dist=length(closest);
+  if(dist>=radius)return vec2(1e9,-1e9);
+  float s=sqrt(max((radius-dist)*(radius+dist),0.));
   return vec2(-b-s,-b+s);
 }
 
@@ -80,23 +82,24 @@ float earthAridity(vec3 ecef,float elevKm){
   return sat(raw*(.75+.45*dryNoise)*(1.-smoothstep(1.8,3.6,elevKm)));
 }
 
-/** Planetary cloud density (0..1) on the spherical cloud shell: wispy weather systems leaving continents clear. */
+/** Planetary cloud density (0..1) on the spherical cloud shell: crisp swirling systems (~35% cover) leaving continents clear. */
 float globeCloudDensity(vec3 ecef){
-  if(cloudCoverage<=.01)return 0.;
+  float cover=max(cloudCoverage,.22*smoothstep(60.,600.,cameraAltitudeKm));
+  if(cover<=.01)return 0.;
   float lat=asin(clamp(ecef.y,-1.,1.));
   float drift=cloudShift.x*.0008;
-  float twist=sin(lat*3.)*.38+drift;
+  float twist=sin(lat*3.2)*.42+drift;
   float ct=cos(twist),st=sin(twist);
   vec3 swirl=vec3(ecef.x*ct-ecef.z*st,ecef.y,ecef.x*st+ecef.z*ct);
-  float warp=sphereNoise(swirl,2.1)-.5;
-  vec3 q=swirl+vec3(warp*.26,warp*.12,-warp*.22);
-  float macro=textureLod(noiseTex,q*1.5,0.).r;
-  float detail=textureLod(noiseTex,q*4.8+vec3(.23,.41,.17),0.).g;
-  float cyclone=textureLod(noiseTex,q*2.7+vec3(.61,.13,.37),0.).b;
-  float field=macro*.52+detail*.28+cyclone*.2;
-  float bands=mix(.92,1.08,exp(-pow(lat/.2,2.))+.55*exp(-pow((abs(lat)-.85)/.3,2.)));
-  float edge=mix(.84,.54,sat(cloudCoverage))/bands;
-  return smoothstep(edge-.06,edge+.16,field)*sat(cloudCoverage*1.15)*.72;
+  float warp=sphereNoise(swirl,2.3)-.5;
+  vec3 q=swirl+vec3(warp*.28,warp*.14,-warp*.24);
+  float macro=textureLod(noiseTex,q*1.6,0.).r;
+  float detail=textureLod(noiseTex,q*5.2+vec3(.23,.41,.17),0.).g;
+  float wisps=textureLod(noiseTex,q*9.5+vec3(.61,.13,.37),0.).b;
+  float field=macro*.54+detail*.28+wisps*.18;
+  float stormBelts=.90+.20*exp(-pow(lat/.18,2.))+.18*exp(-pow((abs(lat)-.88)/.28,2.));
+  float edge=mix(.79,.51,sat(cover))/stormBelts;
+  return smoothstep(edge-.06,edge+.12,field)*sat(.42+cover*.78)*.78;
 }
 
 /** Normal of the real Earth terrain sphere at an ECEF point. */
@@ -164,7 +167,7 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
   float inlandWater;
   float elevKm=globeElevationKm(ecef,inlandWater);
   float absLat=abs(asin(clamp(ecef.y,-1.,1.))*(180./PI));
-  float sea=waterLevel;
+  float sea=seaLevel;
   float ndlSphere=dot(uLocal,sunDir);
   float daylight=smoothstep(-.12,.18,ndlSphere);
   float twilight=exp(-pow((ndlSphere-.01)/.14,2.));
@@ -178,64 +181,74 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
 
   vec3 surfaceColor;
   if(elevKm<=sea){
-    // Real ocean bathymetry shading + solar specular glint.
+    // Real ocean bathymetry shading + solar specular glint (muted coastal teal, deep sapphire oceans).
     float depthKm=sea-elevKm;
-    vec3 shallow=vec3(.022,.19,.28);
-    vec3 midOcean=vec3(.008,.055,.17);
-    vec3 abyss=vec3(.004,.022,.09);
-    vec3 oceanAlbedo=mix(shallow,midOcean,smoothstep(0.,.55,depthKm));
-    oceanAlbedo=mix(oceanAlbedo,abyss,smoothstep(.55,4.2,depthKm));
+    vec3 shallow=vec3(.011,.064,.138);
+    vec3 midOcean=vec3(.006,.035,.108);
+    vec3 abyss=vec3(.003,.016,.060);
+    vec3 oceanAlbedo=mix(shallow,midOcean,smoothstep(0.,.45,depthKm));
+    oceanAlbedo=mix(oceanAlbedo,abyss,smoothstep(.45,3.8,depthKm));
     vec3 n=uLocal;
     float ndl=max(dot(n,sunDir),0.);
     vec3 hv=normalize(sunDir-rd);
     float spec=pow(max(dot(n,hv),0.),110.)*smoothstep(-.02,.15,ndl);
-    float fresnel=.02+.22*pow(1.-max(dot(-rd,n),0.),4.);
+    float fresnel=.02+.20*pow(1.-max(dot(-rd,n),0.),4.);
     surfaceColor=oceanAlbedo*(sunLit*ndl*cloudVis+ambient)
-      +sunLit*spec*cloudVis*.45
-      +skyLight*fresnel*daylight*.18;
+      +sunLit*spec*cloudVis*.42
+      +skyLight*fresnel*daylight*.16;
   }else{
     float footprintKm=tHit*pixelAngle;
     vec3 n=globeTerrainNormal(uLocal,ecef,footprintKm);
     float ndl=max(dot(n,sunDir),0.);
+    float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
+    float lonDeg=atan(ecef.z,ecef.x)*(180./PI);
     float aridity=earthAridity(ecef,elevKm);
     float micro=sphereNoise(ecef,18.);
-    float lushLat=1.-smoothstep(42.,68.,absLat);
-    vec3 rainforest=vec3(.028,.095,.030);
-    vec3 temperate=vec3(.062,.125,.042);
-    vec3 boreal=vec3(.042,.075,.040);
+    float lushLat=1.-smoothstep(46.,70.,absLat);
+    vec3 rainforest=vec3(.026,.088,.028);
+    vec3 temperate=vec3(.056,.115,.038);
+    vec3 boreal=vec3(.038,.072,.036);
     vec3 veg=mix(boreal,mix(temperate,rainforest,1.-smoothstep(8.,26.,absLat)),lushLat);
-    veg=mix(vec3(.11,.10,.065),veg,sat(greenery*.85));
-    vec3 desert=mix(vec3(.44,.32,.18),vec3(.30,.21,.12),micro);
+    veg=mix(vec3(.11,.10,.065),veg,sat(.65+greenery*.35));
+    vec3 desert=mix(vec3(.44,.30,.17),vec3(.30,.20,.11),micro);
     vec3 landAlbedo=mix(veg,desert,aridity);
-    // Mountain rock at higher elevations, tinted by active landscape preset.
+    // Mountain rock at higher elevations, tinted by local aridity & preset.
     vec3 rockCol=vec3(.22,.20,.18)*rockTint*(.8+.4*micro);
-    float rockShare=smoothstep(1.0,2.8,elevKm);
+    float rockShare=smoothstep(1.2,3.0,elevKm);
     landAlbedo=mix(landAlbedo,rockCol,rockShare);
-    // Real climatic snow line + polar ice sheets (Antarctica, Greenland, high ranges).
-    float latSnowKm=mix(4.9,.15,pow(smoothstep(0.,75.,absLat),1.35));
-    float iceSheet=smoothstep(67.,77.,absLat);
-    float snowMask=max(smoothstep(latSnowKm-.6,latSnowKm+.5,elevKm),iceSheet)*sat(snow);
+    // Realistic summer snow & ice: Antarctica, Greenland, high Arctic (>76N), and tall mountain belts (not summer Scandinavia).
+    float maritimeWarm=smoothstep(45.,55.,latDeg)*(1.-smoothstep(68.,74.,latDeg))
+      *smoothstep(-14.,-4.,lonDeg)*(1.-smoothstep(20.,32.,lonDeg))*.85;
+    float latSnowKm=mix(5.1,.45,pow(smoothstep(0.,78.,absLat),1.5))+maritimeWarm+aridity*2.;
+    float greenland=smoothstep(60.,66.,latDeg)*smoothstep(-74.,-62.,lonDeg)*(1.-smoothstep(-18.,-10.,lonDeg))*smoothstep(.35,.9,elevKm);
+    float antarctica=smoothstep(-63.,-69.,latDeg);
+    float highArctic=smoothstep(76.,82.,latDeg);
+    float iceSheet=max(max(greenland,antarctica),highArctic);
+    float snowMask=max(smoothstep(latSnowKm-.45,latSnowKm+.55,elevKm),iceSheet)*sat(snow+.15*iceSheet);
     landAlbedo=mix(landAlbedo,vec3(.82,.87,.94),snowMask);
 
-    // Real Natural Earth lakes and rivers on continents.
-    float waterCover=smoothstep(.20,.58,inlandWater);
-    if(waterCover>.01){
-      vec3 lakeCol=vec3(.012,.068,.18);
+    // Separate major lakes (deep navy) from continental rivers (subtle, never bright painted stripes).
+    float lakeMask=smoothstep(.78,.94,inlandWater);
+    float riverMask=smoothstep(.22,.65,inlandWater)*(1.-lakeMask)*smoothstep(60.,500.,cameraAltitudeKm);
+    vec3 groundShade=landAlbedo*(sunLit*ndl*cloudVis+ambient);
+    if(lakeMask>.01||riverMask>.01){
+      vec3 lakeCol=vec3(.009,.042,.112);
       vec3 hv=normalize(sunDir-rd);
-      float spec=pow(max(dot(uLocal,hv),0.),80.)*max(ndlSphere,0.);
-      vec3 waterShade=lakeCol*(sunLit*max(ndlSphere,0.)*cloudVis+ambient)+sunLit*spec*cloudVis*.4;
-      vec3 groundShade=landAlbedo*(sunLit*ndl*cloudVis+ambient);
-      surfaceColor=mix(groundShade,waterShade,waterCover);
+      float spec=pow(max(dot(uLocal,hv),0.),100.)*max(ndlSphere,0.)*lakeMask;
+      vec3 waterShade=lakeCol*(sunLit*max(ndlSphere,0.)*cloudVis+ambient)+sunLit*spec*cloudVis*.32;
+      float blendWater=sat(lakeMask+riverMask*.28);
+      surfaceColor=mix(groundShade,waterShade,blendWater);
     }else{
-      surfaceColor=landAlbedo*(sunLit*ndl*cloudVis+ambient);
+      surfaceColor=groundShade;
     }
   }
 
-  // Planetary cloud shell floating above the surface.
-  float cloudAlpha=globeCloudDensity(ecef);
+  // Planetary cloud shell floating above the surface (only shown above local cloud altitude so low views stay crisp).
+  float orbitalCloudFade=smoothstep(25.,120.,cameraAltitudeKm);
+  float cloudAlpha=globeCloudDensity(ecef)*orbitalCloudFade;
   if(cloudAlpha>.01){
     float cloudNdl=max(ndlSphere,0.);
-    vec3 cloudLit=vec3(.82,.85,.90)*(sunLit*cloudNdl*.72+ambient*1.4);
+    vec3 cloudLit=vec3(.88,.90,.94)*(sunLit*cloudNdl*.88+ambient*1.5);
     surfaceColor=mix(surfaceColor,cloudLit,cloudAlpha);
   }
   return surfaceColor;
@@ -246,7 +259,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
   vec2 outer=sphereHit(ro,rd,center,EARTH_RADIUS+GLOBE_MAX_PEAK_KM);
   if(outer.y<=tMin)return -1.;
-  vec2 sea=sphereHit(ro,rd,center,EARTH_RADIUS+waterLevel);
+  vec2 sea=sphereHit(ro,rd,center,EARTH_RADIUS+seaLevel);
   float tStart=max(tMin,outer.x);
   float tEnd=sea.x>tStart&&sea.x<1e8?sea.x:outer.y;
   // When very far in space, mountain relief is sub-pixel; single sphere hit is exact and instant.
@@ -260,7 +273,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
     vec3 v=p-center;
     float r=length(v);
     float w;
-    float h=max(globeElevationKm(localDirToEcef(v/r),w),waterLevel);
+    float h=max(globeElevationKm(localDirToEcef(v/r),w),seaLevel);
     if(r-EARTH_RADIUS<=h){
       float lo=prevT,hi=t;
       for(int b=0;b<5;b++){
@@ -269,7 +282,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
         vec3 vm=pm-center;
         float rm=length(vm);
         float wm;
-        float hm=max(globeElevationKm(localDirToEcef(vm/rm),wm),waterLevel);
+        float hm=max(globeElevationKm(localDirToEcef(vm/rm),wm),seaLevel);
         if(rm-EARTH_RADIUS<=hm)hi=mid;else lo=mid;
       }
       return hi;

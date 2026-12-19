@@ -8,6 +8,7 @@ import {
   type Vec3,
 } from "./catalog";
 import { CUMULONIMBUS_SHELL_KM, resolveCloudSky, resolveManualCloudShell, type CloudTypeSelection } from "./cloudGenera";
+import { resolveEarthBiome } from "./earthBiome";
 import { enuFrameAt, type EarthLocation } from "./earthDem";
 import type { UniformValues } from "./gl";
 import { mix, smoothstep } from "./mathUtil";
@@ -255,11 +256,20 @@ const DEFAULT_EARTH_LOCATION: EarthLocation = {
   elevationKm: 1.6,
   waterMask: 0,
   localReliefKm: 1.4,
+  minNearbyElevationKm: 0.6,
+  patchMinElevationKm: 0.9,
+  lakeElevationKm: null,
 };
-const EQUATOR_SNOW_LINE_KM = 4.9;
-const POLAR_SNOW_LINE_KM = 0.15;
-const POLAR_SNOW_LAT_DEG = 75;
-const TREE_TO_SNOW_RATIO = 0.68;
+const CANYON_WATER_DROP_KM = 0.66;
+const DRY_VALLEY_WATER_DROP_KM = 0.06;
+
+/** Natural water surface (km) for the local 48 km patch: sea level on coasts/fjords, lake elevation on inland lakes. */
+function localBaseWaterLevelKm(earth: EarthLocation, biome: ReturnType<typeof resolveEarthBiome>): number {
+  if (earth.minNearbyElevationKm <= 0.02 || biome.fjordPotential >= 0.25) return 0;
+  if (earth.lakeElevationKm !== null) return earth.lakeElevationKm;
+  if (biome.canyonTerrace >= 0.45) return earth.patchMinElevationKm - CANYON_WATER_DROP_KM;
+  return earth.patchMinElevationKm - DRY_VALLEY_WATER_DROP_KM;
+}
 /** Condensation level: the thermals' air cools about 8 C per km while its dew point falls 1.8 C, so a degree of spread is 125 m. */
 const KM_PER_DEW_SPREAD_DEGREE = 0.125;
 /** Valley fog and cloud are one weather: from this Fog value the air is damp enough for sheets, at the second it is saturated and nothing but sheet forms. */
@@ -304,29 +314,28 @@ export function cloudWeather(type: LightingRig["cloudType"], fog: number): Cloud
     dark: mix(type.dark, Math.max(type.dark, SHEET_DARKNESS), saturated),
   };
 }
-/** Climatic snow line (km) by latitude, falling from tropical glaciers (~4.9 km) to polar ice (~0.15 km). */
-function climaticSnowLineKm(latDeg: number): number {
-  const latitudeShare = smoothstep(0, POLAR_SNOW_LAT_DEG, Math.abs(latDeg)) ** 1.35;
-  return mix(EQUATOR_SNOW_LINE_KM, POLAR_SNOW_LINE_KM, latitudeShare);
-}
-
 export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEFAULT_EARTH_LOCATION): ResolvedScene {
   const land = LANDSCAPES[settings.landscape];
   const preset = LIGHTING[settings.lighting];
   const rig = rigAtElevation(preset, settings.elevation);
+  const biome = resolveEarthBiome(earth);
   const reliefKm = land.shape.reliefKm * settings.relief;
-  const waterLevel = settings.water * SEA_LEVEL_STEP_KM;
+  const baseWaterLevelKm = localBaseWaterLevelKm(earth, biome);
+  const waterOffsetKm = settings.water * SEA_LEVEL_STEP_KM;
+  const waterLevel = baseWaterLevelKm + waterOffsetKm;
+  const seaLevel = waterOffsetKm;
   const sunDir = sunDirection(settings.bearing, settings.elevation);
   const originLat = Number(earth.latDeg.toFixed(4));
   const originLon = Number(earth.lonDeg.toFixed(4));
   const enu = enuFrameAt(originLat, originLon);
+  const effectiveTerrace = Math.max(land.shape.terrace, biome.canyonTerrace * 0.85);
   const terrain: UniformValues = {
     baseCells: land.shape.baseCells,
     octaves: land.shape.octaves,
     ridge: land.shape.ridge,
     warp: land.shape.warp,
     sharpness: land.shape.sharpness,
-    terrace: land.shape.terrace,
+    terrace: effectiveTerrace,
     reliefScale: settings.relief,
     reliefKm,
     erosion: land.shape.erosion * settings.erosion,
@@ -334,13 +343,24 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     earthEast: enu.east,
     earthUp: enu.up,
     earthNorth: enu.north,
+    baseWaterLevelKm,
+    aridity: biome.aridity,
+    duneStrength: biome.duneStrength,
+    canyonTerrace: biome.canyonTerrace,
+    fjordPotential: biome.fjordPotential,
   };
-  const erosion = { strength: land.fluvial * settings.erosion, baseLevel: waterLevel };
+  const erosionStrength = land.fluvial * settings.erosion * (1 - biome.duneStrength * 0.85);
+  const erosion = { strength: erosionStrength, baseLevel: baseWaterLevelKm };
   const terrainKey = JSON.stringify({ terrain, erosion, originLat, originLon });
-  const baseSnowKm = climaticSnowLineKm(earth.latDeg);
-  const presetSnowBias = Math.min(land.snowFraction / 0.55, 1.8);
-  const snowLine = Math.max(0.08, baseSnowKm * presetSnowBias - (settings.snow - 1) * SNOW_LINE_SHIFT);
-  const treeLine = Math.max(0.05, baseSnowKm * TREE_TO_SNOW_RATIO * (0.7 + land.treeFraction * 0.7));
+  // Real Earth climate drives snow, vegetation, and rock; preset applies only a subtle character accent.
+  const presetSnowNudge = 0.92 + Math.min(land.snowFraction, 1.2) * 0.15;
+  const snowLine = Math.max(0.2, biome.snowLineKm * presetSnowNudge - (settings.snow - 1) * SNOW_LINE_SHIFT);
+  const treeLine = Math.max(0.02, biome.treeLineKm * (0.85 + land.treeFraction * 0.3));
+  const rockTint: Vec3 = [
+    mix(land.rock[0], biome.rockTint[0], 0.35 + biome.aridity * 0.65),
+    mix(land.rock[1], biome.rockTint[1], 0.35 + biome.aridity * 0.65),
+    mix(land.rock[2], biome.rockTint[2], 0.35 + biome.aridity * 0.65),
+  ];
   const fogFloor = Math.max(waterLevel, earth.elevationKm - 0.15);
   const haze = settings.haze * rig.mist;
   const weather = cloudWeather(preset.cloudType, settings.fog);
@@ -381,18 +401,22 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       halo: rig.halo,
       stars: rig.stars,
       waterLevel,
+      seaLevel,
       snowLine,
       treeLine,
-      snow: Math.min(settings.snow, 1),
-      greenery: settings.greenery * land.lushness,
-      forest: land.forest * settings.forest,
-      flowers: land.flowers * settings.flowers,
+      snow: Math.min(settings.snow, 1) * (1 - smoothstep(0.65, 0.92, biome.aridity)),
+      greenery: settings.greenery * land.lushness * biome.greeneryScale,
+      forest: land.forest * settings.forest * biome.forestScale,
+      flowers: land.flowers * settings.flowers * biome.greeneryScale,
       ripples: settings.ripples,
       haze,
-      fog: settings.fog,
+      fog: settings.fog * (1 - biome.aridity * 0.7),
       fogFloor,
       fogHeight: settings.fogHeight,
-      rockTint: land.rock,
+      rockTint,
+      aridity: biome.aridity,
+      duneStrength: biome.duneStrength,
+      desertSand: biome.desertSand,
       waterAbsorb: land.waterAbsorb,
       waterScatter: land.waterScatter,
       cloudCoverage: sky.low.coverage,

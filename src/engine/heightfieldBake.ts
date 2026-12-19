@@ -79,7 +79,7 @@ export class HeightfieldBake {
     const gl = this.gl;
     const coarse = () => createRenderTexture(gl, gl.RGBA32F, EROSION_SIZE);
     return {
-      source: createRenderTexture(gl, gl.RGBA32F, HEIGHTMAP_SIZE),
+      source: createRenderTexture(gl, gl.RG32F, HEIGHTMAP_SIZE),
       original: coarse(),
       state: [coarse(), coarse()],
     };

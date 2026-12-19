@@ -55,9 +55,9 @@ const ALTITUDE_SPEED_FACTOR = 1.5;
 export const MAX_SPEED_ALTITUDE_KM = 20_000;
 const MANUAL_CLIMB_RATE = 1.4;
 const ORBIT_PITCH_START_KM = 25;
-const ORBIT_PITCH_FULL_KM = 800;
-const ORBIT_TARGET_PITCH = -84 * (Math.PI / 180);
-const ORBIT_PITCH_EASE_RATE = 1.8;
+const ORBIT_PITCH_FULL_KM = 650;
+const ORBIT_TARGET_PITCH = -89.6 * (Math.PI / 180);
+const ORBIT_PITCH_EASE_RATE = 2.0;
 const ZERO_STEERING: SteeringRates = { yawRate: 0, pitchRate: 0 };
 
 function clampUnit(value: number): number {

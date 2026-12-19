@@ -16,6 +16,10 @@ const MAX_SEED_ATTEMPTS = 256;
 const MAX_SEED_LAT_SIN = Math.sin(76 * DEG_TO_RAD);
 const MIN_SEED_LAT_SIN = Math.sin(-68 * DEG_TO_RAD);
 const RELIEF_PROBE_DEG = 0.25;
+const NEARBY_SEA_PROBE_DEG = 0.45;
+const PATCH_WATER_PROBE_KM = 18;
+const PATCH_WATER_STEP_KM = 3;
+const MAPPED_LAKE_THRESHOLD = 0.72;
 const MAX_LATITUDE_DEG = 89.5;
 
 export interface EarthCoords {
@@ -30,6 +34,10 @@ export interface EarthSample {
 
 export interface EarthLocation extends EarthCoords, EarthSample {
   readonly localReliefKm: number;
+  readonly minNearbyElevationKm: number;
+  readonly patchMinElevationKm: number;
+  /** Natural surface elevation (km) of a mapped inland lake inside the 48 km patch, or null if none. */
+  readonly lakeElevationKm: number | null;
 }
 
 export interface EnuFrame {
@@ -142,19 +150,56 @@ export function sampleEarthDem(dem: EarthDem, latDeg: number, lonDeg: number): E
   return { elevationKm: sampleGrid(elevationsKm), waterMask: sampleGrid(waterMask) };
 }
 
-function measureLocalReliefKm(dem: EarthDem, latDeg: number, lonDeg: number): number {
-  let minKm = Infinity;
-  let maxKm = -Infinity;
+interface LocalNeighborhood {
+  readonly localReliefKm: number;
+  readonly minNearbyElevationKm: number;
+  readonly patchMinElevationKm: number;
+  readonly lakeElevationKm: number | null;
+}
+
+function measureLocalNeighborhood(dem: EarthDem, latDeg: number, lonDeg: number): LocalNeighborhood {
+  let minNearKm = Infinity;
+  let maxNearKm = -Infinity;
+  let minWideKm = Infinity;
   const cosLat = Math.max(0.2, Math.cos(latDeg * DEG_TO_RAD));
-  const dLon = RELIEF_PROBE_DEG / cosLat;
+  const dLonNear = RELIEF_PROBE_DEG / cosLat;
+  const dLonWide = NEARBY_SEA_PROBE_DEG / cosLat;
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
-      const elevation = sampleEarthDem(dem, latDeg + dy * RELIEF_PROBE_DEG, lonDeg + dx * dLon).elevationKm;
-      if (elevation < minKm) minKm = elevation;
-      if (elevation > maxKm) maxKm = elevation;
+      const elevNear = sampleEarthDem(dem, latDeg + dy * RELIEF_PROBE_DEG, lonDeg + dx * dLonNear).elevationKm;
+      if (elevNear < minNearKm) minNearKm = elevNear;
+      if (elevNear > maxNearKm) maxNearKm = elevNear;
+      const elevWide = sampleEarthDem(dem, latDeg + dy * NEARBY_SEA_PROBE_DEG, lonDeg + dx * dLonWide).elevationKm;
+      if (elevWide < minWideKm) minWideKm = elevWide;
     }
   }
-  return Math.max(0, maxKm - minKm);
+  let patchMinElevationKm = Infinity;
+  let lakeMinElevationKm = Infinity;
+  let hasMappedLake = false;
+  const origin: EarthCoords = { latDeg, lonDeg };
+  for (let dz = -PATCH_WATER_PROBE_KM; dz <= PATCH_WATER_PROBE_KM; dz += PATCH_WATER_STEP_KM) {
+    for (let dx = -PATCH_WATER_PROBE_KM; dx <= PATCH_WATER_PROBE_KM; dx += PATCH_WATER_STEP_KM) {
+      const point = offsetEarthCoords(origin, [dx, dz]);
+      const sample = sampleEarthDem(dem, point.latDeg, point.lonDeg);
+      if (sample.elevationKm < patchMinElevationKm) patchMinElevationKm = sample.elevationKm;
+      if (sample.waterMask >= MAPPED_LAKE_THRESHOLD) {
+        hasMappedLake = true;
+        if (sample.elevationKm < lakeMinElevationKm) lakeMinElevationKm = sample.elevationKm;
+      }
+    }
+  }
+  return {
+    localReliefKm: Math.max(0, maxNearKm - minNearKm),
+    minNearbyElevationKm: Math.min(minNearKm, minWideKm),
+    patchMinElevationKm,
+    lakeElevationKm: hasMappedLake ? lakeMinElevationKm : null,
+  };
+}
+
+/** Samples elevation, inland water, local relief, and coastal proximity at a real Earth coordinate. */
+export function sampleEarthLocation(dem: EarthDem, latDeg: number, lonDeg: number): EarthLocation {
+  const sample = sampleEarthDem(dem, latDeg, lonDeg);
+  return { latDeg, lonDeg, ...sample, ...measureLocalNeighborhood(dem, latDeg, lonDeg) };
 }
 
 /** Deterministically maps a seed to an area-weighted random land location on Earth. */
@@ -169,13 +214,10 @@ export function seedToEarthLocation(dem: EarthDem, seed: number): EarthLocation 
     const latDeg = Math.asin(sinLat) * RAD_TO_DEG;
     const sample = sampleEarthDem(dem, latDeg, lonDeg);
     if (sample.elevationKm > MIN_LAND_ELEVATION_KM) {
-      return { latDeg, lonDeg, ...sample, localReliefKm: measureLocalReliefKm(dem, latDeg, lonDeg) };
+      return { latDeg, lonDeg, ...sample, ...measureLocalNeighborhood(dem, latDeg, lonDeg) };
     }
   }
-  // Fallback: Swiss Alps if an adversarial RNG stream somehow missed land on every attempt.
-  const fallback: EarthCoords = { latDeg: 46.55, lonDeg: 7.98 };
-  const sample = sampleEarthDem(dem, fallback.latDeg, fallback.lonDeg);
-  return { ...fallback, ...sample, localReliefKm: measureLocalReliefKm(dem, fallback.latDeg, fallback.lonDeg) };
+  return sampleEarthLocation(dem, 46.55, 7.98);
 }
 
 /** Orthonormal East-North-Up basis in ECEF (+Y North Pole, +X 0° lon, +Z 90°E). */

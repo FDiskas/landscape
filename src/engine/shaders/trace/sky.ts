@@ -191,9 +191,13 @@ vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
 
 /** Air mass along the ray (km at ground density) for a density that falls off with height. */
 float airPath(vec3 ro,vec3 rd,float t,float falloff){
-  float k=rd.y*falloff;
+  // Clamp the endpoint height to sea level (with Earth curvature) so downward rays from high altitude never explode underground.
+  float endY=max(ro.y+rd.y*t+earthDrop(t),0.);
+  float startY=max(ro.y,0.);
+  float dy=(endY-startY)/max(t,1e-4);
+  float k=dy*falloff;
   float path=abs(k)>1e-4?(1.-exp(-t*k))/k:t;
-  return exp(-ro.y*falloff)*path;
+  return exp(-startY*falloff)*path;
 }
 
 /** Transmittance and in-scattered light of the air between the eye and a point. */

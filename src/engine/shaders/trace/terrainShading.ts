@@ -115,12 +115,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1
     +(solidNoise(p,.06,fp).g-.5)*.18+(solidNoise(p,.012,fp).b-.5)*.22+(solidNoise(p,.0035,fp).a-.5)*.14;
   float hold=nBase.y+patchy+drainage*.14-convex*.18;
-  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel);
+  float humid=1.-smoothstep(.3,.78,aridity);
+  float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel)*humid;
   // Scree collects in hollows below steep faces, and as a ragged apron where the face gives way to turf.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
   float apron=smoothstep(.5,.6,hold)*(1.-smoothstep(.66,.78,hold));
   float scree=max(smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover),
-    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55);
+    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55)*(1.-duneStrength*.9);
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
   float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
   float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
@@ -134,11 +135,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Boulders sit on top of everything but snow and trees.
   float near=fade>0.?nearFade(footprintDistance):0.;
   vec2 stone=near>0.?boulderField(xz,boulderDensity(xz,ground,baked.y)):vec2(0);
-  float boulder=smoothstep(.00003,.00015,stone.x)*near;
+  float boulder=smoothstep(.00003,.00015,stone.x)*near*(1.-duneStrength*.95);
   grassCover*=1.-boulder;
   scree*=1.-boulder;
 
-  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder);
+  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder)*(1.-duneStrength*.9);
   vec3 surfaceNormal=n;
   vec4 bump=rockBump(p,n,fp);
   n=normalize(mix(n,bump.xyz,rockiness));
@@ -148,6 +149,16 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   rock*=mix(.72,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
+  // Arid deserts warm exposed strata and mantle gentle slopes with wind-rippled desert sand.
+  if(aridity>.05){
+    float sandMantle=sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95);
+    float ripple=detailNoise(xz*vec2(1.,3.5),.018,.53,fp).g;
+    vec3 duneCol=desertSand*(.86+.26*fine.g+.10*(ripple-.5));
+    // Sedimentary red-rock banding in canyons (Grand Canyon) contrasts warm ochre and terracotta layers.
+    float bandTone=.82+.34*sin(ground*48.+beds.y*4.);
+    vec3 canyonRock=mix(rock,desertSand*bandTone*.92,aridity*.72);
+    rock=mix(canyonRock,duneCol,sandMantle);
+  }
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
   // Talus under a face is weathered and lichened, darker than fresh gravel.
   gravel*=mix(1.,.5,apron);
@@ -298,27 +309,6 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
   float glint=smoothstep(.55,.9,solidNoise(p,.0035,fp).g);
   color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
-
-  // Real inland lakes and rivers sit at their true local elevation above sea level.
-  float riverLake=inlandWaterAt(xz);
-  float waterMask=smoothstep(.26,.62,riverLake)*smoothstep(.58,.88,nBase.y)*smoothstep(0.,.008,rel);
-  if(waterMask>.01){
-    float wetEdge=smoothstep(.16,.38,riverLake)*(1.-waterMask);
-    color*=mix(1.,.55,wetEdge);
-    vec4 rippleSample=detailNoise(xz,.035,.61,fp);
-    vec2 tilt=(rippleSample.gb-.5)*(.025+.06*ripples);
-    vec3 wn=normalize(vec3(tilt.x,1.,tilt.y));
-    float cosTheta=max(dot(-rd,wn),0.);
-    float fresnel=.02+.98*pow(1.-cosTheta,5.);
-    vec3 reflDir=reflect(rd,wn);
-    vec3 reflAir;
-    vec3 skyRefl=skyRadiance(normalize(vec3(reflDir.x,max(reflDir.y,.02),reflDir.z)),dot(reflDir,sunDir),reflAir);
-    vec3 bodyCol=waterScatter*(sky*.9+sunColor*max(sunDir.y,0.)*sunVis*.45);
-    vec3 whv=normalize(sunDir-rd);
-    float spec=pow(max(dot(wn,whv),0.),140.)*max(sunDir.y,0.)*sunVis;
-    vec3 riverCol=mix(bodyCol,skyRefl,fresnel)+sunColor*spec*.85;
-    color=mix(color,riverCol,waterMask);
-  }
   return color;
 }
 `;

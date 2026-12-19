@@ -1,6 +1,18 @@
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
 // ---------------------------------------------------------------- frame
+/** Distance along ray (ro, rd) to leave the circular local patch cylinder of radius R. */
+float localCylinderExit(vec3 ro,vec3 rd,float radius){
+  vec2 p=ro.xz;
+  vec2 d=rd.xz;
+  float a=dot(d,d);
+  if(a<1e-6)return 0.;
+  float b=dot(p,d);
+  float c=dot(p,p)-radius*radius;
+  if(c>=0.)return 0.;
+  return (-b+sqrt(max(b*b-a*c,0.)))/a;
+}
+
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
   vec3 color=skyRadiance(rd,dot(rd,sunDir),air);
@@ -8,9 +20,11 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   int steps=quality==0?220:quality==1?360:560;
   PlantProbe plants;
   float tHit=traceTerrain(ro,rd,min(tWater,MAX_DIST),steps,true,plants);
+  float hitRadius=0.;
   if(tHit>0.){
     vec3 hitPos=ro+rd*tHit;
-    if(max(abs(hitPos.x),abs(hitPos.z))>GLOBE_LOCAL_LIMIT_KM)tHit=-1.;
+    hitRadius=length(hitPos.xz);
+    if(hitRadius>GLOBE_LOCAL_LIMIT_KM)tHit=-1.;
   }
 #ifdef FOLIAGE_VOLUME
   FoliageView leaves=plants.view;
@@ -32,16 +46,21 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   }else
 #endif
   if(tHit>0.){
-    color=shadeTerrain(ro+rd*tHit,rd,tHit,true,plants);
-    clinging=slopeMist(ro+rd*tHit,rd,tHit,air);
+    vec3 hitPos=ro+rd*tHit;
+    color=shadeTerrain(hitPos,rd,tHit,true,plants);
+    clinging=slopeMist(hitPos,rd,tHit,air);
     color=color*clinging.a+clinging.rgb;
+    float edgeBlend=smoothstep(GLOBE_LOCAL_BLEND_KM,GLOBE_LOCAL_LIMIT_KM,hitRadius);
+    if(edgeBlend>.01){
+      color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
+    }
     tEnd=tHit;
-  }else if(tWater<MAX_DIST&&max(abs((ro+rd*tWater).x),abs((ro+rd*tWater).z))<=GLOBE_LOCAL_LIMIT_KM){
-    // The lake or sea sits under the same air as its shores, so it fades with them.
+  }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=GLOBE_LOCAL_LIMIT_KM){
+    // The lake or fjord sea sits under the same air as its shores, so it fades with them.
     color=shadeWater(ro+rd*tWater,rd,tWater,jitter);
     tEnd=tWater;
   }else{
-    float tExit=max(0.,(GLOBE_LOCAL_LIMIT_KM-max(abs(ro.x),abs(ro.z)))/max(length(rd.xz),.01));
+    float tExit=localCylinderExit(ro,rd,GLOBE_LOCAL_LIMIT_KM);
     float tGlobe=intersectGlobe(ro,rd,tExit);
     if(tGlobe>0.){
       color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
@@ -121,9 +140,11 @@ float blueNoise(ivec2 pixel,ivec2 shift){
 }
 
 void main(){
-  pixelAngle=2.*tanHalfFov/resolution.y;
+  // Narrow wide-angle rectilinear distortion at orbital altitudes so the Earth globe stays perfectly circular.
+  float viewTan=mix(tanHalfFov,min(tanHalfFov,.34),smoothstep(400.,3500.,cameraAltitudeKm));
+  pixelAngle=2.*viewTan/resolution.y;
   vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
-  vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
+  vec3 rd=normalize(camForward+viewTan*(uv.x*camRight+uv.y*camUp));
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);

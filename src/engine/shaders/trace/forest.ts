@@ -39,9 +39,7 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   }
   // Along the water's edge the soil is wet and the shore is exposed: the trees there stand wide apart.
   float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,ground+slack-waterLevel));
-  // Real rivers and elevated lakes stay clear of trees.
-  float dryChannel=1.-smoothstep(.24,.5,inlandWaterAt(xz));
-  return broad*above*under*shore*dryChannel;
+  return broad*above*under*shore;
 }
 float forestDensity(vec2 xz,float ground,float upness){return forestCover(xz,ground,upness,0.);}
 
@@ -77,9 +75,9 @@ bool drawnAsModel(vec3 foot,vec3 traits){
 
 const float SPRUCE=0., BROADLEAF=1., LARCH=2.;
 
-/** Broadleaf share of the woods: valley floors are deciduous, slopes are conifer. */
+/** Broadleaf share of the woods: valley floors and lowlands are deciduous, high slopes are conifer. */
 float broadleafShare(float ground){
-  return .4*(1.-smoothstep(waterLevel+.04,waterLevel+.3,ground));
+  return .62*(1.-smoothstep(waterLevel+.08,waterLevel+.55,ground));
 }
 
 /**

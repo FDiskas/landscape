@@ -2,7 +2,6 @@
 export const GROUND = /* glsl */ `
 // ---------------------------------------------------------------- terrain
 float baseHeight(vec2 xz){return textureLod(heightTex,xz/tileSize,0.).r;}
-float inlandWaterAt(vec2 xz){return textureLod(heightTex,xz/tileSize,0.).b;}
 vec4 surfaceAt(vec2 xz){return textureLod(surfaceTex,xz/tileSize,0.);}
 vec3 bakedNormal(vec4 s){return vec3(s.x,sqrt(max(1.-dot(s.xy,s.xy),0.)),s.y);}
 float detailFade(float t){return 1.-smoothstep(DETAIL_NEAR,DETAIL_FAR,t);}

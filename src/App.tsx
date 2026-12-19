@@ -9,9 +9,9 @@ import { useWallpaperExport } from "./app/useWallpaperExport";
 import { readViewState, type ViewState } from "./app/urlState";
 import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
-import { defaultCamera, type CameraState } from "./engine/camera";
+import { defaultCamera, frameEarthTarget, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
-import { cameraEarthCoords, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
+import { cameraEarthCoords, sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
 import { CoordinateField } from "./ui/CoordinateField";
@@ -120,13 +120,24 @@ export function App() {
 
   const togglePanel = (next: Exclude<Panel, null>) => setPanel((current) => (current === next ? null : next));
 
+  function resetView(): void {
+    const currentLat = camera.lat;
+    const currentLon = camera.lon;
+    if (earthDem && currentLat !== undefined && currentLon !== undefined) {
+      updateCamera(frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), camera.fov));
+      return;
+    }
+    const framing = defaultCamera(settings.landscape, settings.seed);
+    updateCamera({ ...framing, lat: currentLat, lon: currentLon });
+  }
+
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
     Space: () => setPlaying((value) => !value),
     KeyH: () => setHidden((value) => !value),
     KeyF: toggleFullscreen,
     KeyP: openExport,
-    KeyR: () => updateCamera(defaultCamera(settings.landscape, settings.seed)),
+    KeyR: resetView,
     Escape: () => (panel ? setPanel(null) : setHidden(false)),
   };
   const shortcutsRef = useRef(shortcuts);
@@ -158,7 +169,12 @@ export function App() {
   }, [camera, earthDem, settings.seed]);
 
   function jumpToCoords(coords: EarthCoords): void {
-    updateCamera({ ...camera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg });
+    if (camera.altitude >= 55 || !earthDem) {
+      updateCamera({ ...camera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg });
+      return;
+    }
+    const target = sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg);
+    updateCamera(frameEarthTarget(target, camera.fov));
   }
 
   return (
@@ -176,7 +192,7 @@ export function App() {
           onMode={setMode}
           playing={playing}
           onPlay={() => setPlaying((value) => !value)}
-          onResetView={() => updateCamera(defaultCamera(settings.landscape, settings.seed))}
+          onResetView={resetView}
           onSave={openExport}
           onShare={() => void sharer.share()}
           onFullscreen={toggleFullscreen}

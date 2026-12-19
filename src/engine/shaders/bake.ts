@@ -16,7 +16,8 @@ uniform vec2 texSize;
 uniform uint seed;
 uniform int baseCells, octaves;
 uniform float ridge, warp, sharpness, terrace, reliefScale;
-uniform float erosion, reliefKm, tileSize;
+uniform float erosion, reliefKm, tileSize, baseWaterLevelKm;
+uniform float aridity, duneStrength, canyonTerrace, fjordPotential;
 out vec4 frag;
 
 const float EARTH_RADIUS_KM=6371.;
@@ -105,18 +106,34 @@ vec3 gullies(vec2 p,vec2 dir,int period,uint salt){
   return sum/weight;
 }
 
+float duneField(vec2 uv){
+  // Sweeping wind-sculpted linear & star dunes (~1.5-2.5 km crest spacing, asymmetric slip-faces).
+  vec2 p=uv*12.;
+  vec2 w=vec2(gradientNoise(p*.35+vec2(4,9),6,seed+17u).x,gradientNoise(p*.35+vec2(19,2),6,seed+53u).x);
+  vec2 q=p+w*1.6;
+  float primary=1.-abs(sin(q.x*1.7+q.y*.65+w.y*2.4));
+  float star=1.-abs(sin(q.y*2.1-q.x*.85+w.x*2.1));
+  float ridgeShape=pow(mix(primary,max(primary,star*.82),.42),1.35);
+  float crossRipple=gradientNoise(q*2.4,24,seed+91u).x*.12;
+  return sat(ridgeShape*.88+crossRipple);
+}
+
 void main(){
   vec2 uv=gl_FragCoord.xy/texSize;
   vec2 relKm=relKmOf(uv);
   vec2 dem=sampleEarth(relKm);
   float realElevKm=dem.x;
-  float inlandWater=dem.y;
+  float rawWater=dem.y;
 
-  // Measure macro slope of the real Earth DEM over 3 km to detect mountains, canyons and fjords.
-  float probeKm=3.;
-  float dxDem=sampleEarth(relKm+vec2(probeKm,0)).x-sampleEarth(relKm-vec2(probeKm,0)).x;
-  float dzDem=sampleEarth(relKm+vec2(0,probeKm)).x-sampleEarth(relKm-vec2(0,probeKm)).x;
-  float realSlope=length(vec2(dxDem,dzDem))/(2.*probeKm);
+  // Measure macro slope and prominence over the real DEM so peaks stand out and plains stay gentle.
+  float probeKm=4.;
+  float eEast=sampleEarth(relKm+vec2(probeKm,0)).x;
+  float eWest=sampleEarth(relKm-vec2(probeKm,0)).x;
+  float eNorth=sampleEarth(relKm+vec2(0,probeKm)).x;
+  float eSouth=sampleEarth(relKm-vec2(0,-probeKm)).x;
+  float realSlope=length(vec2(eEast-eWest,eNorth-eSouth))/(2.*probeKm);
+  float localAvg=(eEast+eWest+eNorth+eSouth)*.25;
+  float prominence=realElevKm-localAvg;
 
   float e=.5/texSize.x;
   float h=presetMountainField(uv);
@@ -133,27 +150,48 @@ void main(){
   }
   float carved=(acc.x-.25)*erosion*slopeMask;
 
-  // Fade procedural synthesis near the outer margin so the 48 km patch joins the global sphere cleanly.
-  float edgeDist=max(abs(relKm.x),abs(relKm.y));
-  float patchFade=1.-smoothstep(tileSize*.36,tileSize*.47,edgeDist);
+  // Circular radial fade avoids any straight rectangular edge when seen from high altitude.
+  float radialFade=1.-smoothstep(tileSize*.34,tileSize*.46,length(relKm));
 
-  // Land stays true to real coastlines; mountains amplify procedural ridges, plains stay gentle.
+  // Mapped lake basin from the real DEM (0 outside lakes, 1 inside lakes): carves smoothly below baseWaterLevelKm
+  // so Landscape Lab's single waterDistance + shadeWater pipeline renders lakes with the real shoreline.
+  float lakeMask=smoothstep(.45,.88,rawWater);
+  float dry=1.-lakeMask;
+
+  // Land stays true to real coastlines; procedural detail respects real DEM peaks and stays gentle on plains.
   float land=smoothstep(-.03,.08,realElevKm);
-  float elevRough=smoothstep(.12,1.9,realElevKm);
-  float slopeRough=smoothstep(.005,.06,realSlope);
-  float mountainShare=sat(max(elevRough,slopeRough*1.3));
-  float detailAmpKm=mix(.12,max(reliefKm,1.15)*1.15,mountainShare)*reliefScale;
-  float dry=1.-smoothstep(.15,.65,inlandWater);
+  float elevRough=smoothstep(.25,2.4,realElevKm);
+  float slopeRough=smoothstep(.008,.075,realSlope);
+  float mountainShare=sat(max(elevRough,slopeRough*1.25));
+  float alpineAmpKm=mix(.038,min(reliefKm,1.35)*.62,mountainShare)*reliefScale;
 
-  // Zero-mean procedural offset plus carved gullies, anchored to real elevation.
-  float centered=(h-.30)+carved;
-  float detailKm=centered*detailAmpKm*land*dry*patchFade;
-  // Real rivers and lakes sit in softly incised beds so water surfaces remain continuous.
-  float waterCarve=smoothstep(.2,.85,inlandWater)*.04*land*patchFade;
-  float heightKm=realElevKm+detailKm-waterCarve;
-  if(realElevKm>.02)heightKm=max(heightKm,.004);
+  // Alpine ridges sharpen real DEM maxima and carve glacial valleys; dunes replace jagged peaks in sand seas.
+  float alpineSignal=(h-.36)+carved+clamp(prominence*.35,-.18,.32);
+  float duneSignal=(duneField(uv)-.42);
+  float duneAmpKm=.26*reliefScale;
+  float detailKm=mix(alpineSignal*alpineAmpKm,duneSignal*duneAmpKm,duneStrength)*land*dry*radialFade;
 
-  frag=vec4(heightKm,1.,inlandWater,realElevKm);
+  // Carve a deep stepped canyon gorge in Colorado-style arid plateaus down below baseWaterLevelKm for the river.
+  float meander=gradientNoise(uv*4.+vec2(3,7),4,seed+131u).x*2.4+gradientNoise(uv*8.+vec2(11,5),8,seed+167u).x*.9;
+  float canyonDist=abs(relKm.x+meander*1.1);
+  float canyonWall=1.-smoothstep(.35,2.4,canyonDist);
+  float canyonSteps=floor(canyonWall*5.)/5.;
+  float canyonProfile=mix(canyonWall,canyonSteps,.45);
+  float canyonDepthKm=canyonTerrace*dry*canyonProfile*.78*land*radialFade;
+
+  // Carve a glacial U-shaped fjord sea inlet down to sea level in coastal high-latitude fjord zones.
+  float fjordPath=abs(relKm.x+meander*.85);
+  float fjordWall=1.-smoothstep(.55,2.3,fjordPath);
+  float fjordU=fjordWall*fjordWall*(3.-2.*fjordWall);
+  float fjordCutKm=fjordPotential*dry*fjordU*(realElevKm+.14)*land*radialFade;
+
+  float landHeightKm=realElevKm+detailKm-canyonDepthKm-fjordCutKm;
+  // Depress mapped lake basins cleanly below baseWaterLevelKm with a gently sloping bed toward the DEM shoreline.
+  float lakeBedKm=baseWaterLevelKm-.055*lakeMask;
+  float heightKm=mix(landHeightKm,lakeBedKm,lakeMask);
+  if(realElevKm>.02&&fjordPotential<.2&&lakeMask<.1&&canyonTerrace<.2)heightKm=max(heightKm,.004);
+
+  frag=vec4(heightKm,1.,0.,0.);
 }
 `;
 
@@ -283,15 +321,11 @@ const float DRAINAGE_LOG_RANGE=16.;
 
 void main(){
   vec2 uv=gl_FragCoord.xy/vec2(textureSize(source,0));
-  vec4 src=texelFetch(source,ivec2(gl_FragCoord.xy),0);
-  float h=src.r;
+  float h=texelFetch(source,ivec2(gl_FragCoord.xy),0).r;
   vec4 after=cubicSample(eroded,uv);
   float before=cubicSample(original,uv).r;
   float drainage=sat(log2(max(after.y*areaScale,1.))/DRAINAGE_LOG_RANGE);
-  float heightKm=h+after.x-before;
-  float stream=smoothstep(.64,.86,drainage)*smoothstep(.02,.08,heightKm);
-  float inlandWater=max(src.b,stream*.85);
-  frag=vec4(heightKm,drainage,inlandWater,src.a);
+  frag=vec4(h+after.x-before,drainage,0,1);
 }
 `;
 

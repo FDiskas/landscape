@@ -45,6 +45,6 @@ export const GALLERY: readonly GalleryItem[] = [
     "earth-orbit",
     "Earth from orbit",
     "Full planet globe over Europe and Africa with atmosphere and clouds",
-    "#landscape=alpine&seed=7&crowns=solid&relief=1&erosion=1&water=0&snow=1&greenery=1&forest=1&flowers=1&ripples=0.3&haze=1&fogHeight=0.15&cloudHeight=0&contrast=0.12&saturation=1.08&warmth=0&bloom=0.55&grain=0.12&vignette=0.25&lighting=morning&bearing=110&elevation=38&clouds=0.38&fog=0&exposure=-0.25&c.x=0&c.z=0&c.altitude=16500&c.yaw=0&c.pitch=-1.55&c.fov=55&c.lat=36&c.lon=16",
+    "#landscape=alpine&seed=7&crowns=solid&relief=1&erosion=1&water=0&snow=1&greenery=1&forest=1&flowers=1&ripples=0.3&haze=1&fogHeight=0.15&cloudHeight=0&contrast=0.12&saturation=1.08&warmth=0&bloom=0.55&grain=0.12&vignette=0.25&lighting=morning&bearing=110&elevation=38&clouds=0.45&fog=0&exposure=-0.25&c.x=0&c.z=0&c.altitude=16500&c.yaw=0&c.pitch=-1.565&c.fov=55&c.lat=36&c.lon=16",
   ),
 ];

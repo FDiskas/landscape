@@ -50,7 +50,7 @@ export class TerrainBake {
   ) {
     this.programs = config.programs;
     const size = HEIGHTMAP_SIZE;
-    this.height = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: size, height: size, repeat: true, mipmaps: true });
+    this.height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true, mipmaps: true });
     this.surface = createTexture2D(gl, { internalFormat: config.surfaceFormat, width: size, height: size, repeat: true });
     this.shadow = createTexture2D(gl, { internalFormat: gl.R8, width: size, height: size, repeat: true });
     const probe = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: PROBE_SIZE, height: PROBE_SIZE });

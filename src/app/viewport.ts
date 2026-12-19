@@ -15,7 +15,7 @@ import {
 import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
 import {
   cameraEarthCoords,
-  sampleEarthDem,
+  sampleEarthLocation,
   seedToEarthLocation,
   type EarthDem,
   type EarthLocation,
@@ -126,8 +126,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
  */
 function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: CameraState): EarthLocation {
   if (camera.lat !== undefined && camera.lon !== undefined) {
-    const sample = sampleEarthDem(dem, camera.lat, camera.lon);
-    return { latDeg: camera.lat, lonDeg: camera.lon, ...sample, localReliefKm: 0 };
+    return sampleEarthLocation(dem, camera.lat, camera.lon);
   }
   return seedToEarthLocation(dem, settings.seed);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEG, MAX_ALTITUDE_KM, MAX_PITCH, MIN_ALTITUDE_KM, clampAltitude, type CameraState } from "./camera";
+import { DEG, MAX_ALTITUDE_KM, MAX_PITCH, MIN_ALTITUDE_KM, clampAltitude, frameEarthTarget, type CameraState } from "./camera";
 import {
   BOOST_SPEED_SCALE,
   MAX_PITCH_RATE_RAD_PER_SEC,
@@ -190,7 +190,7 @@ describe("stepCameraFlight", () => {
   });
 
   test("clamps pitch within camera limits during sustained upward steering", () => {
-    const nearTop: CameraState = { ...LEVEL_CAMERA, pitch: 88 * DEG };
+    const nearTop: CameraState = { ...LEVEL_CAMERA, pitch: 89 * DEG };
     const next = stepCameraFlight(
       nearTop,
       { ...IDLE_CONTROLS, forward: 1, steering: { x: 0, y: 1 } },
@@ -253,5 +253,35 @@ describe("stepCameraFlight", () => {
       { deltaSeconds: 0.25, surfaceLevel: flatGround },
     );
     expect(boosted.z).toBeCloseTo(normal.z * BOOST_SPEED_SCALE, 6);
+  });
+
+  test("frameEarthTarget steps back from mountain peaks and preserves coordinates", () => {
+    const matterhorn = frameEarthTarget({
+      latDeg: 45.976,
+      lonDeg: 7.658,
+      elevationKm: 2.81,
+      waterMask: 0,
+      localReliefKm: 1.5,
+      minNearbyElevationKm: 1.4,
+      patchMinElevationKm: 1.5,
+      lakeElevationKm: null,
+    });
+    expect(matterhorn.lat).toBe(45.976);
+    expect(matterhorn.lon).toBe(7.658);
+    expect(matterhorn.z).toBeLessThan(-3);
+    expect(matterhorn.pitch).toBeGreaterThan(0);
+
+    const vilnius = frameEarthTarget({
+      latDeg: 54.687,
+      lonDeg: 25.28,
+      elevationKm: 0.16,
+      waterMask: 0,
+      localReliefKm: 0.05,
+      minNearbyElevationKm: 0.1,
+      patchMinElevationKm: 0.13,
+      lakeElevationKm: null,
+    });
+    expect(vilnius.altitude).toBeLessThan(0.2);
+    expect(vilnius.z).toBeLessThan(0);
   });
 });
