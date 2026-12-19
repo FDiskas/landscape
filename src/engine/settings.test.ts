@@ -8,6 +8,7 @@ import {
   DEFAULT_SEED,
   defaultSettings,
   isGradeOnlyChange,
+  resolveScene,
   withLandscape,
   withLighting,
   type SceneSettings,
@@ -174,5 +175,17 @@ describe("settings change classification", () => {
     expect(isGradeOnlyChange(base, { ...base })).toBe(false);
     expect(isGradeOnlyChange(base, { ...base, haze: base.haze + 0.2 })).toBe(false);
     expect(isGradeOnlyChange(base, { ...base, exposure: base.exposure + 0.2, fog: 1 })).toBe(false);
+  });
+});
+
+describe("fog values from a shared link", () => {
+  test("a Fog top or Fog outside the sliders' range is held inside it, so the shader never sees a zero-depth layer", () => {
+    const base = defaultSettings("fjord", "dawn");
+    const flat = resolveScene({ ...base, fogHeight: 0, fog: -1 }).shading;
+    const huge = resolveScene({ ...base, fogHeight: 40, fog: 99 }).shading;
+    expect(flat.fogHeight).toBe(0.03);
+    expect(flat.fog).toBe(0);
+    expect(huge.fogHeight).toBe(0.5);
+    expect(huge.fog).toBe(3);
   });
 });

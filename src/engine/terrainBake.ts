@@ -9,6 +9,7 @@ import {
 } from "./gl";
 import { HeightfieldBake, type HeightfieldPrograms } from "./heightfieldBake";
 import type { ResolvedScene } from "./settings";
+import { VALLEY_FLOOR_SIZE, valleyFloorGrid } from "./valleyFloor";
 
 /** The probe packs 2×2 heightfield texels into one RGBA texel. */
 const PROBE_SIZE = HEIGHTMAP_SIZE / 2;
@@ -37,6 +38,8 @@ export class TerrainBake {
   readonly height: WebGLTexture;
   readonly surface: WebGLTexture;
   readonly shadow: WebGLTexture;
+  /** Where cold air pools: R the valley floor, G the floor of the hollow (km); see valleyFloor.ts. */
+  readonly valleyFloor: WebGLTexture;
   private readonly framebuffers: Record<"height" | "surface" | "shadow" | "probe", WebGLFramebuffer>;
   private readonly heightfield: HeightfieldBake;
   private readonly heightProbe = new Float32Array(PROBE_SIZE * PROBE_SIZE * 4);
@@ -54,6 +57,12 @@ export class TerrainBake {
     this.height = createTexture2D(gl, { internalFormat: gl.RG32F, width: size, height: size, repeat: true, mipmaps: true });
     this.surface = createTexture2D(gl, { internalFormat: config.surfaceFormat, width: size, height: size, repeat: true });
     this.shadow = createTexture2D(gl, { internalFormat: gl.R8, width: size, height: size, repeat: true });
+    this.valleyFloor = createTexture2D(gl, {
+      internalFormat: gl.RG32F,
+      width: VALLEY_FLOOR_SIZE,
+      height: VALLEY_FLOOR_SIZE,
+      repeat: true,
+    });
     const probe = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: PROBE_SIZE, height: PROBE_SIZE });
     this.framebuffers = {
       height: createFramebuffer(gl, this.height),
@@ -87,6 +96,7 @@ export class TerrainBake {
     bindTexture(gl, UNIT.height, gl.TEXTURE_2D, this.height);
     bindTexture(gl, UNIT.surface, gl.TEXTURE_2D, this.surface);
     bindTexture(gl, UNIT.shadow, gl.TEXTURE_2D, this.shadow);
+    bindTexture(gl, UNIT.valleyFloor, gl.TEXTURE_2D, this.valleyFloor);
   }
 
   /**
@@ -134,6 +144,14 @@ export class TerrainBake {
     this.programs.surface.use({ heightTex: UNIT.height, texelKm: TILE_KM / size });
     drawInStrips(gl, this.framebuffers.surface, size);
     this.readHeightProbe();
+    this.uploadValleyFloor();
+  }
+
+  private uploadValleyFloor(): void {
+    const gl = this.gl;
+    const size = VALLEY_FLOOR_SIZE;
+    bindTexture(gl, UNIT.valleyFloor, gl.TEXTURE_2D, this.valleyFloor);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size, size, gl.RG, gl.FLOAT, valleyFloorGrid(this.heightProbe, PROBE_SIZE));
   }
 
   /** Reads the heightfield back, one texel per 2×2 block, for height questions and the peak. */

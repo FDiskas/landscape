@@ -1,6 +1,6 @@
 /** Inputs of the camera pass: textures, camera, sun, sky, weather and water uniforms. */
 export const UNIFORMS = /* glsl */ `
-uniform sampler2D heightTex, surfaceTex, shadowTex, history, blueNoiseTex, earthDemTex;
+uniform sampler2D heightTex, surfaceTex, shadowTex, valleyFloorTex, history, blueNoiseTex, earthDemTex;
 uniform sampler3D noiseTex;
 uniform samplerCube starMapTex;
 uniform vec2 resolution, subpixel;
@@ -15,8 +15,12 @@ uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
 uniform float halo, stars, starMapFaceSize, starMapEncoded;
 uniform float tileSize, maxHeight, waterLevel, seaLevel, isOcean, snowLine, treeLine;
 uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, ripples, reliefScale, haze;
-// Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.
-uniform float fog, fogFloor, fogHeight;
+// Fog: its density, and how high (km) its top lies above the water, or above the valley floor where no water lies below.
+uniform float fog, fogHeight;
+// The weather of the fog (0..1): x the sun's heat burning it off, y wind, z steam off the water, w a calm clear night pooling it.
+uniform vec4 fogWeather;
+// Plan direction the wind blows toward.
+uniform vec2 fogWind;
 // Phase (radians) of the fog's slow breathing: it follows the animation clock, so a frozen frame has one fixed phase.
 uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.

@@ -23,7 +23,6 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   float tCloudEnd=1e9;
   float open=0.;
   float veil=1.;
-  vec4 clinging=vec4(0,0,0,1);
   vec4 cloud=vec4(0,0,0,1);
   float cloudSunSeen=1.;
   float stepScale=quality==0?2.4:quality==1?1.3:.75;
@@ -73,8 +72,6 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
         vec3 hitPos=ro+rd*tHit;
         vec3 hitFlat=vec3(hitPos.x,hitPos.y+earthDrop(length(hitPos.xz)),hitPos.z);
         color=shadeTerrain(hitFlat,rd,tHit,true,plants);
-        clinging=slopeMist(hitFlat,rd,tHit,air);
-        color=color*clinging.a+clinging.rgb;
         float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
         if(edgeBlend>.01){
           color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
@@ -107,9 +104,6 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
           tCloudEnd=1e9;
         }
       }
-#ifdef FOLIAGE_VOLUME
-      foliage=foliage*clinging.a+clinging.rgb*(1.-leaves.transmittance);
-#endif
       if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
     }
   }
@@ -122,7 +116,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
     color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
   }
-  // The fog lies low, in front of the clouds when viewed from the valleys, and under opaque decks from above.
+  // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
   float fogDepthKm;
 #ifndef FOLIAGE_VOLUME
   vec4 mist=traceFog(ro,rd,min(tEnd,MAX_DIST),air,fogDepthKm);

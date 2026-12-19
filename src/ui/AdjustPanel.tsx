@@ -93,6 +93,18 @@ function formatWaterOffset(value: number): string {
   return `${meters > 0 ? "+" : ""}${meters} m`;
 }
 
+/** The fog top is stored in km, but read in metres above the water (or the valley floor where no water lies below). */
+function formatFogTop(km: number): string {
+  return `${Math.round(km * METERS_PER_KM)} m above water`;
+}
+
+const METERS_PER_KM = 1000;
+
+const SLIDER_FORMATS: Partial<Record<AdjustableKey, (value: number) => string>> = {
+  water: formatWaterOffset,
+  fogHeight: formatFogTop,
+};
+
 function extremeSliderWarning(key: AdjustableKey, value: number): string | null {
   if (key === "cloudHeight" && value <= -0.5) return "Very low cloud base; clouds may brush mountain ridges.";
   if (key === "forest" && value >= 1.7) return "Very dense forest cover; slopes become heavily wooded.";
@@ -280,7 +292,7 @@ export const AdjustPanel = memo(function AdjustPanel({
       kind: "slider",
       id: key,
       ...spec,
-      format: key === "water" ? formatWaterOffset : undefined,
+      format: SLIDER_FORMATS[key],
       warning: extremeSliderWarning(key, settings[key]),
       value: settings[key],
       active: activeSliderId === key,

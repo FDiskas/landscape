@@ -10,9 +10,10 @@ import {
 } from "./catalog";
 import { CUMULONIMBUS_SHELL_KM, resolveCloudSky, resolveManualCloudShell, type CloudTypeSelection } from "./cloudGenera";
 import { resolveEarthBiome } from "./earthBiome";
+import { fogWeatherUniform, resolveFogWeather } from "./fogWeather";
 import { enuFrameAt, worldTileOrigin, type EarthLocation } from "./earthDem";
 import type { UniformValues } from "./gl";
-import { mix, smoothstep } from "./mathUtil";
+import { clamp, mix, smoothstep } from "./mathUtil";
 
 export interface SceneSettings {
   readonly landscape: LandscapeId;
@@ -32,7 +33,10 @@ export interface SceneSettings {
   /** Height (km) of the cloud base above its usual level, which follows the peaks. */
   readonly cloudHeight: number;
   readonly haze: number;
-  /** Valley fog: its density, and how high (km) above the lake its top lies. */
+  /**
+   * Fog: its density (visibility), and the height (km) of its top above the water, or above the valley floor
+   * where no water lies below. The fog's thickness is that top minus the ground under it.
+   */
   readonly fog: number;
   readonly fogHeight: number;
   readonly bearing: number;
@@ -62,6 +66,10 @@ export interface SliderGroup {
   readonly sliders: readonly SliderSpec[];
 }
 
+/** Range of the Fog setting, and of the Fog top (km); a shared link with a value outside them is held inside. */
+const FOG_RANGE = { min: 0, max: 3 } as const;
+const FOG_TOP_RANGE_KM = { min: 0.03, max: 0.5 } as const;
+
 export const SLIDER_GROUPS: readonly SliderGroup[] = [
   {
     title: "Terrain",
@@ -89,8 +97,8 @@ export const SLIDER_GROUPS: readonly SliderGroup[] = [
       { key: "clouds", label: "Clouds", min: 0, max: 1, step: 0.01 },
       { key: "cloudHeight", label: "Cloud height", min: -1, max: 4, step: 0.05, unit: " km" },
       { key: "haze", label: "Haze", min: 0, max: 8, step: 0.01 },
-      { key: "fog", label: "Fog", min: 0, max: 3, step: 0.01 },
-      { key: "fogHeight", label: "Fog height", min: 0.03, max: 0.5, step: 0.01, unit: " km" },
+      { key: "fog", label: "Fog", ...FOG_RANGE, step: 0.01 },
+      { key: "fogHeight", label: "Fog top", ...FOG_TOP_RANGE_KM, step: 0.01, unit: " km" },
     ],
   },
   {
@@ -374,6 +382,8 @@ const KM_PER_DEW_SPREAD_DEGREE = 0.125;
 /** Valley fog and cloud are one weather: from this Fog value the air is damp enough for sheets, at the second it is saturated and nothing but sheet forms. */
 const FOG_SHEET_FROM = 0.25;
 const FOG_SHEET_FULL = 1.1;
+/** Towering of a preset's cloud (cloudType.tower) from which its weather counts as a storm, and where it is one. */
+const STORM_TOWER_FROM = 0.5, STORM_TOWER_FULL = 0.9;
 /** Dew-point spread of saturated air (degrees C): its cloud base lies just above the fog. */
 const SATURATED_DEW_SPREAD = 1.5;
 /** Cloud layer depth (km): a sheet, a fair-weather puff field, and the extra depth a full tower needs. */
@@ -525,7 +535,13 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     mix(land.rock[1], biome.rockTint[1], rockBiomeWeight),
     mix(land.rock[2], biome.rockTint[2], rockBiomeWeight),
   ];
-  const fogFloor = Math.max(waterLevel, earth.patchMinElevationKm);
+  const fogWeather = resolveFogWeather({
+    sunElevationDeg: settings.elevation,
+    isMoonlight: preset.stars >= 1,
+    cloudCover: settings.clouds,
+    ripples: settings.ripples,
+    storminess: smoothstep(STORM_TOWER_FROM, STORM_TOWER_FULL, preset.cloudType.tower) * preset.cloudType.dark,
+  });
   const haze = settings.haze * rig.mist;
   const weather = cloudWeather(preset.cloudType, settings.fog);
   const sky = resolveCloudSky({
@@ -593,9 +609,9 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       ripples: settings.ripples,
       reliefScale: settings.relief,
       haze,
-      fog: settings.fog,
-      fogFloor,
-      fogHeight: settings.fogHeight,
+      fog: clamp(settings.fog, FOG_RANGE.min, FOG_RANGE.max),
+      fogHeight: clamp(settings.fogHeight, FOG_TOP_RANGE_KM.min, FOG_TOP_RANGE_KM.max),
+      fogWeather: fogWeatherUniform(fogWeather),
       rockTint,
       aridity: effectiveAridity,
       duneStrength: biome.duneStrength,

@@ -3,7 +3,7 @@ name: renderer-gotchas
 description: Non-obvious rules of the WebGL landscape renderer (erosion, trees, clouds, grass, water) and how to test visuals headlessly
 keywords: [webgl, glsl, erosion, trees, clouds, grass, water, camera, screenshot, cdp, cloud-lab, attribution, jitter, banding]
 source: user requests (Cloud Lab-style landscape wallpaper app; realism passes vs. Tatra, Rockies and Patagonia reference photos)
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 ### Rule / Fact
@@ -30,8 +30,7 @@ updated: 2026-12-18
 - To test where banding comes from, set the cloud light `tau` to a constant and compare.
 - Rock texture uses world-space 3D noise; planar xz noise stretches into "wood grain" on cliffs.
 - Rock ledges and bed tones share `bedCoordinate`, so the shading follows the geometry.
-- Valley fog is a marched layer (`traceFog`, one call site in `renderView`), not part of `airBetween`. The user wants it low, thin and patchy like low cloud: banks under a lumpy lid at `fogFloor + fogHeight` (lake level + ≤0.5 km), lifted `FOG_LIFT_KM` off the ground. A uniform analytic slab filling the valley was rejected.
-- Fog (Dec 2026): must NOT read as cloud (user feedback on a billowy version; reference = thin, translucent, layered valley mist with hills standing out). `fogBody`: smooth vertical decay with no crest (`pow(1-u/top,1.4)`), patchy gaps on a warped, turned plan (no tile shows), veils from noise squeezed vertically (`FOG_LAYERS`). Low extinction (`FOG_EXTINCTION` 4.5). Light = beam (`fogSunlight`: 3 heightfield taps toward the sun, `fogShadow`: 2 coarse taps) + ambient. The first version was an unlit flat sheet with an oval outline. `patch` is a reserved GLSL word. Motion quality uses `FOG_STEPS_MOTION`. Cost ~+5 % frame time with fog.
+- Fog is a marched volume (`traceFog`, one call site in `renderView`), not part of `airBetween`, and is cloud touching the surface: base on the water and ground, top at Fog top above the water or valley floor. Model, user rules and tests: [[fog-model-and-tests]].
 - Sun path: `rigAtElevation` (settings.ts) scales a preset's colours by the clear-sky ramp (twilight, blue hour, sunset, golden, morning, noon) between the preset's sun height and the slider's, so moving the sun reddens the beam and sky, and adds exposure compensation. Moonlight (`stars>=1`) is exempt. At the preset's own height it returns the preset unchanged (thumbnails are unaffected).
 - Distant woods (beyond the modelled crowns) get crown-scale albedo/AO texture and broadleaf patches in `shadeTerrain`. Low sun adds horizon fill to terrain shade (`lowSun`).
 - Haze is sun-aware (Dec 2026): `airSunShare` (`trace/sky.ts`) marches 6 samples along the view ray, each with 3 heightfield taps toward the sun, and `airBetween` dims/blues the scatter where the air is in mountain shadow. It is inlined at every `airBetween` call site (6), so keep its loops short. Finish pass uses Hill's ACES fit (AP1 matrices, input scale 1.58 ≈ old Narkowicz×.78 mid-grey) plus per-preset `grade` (shadow/highlight tint, punch) from `LIGHTING` in catalog.ts. Snow has wrap lighting, blue sub-surface term and glitter in `shadeTerrain`.

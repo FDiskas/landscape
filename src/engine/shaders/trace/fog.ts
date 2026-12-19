@@ -1,104 +1,137 @@
-/** Valley fog and slope mist. */
+/** Fog: cloud that lies on the ground. */
 export const FOG = /* glsl */ `
-// ---------------------------------------------------------------- valley fog
-/**
- * Fog density (x) at a point and its height in the bank (y: 0 on the valley floor,
- * 1 at the nominal top). Not a cloud: cold air pools in the hollows and thins smoothly
- * upward with no crest, in flat translucent sheets that hills and tree-lines stand out of.
- * Detail is stratified: the noise is stretched along the ground and squeezed vertically,
- * so veils lie in layers. The plan is warped and turned per octave, so that no tile repeats.
+// ---------------------------------------------------------------- fog
+/*
+ * Fog is a cloud touching the surface. Cold, damp air fills the low ground up to an inversion: over water it starts
+ * at the water surface, on land at the ground, and its top lies about Fog top above the water, or above the valley
+ * floor where no water lies below. Slopes and peaks rise out of it. The weather shapes it (fogWeather): the sun burns
+ * it from the top and off the land first, wind breaks it into streaks and pushes it up the walls it blows against,
+ * cold air raises steam off the water, and a calm clear night pools it in every hollow.
  */
-// The warp of the plan at the point being sampled; it varies over kilometres, so the sun's path reuses it.
-vec2 fogWarp;
+
+/** Height (km) of a point above sea level on the curved Earth; the march works in the camera's flat frame. */
+float fogAltitude(vec3 p){return p.y+earthDrop(length(p.xz));}
+
+/** Floor (km) that the cold air pools on: the water, or the valley floor; on a calm clear night each hollow's floor. */
+float fogBase(vec2 xz){
+  vec2 floors=textureLod(valleyFloorTex,xz/tileSize,0.).rg;
+  return max(waterLevel,mix(floors.x,floors.y,fogWeather.w));
+}
 
 /**
- * Thickness (km) of the fog layer. Thin fog is a film on the water, almost a line, and thickens to the
- * Fog height setting as the fog value rises; moderate and heavy fog keep the setting as it is.
+ * Depth (km) of the soft top, over which density fades to nothing: fixed, so that Fog top moves the top without
+ * changing the density under it; deeper and more ragged where the sun burns it, and never most of a thin layer.
  */
-float fogLayer(){return fogHeight*mix(FOG_FILM,1.,smoothstep(0.,FOG_FILM_FULL,fog));}
+float fogSoftTop(){return min(FOG_SOFT_KM*mix(1.,FOG_SOFT_BURNT_GAIN,fogWeather.x),fogHeight*FOG_SOFT_MAX_SHARE);}
 
-/** Contrast about the middle of a noise value: the fog's patches and tops need wide swings, not the noise's narrow bell. */
+/** Highest the fog top can rise over its floor (km), set once per ray by traceFog from fogReachInWeather. */
+float fogReach;
+
+/** The highest lump in the most sheltered valley, on a windward wall, with a billow on top. */
+float fogReachInWeather(){
+  float rise=FOG_TOP_HIGH*FOG_SHELTER_GAIN+fogWeather.y*(1.-.5*fogWeather.x)*FOG_UPSLOPE;
+  return fogHeight*rise+FOG_BILLOW_LIFT*fogSoftTop();
+}
+
+/** Highest the fog can reach over a plan point (km): where a ray stays above it, it meets no fog. */
+float fogCeiling(vec2 xz){return max(fogBase(xz)+fogReach,waterLevel+FOG_STEAM_KM*3.);}
+
+/** Contrast about the middle of a noise value: the noise's narrow bell gives too little swing for tops and gaps. */
 float fogContrast(float n){return sat((n-.5)*2.4+.5);}
 
-/** Share of the plan the fog covers at a density: it fills in with the slider but never to a solid slab, so patches stay at any value. */
-float fogCoverage(){return .3+.4*(1.-exp(-1.1*fog));}
+/** The fog over one plan point. */
+struct FogColumn{
+  float ground;
+  float top;
+  float land;
+  float shelter;
+  float lumps;
+};
+
+/** A plan point drifted with the wind, for the fog's noise. */
+vec2 fogDrift(vec2 xz){return xz+cloudShift*FOG_DRIFT;}
 
 /**
- * Vertical profile (x) and gaps (y) of the bank at a plan point q and relative height u, with the noise they share.
- * Two lattices, turned against each other at an unrelated angle and at scales whose ratio is not a whole number,
- * set where the fog is thick and how high its top lies, so valleys fill first and ridges of air stand clear.
+ * The fog over a plan point above its floor (base, km): the surface under it (ground or water, km), the fog top
+ * (km), how much it is land and not water or shore (0..1), how sheltered it is (0..1), and the plan noise of the top.
+ * The top is uneven: lumps, thicker in sheltered valleys, lower where the sun and the wind work on it, and higher on
+ * walls that face the wind.
  */
-vec2 fogBody(vec2 q,float u,float footprint,out vec4 bank,out vec2 turned,out float swell){
-  bank=planarNoise(q,FOG_BANK_KM,.63,footprint);
-  swell=smoothstep(.25,.75,planarNoise(q+vec2(11.3,4.7),FOG_SWELL_KM,.91,footprint*.3).g);
-  turned=vec2(q.x*.8+q.y*.6,q.y*.8-q.x*.6);
-  vec4 mid=planarNoise(turned+vec2(3.3,1.9),FOG_BANK_KM*.33,.21,footprint);
-  float top=(.42+.62*fogContrast(bank.g)+.3*fogContrast(mid.g))*mix(.55,1.12,swell);
-  float x=sat(1.-u/top);
-  float coverage=fogCoverage();
-  float field=bank.r*.5+bank.g*.2+mid.g*.3;
-  return vec2(pow(x,1.4),sat(remap(field,.95-coverage*.9,1.1-coverage*.55,0.,1.)));
-}
-
-vec2 fogDensity(vec3 p,float footprint){
-  float h=p.y-fogFloor;
-  if(h<=0.||h>=fogLayer()*FOG_CEILING)return vec2(0);
-  vec2 q=p.xz+cloudShift*.3;
-  fogWarp=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*1.9;
-  q+=fogWarp;
-  float u=h/fogLayer();
-  vec4 bank;vec2 turned;float swell;
-  vec2 shape=fogBody(q,u,footprint,bank,turned,swell);
-  float body=shape.x*shape.y;
-  if(body<=0.)return vec2(0);
-  // Layers: a few thin veils with clearer air between, never evenly spaced and never level. The height the noise is
-  // cut at is bent by the bank's own plan noise: the spacing varies by a third from place to place, and a whole veil
-  // rises or falls by several of its periods across the bank. Veils also fade in and out, so none runs the whole bank,
-  // and their edges are wide: a stripe is a soft swell of density, not a line.
-  float spacing=mix(.7,1.35,bank.b);
-  float lift=(bank.g-.5)*9.+(bank.a-.5)*4.;
-  vec4 fine=ditheredNoise(vec3(turned.x*.3,p.y*FOG_LAYERS*spacing+lift,turned.y*.3),FOG_WISP_KM,footprint);
-  float strength=mix(.3,1.,smoothstep(.3,.7,fine.a));
-  float layers=smoothstep(.1,.9,mix(.55,fine.g*.75+fine.b*.25,strength));
-  float d=body*mix(.25,1.1,layers);
-  // Fog lies on the ground, not on a plane: over a slope it thins with height above the slope as well as above
-  // the lake, so hills come out of it gradually instead of being cut along one horizontal line.
-  float ground=max(baseHeight(p.xz),fogFloor);
-  float above=max(p.y-ground,0.);
-  d*=mix(.3,1.,exp(-above/(fogLayer()*.7)));
-  // Cold air pools over the lake and thins out over the warmer slopes; streaks of it creep up the land and
-  // across the water, long in one direction and narrow in the other, so the bank ends in tendrils, not in an edge.
-  float slope=smoothstep(0.,.6,(ground-fogFloor)/fogLayer());
-  float streaks=planarNoise(vec2(turned.x*.45,turned.y*1.7),FOG_STREAK_KM,.27,footprint).g;
-  d*=mix(1.,.5,slope)*mix(1.,mix(.35,1.35,smoothstep(.25,.75,streaks)),mix(.45,1.,slope));
-  // Slow, very large swells in density (tens of kilometres), so the bank is never one even cream.
-  d*=mix(.45,1.3,swell);
-  // Breathing: patches swell and thin in turn over tens of seconds, each at its own phase.
-  d*=1.+FOG_BREATH*sin(fogPhase+bank.r*6.2832+bank.g*3.1);
-  // Far banks thin out: the sight line through a layer is the whole sight line, and would end in a wall.
-  float reach=distance(p,eye);
-  d*=mix(1.,.28,smoothstep(.8,8.,reach))*mix(.55,1.,smoothstep(.1,1.4,reach));
-  // A film is optically thin for its height, so it needs more density per metre to stay a visible line of mist.
-  return vec2(sat(d)*(.5+.5*fog)*mix(FOG_FILM_BOOST,1.,smoothstep(0.,FOG_FILM_FULL,fog)),u);
-}
-
-/** The bank without its fine carving, which is all that the sun's path through the fog needs. */
-float fogCoarse(vec3 p){
-  float h=p.y-fogFloor;
-  if(h<=0.||h>=fogLayer()*FOG_CEILING)return 0.;
-  vec4 bank;vec2 turned;float swell;
-  vec2 shape=fogBody(p.xz+cloudShift*.3+fogWarp,h/fogLayer(),.04,bank,turned,swell);
-  return shape.x*shape.y;
-}
-
-/** Fog in the way of the sun: banks shade each other, so that their tops stand out in light and shadow. */
-float fogShadow(vec3 p){
-  float depth=fogCoarse(p+sunDir*.1)*.1+fogCoarse(p+sunDir*.4)*.3;
-  return exp(-depth*FOG_EXTINCTION*.6);
+FogColumn fogColumn(vec2 xz,float base,float footprint){
+  FogColumn c;
+  vec2 uv=xz/tileSize,q=fogDrift(xz);
+  float burn=fogWeather.x,wind=fogWeather.y;
+  c.ground=max(baseHeight(xz),waterLevel);
+  c.land=smoothstep(0.,FOG_SHORE_KM,c.ground-waterLevel);
+  // The valley's sides, a few km wide: how high they stand tells the shelter, and their slope the upslope flow.
+  float sides=textureLod(heightTex,uv,FOG_TERRAIN_MIP).r;
+  c.shelter=smoothstep(0.,FOG_SHELTER_KM,sides-base);
+  vec4 bank=planarNoise(q,FOG_BANK_KM,.63,footprint);
+  c.lumps=fogContrast(bank.g*.6+bank.b*.4);
+  float rise=mix(FOG_TOP_LOW,FOG_TOP_HIGH,c.lumps)*mix(.8,FOG_SHELTER_GAIN,c.shelter);
+  rise*=1.-burn*(.2+.3*c.land);
+  rise*=1.-.25*wind*(1.-c.shelter);
+  // Light air barely lifts the fog: the slope is read only from a breeze up, and its effect fades in from there.
+  float upslope=wind*(1.-.5*burn)*smoothstep(FOG_UPSLOPE_FROM,FOG_UPSLOPE_FULL,wind);
+  if(upslope>0.){
+    float e=FOG_SLOPE_KM/tileSize;
+    vec2 grade=vec2(textureLod(heightTex,uv+vec2(e,0.),FOG_TERRAIN_MIP).r-sides,textureLod(heightTex,uv+vec2(0.,e),FOG_TERRAIN_MIP).r-sides)/FOG_SLOPE_KM;
+    rise+=upslope*FOG_UPSLOPE*smoothstep(0.,.35,dot(grade,fogWind));
+  }
+  c.top=base+fogHeight*rise;
+  return c;
 }
 
 /**
- * Share of the sun that reaches a point of the fog: ridges shade it, which cuts shafts and shadows into the banks.
+ * Fog at a point: density (x, 1 = the densest the Fog setting gives), height in the fog (y: 0 at the surface,
+ * 1 at the top) and the depth of fog above the point (z, km), which the sun crosses to reach it.
+ * Density is a smooth function of the height above the surface and below an uneven, billowing top:
+ * no veils at fixed heights, no flat ceiling, so no bands or straight cut lines on slopes.
+ */
+vec3 fogDensity(vec3 p,float footprint){
+  float y=fogAltitude(p);
+  float base=fogBase(p.xz);
+  bool steaming=fogWeather.z>0.&&y<waterLevel+FOG_STEAM_KM*3.;
+  if(y>base+fogReach&&!steaming)return vec3(0);
+  vec2 q=fogDrift(p.xz);
+  FogColumn c=fogColumn(p.xz,base,footprint);
+  float above=max(y-c.ground,0.);
+  float soft=fogSoftTop();
+  float below=c.top-y;
+  float d=0.;
+  if(below>-soft){
+    // Billows in all three directions make the top soft and uneven, and keep the inside from being one even cream.
+    vec4 billow=ditheredNoise(vec3(q.x,y,q.y),FOG_BILLOW_KM,footprint);
+    below+=(billow.g-.5)*soft*FOG_BILLOW_LIFT*2.;
+    d=smoothstep(0.,soft,below);
+    // Densest near the surface and thinner above it, on a fixed scale: Fog top moves the top, not the density.
+    d*=mix(FOG_DECAY_FLOOR,1.,exp(-above/FOG_DECAY_KM));
+    d*=mix(.7,1.15,billow.r);
+  }
+  if(d>0.){
+    float wind=fogWeather.y;
+    // Gaps: still nights close the fog up and sheltered valleys keep it; wind tears it into streaks along itself,
+    // and the sun opens it over the land first.
+    vec2 across=vec2(-fogWind.y,fogWind.x);
+    vec2 streak=vec2(dot(q,fogWind)*mix(1.,FOG_STREAK_STRETCH,wind),dot(q,across));
+    float field=fogContrast(planarNoise(streak,FOG_GAP_KM,.27,footprint).g*.7+c.lumps*.3);
+    float cover=FOG_COVER+.3*fogWeather.w+.15*c.shelter-.45*wind-.35*fogWeather.x*c.land;
+    d*=smoothstep(-.25,.25,field-(1.-cover));
+    d*=1.-FOG_LAND_BURN*fogWeather.x*c.land;
+  }
+  // Steam: where cold air lies over warmer water, wisps rise off the surface in thin columns.
+  if(steaming&&c.land<1.){
+    float rise=y-waterLevel;
+    vec4 wisp=ditheredNoise(vec3(q.x,(rise-fogPhase*FOG_STEAM_RISE)*.35,q.y),FOG_STEAM_WISP_KM,footprint);
+    d+=fogWeather.z*(1.-c.land)*exp(-max(rise,0.)/FOG_STEAM_KM)*smoothstep(.45,.75,wisp.g)*FOG_STEAM_DENSITY;
+  }
+  // Breathing: patches swell and thin in turn over tens of seconds, each at its own phase.
+  d*=1.+FOG_BREATH*sin(fogPhase+c.lumps*6.2832);
+  return vec3(d,sat(above/max(c.top-c.ground,soft)),max(c.top-y,0.));
+}
+
+/**
+ * Share of the sun that reaches a point of the fog (its height above sea level in y): ridges shade it, which cuts shafts and shadows into the banks.
  * A ridge's shadow in fog is a soft glow-and-dim, never a wedge: the edge widens with the distance to the ridge,
  * is smeared sideways by a different jitter for every sample, and the shade is never black, since the fog around
  * it scatters light in.
@@ -129,7 +162,7 @@ vec3 fogHorizonAir(vec3 rd){
 
 /**
  * Light of the fog: the beam scattered all round and strongly forward, so that fog
- * glows toward the sun, over pale skylight that is bluer in shade.
+ * glows toward the sun, over pale skylight that is bluer in shade. Its top sees more sky than its floor.
  */
 vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   float mu=dot(rd,sunDir);
@@ -141,44 +174,78 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
 
 float cloudShadow(vec3 p);
 
+/** Extinction (per km) at density 1: the Fog setting is how thick the fog is, which is how far one sees in it. */
+float fogExtinction(){return FOG_EXTINCTION*fog*(FOG_LINEAR_SHARE+(1.-FOG_LINEAR_SHARE)*fog);}
+
 /**
- * Valley fog in front of the eye up to tEnd: light (premultiplied) and
- * transmittance, and its mean depth (km). Steps grow with the square of
- * the distance, so near wisps keep their shape and far banks are still met.
+ * Fog in front of the eye up to tEnd: light (premultiplied) and transmittance, and its mean depth (km).
+ * Scouts first find the stretches of the ray that lie under the fog ceiling (the crossings are interpolated
+ * between them), and the steps go into those stretches only, so thin fog far away still gets its samples.
+ * The scouts move with every sample, so a thin layer that falls between them in one sample is found in the next.
+ * Steps grow with the square of the distance into the fog, so near wisps keep their shape and far banks are met.
  */
 vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   depth=tEnd;
   if(fog<=0.)return vec4(0,0,0,1);
-  float ceiling=fogFloor+fogLayer()*FOG_CEILING;
-  float t0=0.,t1=min(tEnd,FOG_FAR);
-  if(abs(rd.y)>1e-5){
-    float a=(fogFloor-ro.y)/rd.y,b=(ceiling-ro.y)/rd.y;
-    t0=max(min(a,b),0.);t1=min(t1,max(a,b));
-  }else if(ro.y<=fogFloor||ro.y>=ceiling)return vec4(0,0,0,1);
-  if(t1<=t0)return vec4(0,0,0,1);
+  fogReach=fogReachInWeather();
+  float tMax=min(tEnd,FOG_FAR);
+  float scoutShift=fract(lightJitter*5.17+.61);
+  float spanStart[FOG_SCOUTS+1],spanLength[FOG_SCOUTS+1];
+  float inside=0.,tBefore=0.,gapBefore=0.;
+  for(int i=0;i<=FOG_SCOUTS+1;i++){
+    float u=i==0?0.:i>FOG_SCOUTS?1.:(float(i-1)+scoutShift)/float(FOG_SCOUTS);
+    float t=tMax*u*u;
+    vec3 p=ro+rd*t;
+    float gap=fogAltitude(p)-fogCeiling(p.xz);
+    if(i>0){
+      // The part of this span under the ceiling, widened a little: the ceiling is not straight between scouts.
+      float lo=tBefore,hi=t;
+      bool clear=gap>=0.&&gapBefore>=0.;
+      if(!clear&&(gapBefore<0.)!=(gap<0.)){
+        float crossing=mix(tBefore,t,gapBefore/(gapBefore-gap));
+        if(gapBefore<0.)hi=crossing;else lo=crossing;
+      }
+      float pad=(t-tBefore)*FOG_SCOUT_PAD;
+      lo=max(tBefore,lo-pad);hi=clear?lo:min(t,hi+pad);
+      spanStart[i-1]=lo;spanLength[i-1]=hi-lo;
+      inside+=hi-lo;
+    }
+    tBefore=t;gapBefore=gap;
+  }
+  if(inside<=0.)return vec4(0,0,0,1);
   float start=fract(lightJitter*7.13+.29);
+  float extinction=fogExtinction();
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);
   vec3 fogAir=mix(air,fogHorizonAir(rd),.7);
   float cloudShade=-1.;
-  // Fewer steps while the camera moves: the picture is rough anyway, and the fog is the costliest layer.
+  int span=0;
+  float spanEnd=spanLength[0];
+  // Fewer steps while the camera moves: the picture is rough anyway, and the fog is a costly layer.
   int steps=quality==0?FOG_STEPS_MOTION:FOG_STEPS;
   for(int i=0;i<FOG_STEPS;i++){
     if(i>=steps)break;
-    float u0=(float(i)+start)/float(steps),u1=(float(i)+1.+start)/float(steps);
-    float t=mix(t0,t1,u0*u0);
-    float ds=(t1-t0)*(u1*u1-u0*u0);
+    float u=(float(i)+start)/float(steps);
+    // Distance into the fog stretches, then the span it falls in and the distance along the ray.
+    float s=inside*u*u;
+    while(s>spanEnd&&span<FOG_SCOUTS){span++;spanEnd+=spanLength[span];}
+    float t=spanStart[span]+spanLength[span]-(spanEnd-s);
+    float ds=inside*2.*u/float(steps);
     vec3 p=ro+rd*t;
-    vec2 fogHere=fogDensity(p,max(t*pixelAngle,ds*.05));
+    // One sample stands for the whole step, so detail finer than the step is filtered out, not sampled.
+    vec3 fogHere=fogDensity(p,max(t*pixelAngle,ds*FOG_STEP_FILTER));
     float d=fogHere.x;
     if(d<=.001)continue;
-    float stepT=exp(-d*FOG_EXTINCTION*ds);
+    float sigma=d*extinction;
+    float stepT=exp(-sigma*ds);
     float absorbed=transmittance*(1.-stepT);
     float beam=0.;
     if(d>.02){
       // Cloud shade varies over kilometres, so it is read once per ray, at the first lit point of the fog.
       if(cloudShade<0.)cloudShade=mix(FOG_CLOUD_SHADE,1.,cloudShadow(p));
-      beam=fogSunlight(p)*fogShadow(p)*cloudShade;
+      // The sun reaches the point through the fog above it: the fog is bright at its top and dim deep down.
+      float sunPath=min(fogHere.z/max(sunDir.y,FOG_SUN_SLANT_MIN),FOG_SUN_PATH_MAX_KM);
+      beam=fogSunlight(vec3(p.x,fogAltitude(p),p.z))*exp(-sunPath*sigma*FOG_SELF_SHADE)*cloudShade;
     }
     gathered+=fogLight(rd,fogAir,beam,fogHere.y)*absorbed;
     weight+=absorbed;weightedT+=absorbed*t;
@@ -187,42 +254,5 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   }
   if(weight>0.)depth=weightedT/weight;
   return vec4(gathered,transmittance);
-}
-
-/**
- * Mist that clings to the ground on the slopes above the lake: patches and wisps among the trees, thickest low on
- * the slope and gone above a few layers' height. It is a thin skin on the surface, so its optical depth is
- * closed-form at the point the ray ends (longer at a grazing view), with no steps of its own. Returns its light
- * (premultiplied) and transmittance. It uses the bank's own plan noise, warped the same way, so slope patches
- * and valley fog belong together.
- */
-vec4 slopeMist(vec3 p,vec3 rd,float distance,vec3 air){
-  if(fog<=0.)return vec4(0,0,0,1);
-  float climb=(p.y-fogFloor)/(fogLayer()*SLOPE_MIST_REACH);
-  float band=1.-smoothstep(.25,1.,climb);
-  if(band<=0.||climb<0.)return vec4(0,0,0,1);
-  float footprint=distance*pixelAngle;
-  vec2 q=p.xz+cloudShift*.3;
-  q+=(planarNoise(q+vec2(5.1,9.7),FOG_BANK_KM*2.3,.17,footprint*.3).gb-.5)*.7;
-  // Wisps are drawn out in one direction, like the streaks of the bank; one fixed direction, so nothing swims
-  // from pixel to pixel the way a direction taken from the surface normal does.
-  vec3 n=bakedNormal(surfaceAt(p.xz));
-  vec2 plan=vec2(q.x*.6,q.y*1.5);
-  vec2 turned=vec2(plan.x*.8+plan.y*.6,plan.y*.8-plan.x*.6);
-  float field=planarNoise(plan,SLOPE_MIST_KM,.71,footprint).g*.55+planarNoise(turned+vec2(1.7,6.1),SLOPE_MIST_KM*.37,.43,footprint).g*.45;
-  float coverage=fogCoverage();
-  float edge=.92-coverage*.9;
-  float patches=smoothstep(edge,edge+.6,field);
-  patches*=patches;
-  // Thin skin of density: fades with fog, and thins at the top of its reach and over the sunlit upper slope.
-  // Bare cliffs hold no mist: it gathers on slopes that trees and grass can stand on. (A plan-only pattern would also
-  // run unbroken up a steep face as vertical streaks.)
-  float gentle=smoothstep(.5,.85,n.y);
-  float skin=patches*band*gentle*sat(fog*2.)*SLOPE_MIST_DENSITY;
-  float pathLength=min(1./max(abs(dot(rd,n)),.05),3.);
-  float transmittance=exp(-skin*pathLength);
-  float sunVis=textureLod(shadowTex,p.xz/tileSize,0.).r*sunRise();
-  vec3 light=fogLight(rd,mix(air,fogHorizonAir(rd),.7),sunVis,.35);
-  return vec4(light*(1.-transmittance),transmittance);
 }
 `;

@@ -252,6 +252,7 @@ export class LandscapeRenderer {
       heightTex: UNIT.height,
       surfaceTex: UNIT.surface,
       shadowTex: UNIT.shadow,
+      valleyFloorTex: UNIT.valleyFloor,
       noiseTex: UNIT.noise,
       blueNoiseTex: UNIT.blueNoise,
       earthDemTex: UNIT.earthDem,

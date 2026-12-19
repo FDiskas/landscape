@@ -24,6 +24,12 @@ const HIGH_LAYER_MIN_GAP_KM = 2.0;
 const HIGH_LAYER_RANGE_KM = [8.5, 13.8] as const;
 /** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
 const CLOUD_WIND_KM_PER_S: readonly [number, number] = [0.045, 0.02];
+/** Plan direction the wind blows toward: fog streaks lie along it and climb the slopes that face it. */
+const FOG_WIND_DIRECTION: readonly [number, number] = (() => {
+  const [x, z] = CLOUD_WIND_KM_PER_S;
+  const length = Math.hypot(x, z);
+  return [x / length, z / length];
+})();
 /** Cloud shapes change as they drift: how far (km per second of animation) the noise that shapes them slides through its volume. */
 const CLOUD_EVOLVE_KM_PER_S = 0.004;
 /** A lift of the cloud layer (km) from where its clouds start to turn into thin altocumulus, and where they are all of it. */
@@ -65,6 +71,7 @@ export function cloudLayerUniforms({ scene, time }: Frame, peakHeight: number): 
     HIGH_LAYER_RANGE_KM[1],
   );
   return {
+    fogWind: FOG_WIND_DIRECTION,
     cloudBase: safeCloudBase,
     cloudHigh: high,
     cloudTop,
