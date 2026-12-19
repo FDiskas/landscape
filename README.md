@@ -35,9 +35,12 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 
 - `src/engine/` — renderer. `renderer.ts` runs the progressive accumulation, with `terrainBake.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts`, `accumulationTarget.ts` and `frameUniforms.ts` beside it; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
+- `scripts/build-star-map.ts` — downloads the pinned 16K NASA Deep Star Maps 2020 EXR (verified by SHA-256, cached in `.cache/star-map/`), writes the 8K runtime cube bundle `src/assets/stars-8k.bin`, and generates optional 16K detail faces during `bun run build`.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
 
 ## Credits
 
 The look and the UI follow [Cloud Lab](https://cloud-lab-lovis.vercel.app/) by Lovis Odin ([source](https://github.com/lovisdotio/cloud-lab), MIT License, © 2026 Lovis Odin). The cloud scattering model in `src/engine/shaders/trace.ts` (Henyey-Greenstein phase lobes and multiple-scattering orders), the lighting-rig structure in `src/engine/catalog.ts` and the sky gradient and halo formulas are adapted from that project. The cloud shape follows the Nubis approach (weather map, height gradient, billow and wisp erosion) described by Schneider and Vos (Guerrilla Games, SIGGRAPH 2015).
+
+The night-sky star map is derived from [Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851): NASA/Goddard Space Flight Center Scientific Visualization Studio; Gaia DR2: ESA/Gaia/DPAC.

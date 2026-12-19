@@ -1,4 +1,5 @@
 import { LANDSCAPES, type LandscapeId, type Vec3 } from "./catalog";
+import { resolveEarthBiome } from "./earthBiome";
 import type { EarthLocation } from "./earthDem";
 
 /** A camera that rides at a set height above the ground or water. Angles in radians, fov in degrees. */
@@ -42,16 +43,46 @@ export function defaultCamera(landscape: LandscapeId, seed: number): CameraState
   };
 }
 
-/** Places the camera at a scenic vantage point south-southwest of `location`, framing the target ahead. */
+const DEFAULT_VANTAGE_AZIMUTH_RAD = Math.PI;
+const FJORD_VANTAGE_DIST_KM = 4.4;
+const CANYON_VANTAGE_OFFSET_KM = [-2.5, -2.1] as const;
+const DUNE_VANTAGE_DIST_KM = 2.5;
+const MOUNTAIN_VANTAGE_DIST_KM = 4.0;
+const HILL_VANTAGE_DIST_KM = 2.8;
+const LOWLAND_VANTAGE_DIST_KM = 2.0;
+
+/** Places the camera at an open scenic vantage facing `location`, tuned to fjords, canyons, dunes, or peaks. */
 export function frameEarthTarget(location: EarthLocation, fov = DEFAULT_FRAME_FOV): CameraState {
-  const base = { lat: location.latDeg, lon: location.lonDeg, fov };
-  if (location.elevationKm >= 1.8 || location.localReliefKm >= 1.1) {
-    return { ...base, x: -1.1, z: -4.8, altitude: 0.55, yaw: Math.atan2(1.1, 4.8), pitch: 2 * DEG };
+  const lat = Number(location.latDeg.toFixed(4));
+  const lon = Number(location.lonDeg.toFixed(4));
+  const base = { lat, lon, fov };
+  const biome = resolveEarthBiome(location);
+
+  if (biome.fjordPotential >= 0.35) {
+    return { ...base, x: 0, z: -FJORD_VANTAGE_DIST_KM, altitude: 0.18, yaw: 0, pitch: 3 * DEG };
+  }
+  if (biome.canyonPotential >= 0.35) {
+    const [offsetX, offsetZ] = CANYON_VANTAGE_OFFSET_KM;
+    return { ...base, x: offsetX, z: offsetZ, altitude: 0.24, yaw: Math.atan2(-offsetX, -offsetZ), pitch: -5 * DEG };
+  }
+  if (biome.duneStrength >= 0.45) {
+    return { ...base, x: 0, z: -DUNE_VANTAGE_DIST_KM, altitude: 0.14, yaw: 0.1, pitch: -1.5 * DEG };
+  }
+
+  const azimuth = location.vantageAzimuthRad ?? DEFAULT_VANTAGE_AZIMUTH_RAD;
+  const placeAlongVantage = (distanceKm: number, altitude: number, pitchDeg: number): CameraState => {
+    const x = Math.sin(azimuth) * distanceKm;
+    const z = Math.cos(azimuth) * distanceKm;
+    return { ...base, x, z, altitude, yaw: Math.atan2(-x, -z), pitch: pitchDeg * DEG };
+  };
+
+  if (location.elevationKm >= 1.5 || location.localReliefKm >= 0.9) {
+    return placeAlongVantage(MOUNTAIN_VANTAGE_DIST_KM, 0.34, 4);
   }
   if (location.elevationKm >= 0.45 || location.localReliefKm >= 0.35) {
-    return { ...base, x: -0.6, z: -3.6, altitude: 0.48, yaw: Math.atan2(0.6, 3.6), pitch: -8 * DEG };
+    return placeAlongVantage(HILL_VANTAGE_DIST_KM, 0.22, -1.5);
   }
-  return { ...base, x: 0, z: -2.2, altitude: 0.14, yaw: 0, pitch: -6 * DEG };
+  return placeAlongVantage(LOWLAND_VANTAGE_DIST_KM, 0.12, -2);
 }
 
 export function clampPitch(pitch: number): number {

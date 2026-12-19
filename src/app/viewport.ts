@@ -7,6 +7,7 @@ import {
 } from "../engine/camera";
 import {
   BOOST_SPEED_SCALE,
+  MAX_SPEED_ALTITUDE_KM,
   normalizeCursorOffset,
   stepCameraFlight,
   type CursorOffset,
@@ -56,7 +57,7 @@ export interface StillRequest {
   readonly decorate?: (context: OffscreenCanvasRenderingContext2D, view: BirdView) => void;
 }
 
-const PREVIEW_SAMPLES = 40;
+const PREVIEW_SAMPLES = 24;
 const IDLE_PIXEL_BUDGET = 2_400_000;
 const MOTION_PIXEL_BUDGET = 420_000;
 /** Pixels drawn per frame while the animation plays, and how many frames its running average holds. */
@@ -75,8 +76,17 @@ const SUN_DRAG_ELEVATION = 0.15;
 const SUN_ELEVATION_RANGE = [-8, 75] as const;
 const LOCAL_RECENTER_RADIUS_KM = 14;
 const ORBITAL_RECENTER_ALTITUDE_KM = 35;
+const WHEEL_LINE_PX = 16;
+const WHEEL_PAGE_PX = 400;
+const WHEEL_MIN_PX = 1.5;
+const WHEEL_MAX_PX = 120;
 const STEER_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 const MOVE_KEYS = new Set([...STEER_KEYS, "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+function normalizeWheelPixels(event: WheelEvent): number {
+  const scale = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
+  return Math.max(-WHEEL_MAX_PX, Math.min(WHEEL_MAX_PX, event.deltaY * scale));
+}
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 
@@ -154,7 +164,7 @@ export class ViewportController {
   private targetKey = "";
   private lastInteraction = 0;
   private lastTick = 0;
-  private drag: { pointerId: number; x: number; y: number; bearing: number; elevation: number } | null = null;
+  private drag: { pointerId: number; x: number; y: number; bearing: number; elevation: number; moved: boolean } | null = null;
   private readonly pointers = new Map<number, { x: number; y: number }>();
   private pinchDistance: number | null = null;
   private contextLost = false;
@@ -162,7 +172,9 @@ export class ViewportController {
   private readonly keys = new Set<string>();
   private boost = false;
   private busy = false;
+  private settingsJson = "";
   private stillQueue: Promise<unknown> = Promise.resolve();
+  private thumbnailQueue: Promise<unknown> = Promise.resolve();
   private animation = 0;
   /** Seconds of animation played; it stands still while paused. */
   private clock = 0;
@@ -177,8 +189,9 @@ export class ViewportController {
     private readonly listener: ViewportListener,
   ) {
     this.earthDem = earthDem;
-    this.renderer = LandscapeRenderer.create(canvas, earthDem);
+    this.renderer = LandscapeRenderer.create(canvas, earthDem, () => this.onStarMapReady());
     this.settings = settings;
+    this.settingsJson = JSON.stringify(settings);
     this.cameraState = camera;
     this.scene = resolveScene(settings, resolveEarthLocation(earthDem, settings, camera));
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -254,7 +267,10 @@ export class ViewportController {
   }
 
   setSettings(settings: SceneSettings): void {
+    const serialized = JSON.stringify(settings);
+    if (serialized === this.settingsJson) return;
     this.settings = settings;
+    this.settingsJson = serialized;
     this.scene = resolveScene(settings, resolveEarthLocation(this.earthDem, settings, this.cameraState));
     this.touch();
   }
@@ -300,25 +316,66 @@ export class ViewportController {
    * responsive. Requests run one after another, never interleaved.
    */
   renderStill(request: StillRequest): Promise<ImageData> {
-    const result = this.stillQueue.then(() => this.renderStillNow(request));
+    const result = this.stillQueue.then(() => this.renderStillNow(request, false));
     this.stillQueue = result.catch(() => undefined);
     return result;
   }
 
-  private async renderStillNow(request: StillRequest): Promise<ImageData> {
+  /**
+   * Renders a low-priority thumbnail only when the main 3D view has finished refining,
+   * preserving the main preview target and yielding immediately if the user interacts.
+   */
+  renderThumbnail(request: StillRequest): Promise<ImageData> {
+    const result = this.thumbnailQueue.then(() => this.renderStillNow(request, true));
+    this.thumbnailQueue = result.catch(() => undefined);
+    return result;
+  }
+
+  private isMainViewPending(): boolean {
+    if (this.contextLost || !this.rendererReady()) return true;
+    if (this.isInteracting(performance.now())) return true;
+    if (this.playing) return false;
+    const expectedKey = this.currentIdleTargetKey();
+    return !this.target || this.targetKey !== expectedKey || this.target.samples < PREVIEW_SAMPLES;
+  }
+
+  private currentIdleTargetKey(): string {
+    const pixels = this.canvas.width * this.canvas.height;
+    const scale = Math.min(1, Math.sqrt(IDLE_PIXEL_BUDGET / Math.max(1, pixels)));
+    const width = Math.max(1, Math.round(this.canvas.width * scale));
+    const height = Math.max(1, Math.round(this.canvas.height * scale));
+    return JSON.stringify([this.settings, this.cameraState, width, height, false]);
+  }
+
+  private async waitForMainPriority(signal?: AbortSignal): Promise<void> {
+    while (this.busy || this.isMainViewPending()) {
+      if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      await nextFrame();
+    }
+    if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+  }
+
+  private async renderStillNow(request: StillRequest, yieldToMain: boolean): Promise<ImageData> {
     const scene = resolveScene(request.settings, resolveEarthLocation(this.earthDem, request.settings, request.camera));
-    while (!this.renderer.isReady(scene)) await nextFrame();
+    while (!this.renderer.isReady(scene)) {
+      if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      await nextFrame();
+    }
+    if (yieldToMain) await this.waitForMainPriority(request.signal);
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
     try {
-      this.releasePreviewTarget();
-      const target = this.allocateStillTarget(request.width, request.height);
+      if (!yieldToMain) this.releasePreviewTarget();
+      await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
+      if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      const target = this.allocateStillTarget(request.width, request.height, yieldToMain);
       try {
-        return await this.accumulateStill(target, scene, request);
+        return await this.accumulateStill(target, scene, request, yieldToMain);
       } finally {
         this.renderer.disposeTarget(target);
       }
     } finally {
+      this.renderer.releaseStillStarMap();
       this.busy = false;
       // Restore the live scene's baked heightfield so thumbnails/exports never leave stale terrain bound.
       if (!this.contextLost && this.cameraState.altitude < 28 && this.rendererReady()) {
@@ -327,7 +384,12 @@ export class ViewportController {
     }
   }
 
-  private async accumulateStill(target: AccumulationTarget, scene: ResolvedScene, request: StillRequest): Promise<ImageData> {
+  private async accumulateStill(
+    target: AccumulationTarget,
+    scene: ResolvedScene,
+    request: StillRequest,
+    yieldToMain: boolean,
+  ): Promise<ImageData> {
     const { width, height } = target;
     const { samples } = request;
     const frame: Frame = {
@@ -341,6 +403,14 @@ export class ViewportController {
     let perFrame = 1;
     for (let sample = 0; sample < samples; sample++) {
       for (let index = 0; index < tiles.length; ) {
+        if (yieldToMain && this.isMainViewPending()) {
+          this.busy = false;
+          if (!this.contextLost && this.cameraState.altitude < 28 && this.rendererReady()) {
+            this.renderer.prepare(this.scene);
+          }
+          await this.waitForMainPriority(request.signal);
+          this.busy = true;
+        }
         const started = performance.now();
         const end = Math.min(tiles.length, index + perFrame);
         for (; index < end; index++) this.renderer.accumulate(target, frame, QUALITY.final, tiles[index]);
@@ -369,14 +439,20 @@ export class ViewportController {
    * a little smaller, so the render finishes at the largest size this device
    * allows. The returned target's size says which size that was.
    */
-  private allocateStillTarget(requestedWidth: number, requestedHeight: number): AccumulationTarget {
+  private allocateStillTarget(requestedWidth: number, requestedHeight: number, preservePreview = false): AccumulationTarget {
     let width = requestedWidth;
     let height = requestedHeight;
+    let releasedPreview = !preservePreview;
     for (;;) {
       try {
         return this.renderer.createStillTarget(width, height);
       } catch (problem) {
         if (!(problem instanceof GpuAllocationError)) throw problem;
+        if (!releasedPreview) {
+          this.releasePreviewTarget();
+          releasedPreview = true;
+          continue;
+        }
         const smaller = { width: Math.floor(width * STILL_SHRINK), height: Math.floor(height * STILL_SHRINK) };
         if (Math.max(smaller.width, smaller.height) < STILL_SMALLEST_EDGE) throw new StillMemoryError(problem);
         ({ width, height } = smaller);
@@ -389,6 +465,14 @@ export class ViewportController {
     this.resizeObserver.disconnect();
     this.detachInput();
     if (this.target) this.renderer.disposeTarget(this.target);
+    this.renderer.dispose();
+  }
+
+  /** Restarts idle refinement when the NASA star map finishes progressive loading. */
+  private onStarMapReady(): void {
+    if (this.busy) return;
+    if (this.target) this.target.samples = 0;
+    this.targetKey = "";
   }
 
   private touch(): void {
@@ -487,12 +571,19 @@ export class ViewportController {
     const deltaX = Math.sin(camera.yaw) * cosPitch * distance;
     const deltaY = Math.sin(camera.pitch) * distance;
     const deltaZ = Math.cos(camera.yaw) * cosPitch * distance;
+    const nextX = camera.x + deltaX;
+    const nextZ = camera.z + deltaZ;
+    // Compensate for terrain slope change so scrolling horizontally over hills stays level instead of drifting vertically.
+    const surfaceDelta =
+      camera.altitude < ORBITAL_RECENTER_ALTITUDE_KM
+        ? this.renderer.surfaceLevel(this.scene, nextX, nextZ) - this.renderer.surfaceLevel(this.scene, camera.x, camera.z)
+        : 0;
     this.setCamera(
       {
         ...camera,
-        x: camera.x + deltaX,
-        z: camera.z + deltaZ,
-        altitude: clampAltitude(camera.altitude + deltaY),
+        x: nextX,
+        z: nextZ,
+        altitude: clampAltitude(camera.altitude + deltaY - surfaceDelta),
       },
       true,
     );
@@ -521,6 +612,7 @@ export class ViewportController {
       y: event.clientY,
       bearing: this.settings.bearing,
       elevation: this.settings.elevation,
+      moved: false,
     };
   };
 
@@ -532,17 +624,25 @@ export class ViewportController {
       const nextDist = this.currentPinchDistance();
       if (nextDist !== null && this.pinchDistance !== null) {
         const deltaPx = nextDist - this.pinchDistance;
-        const step = deltaPx * 0.004 * (0.25 + this.cameraState.altitude * 1.8);
+        const step = deltaPx * 0.004 * (0.25 + Math.min(this.cameraState.altitude, MAX_SPEED_ALTITUDE_KM) * 1.8);
         if (Math.abs(step) > 1e-6) this.moveCameraForward(step);
       }
       this.pinchDistance = nextDist;
       return;
     }
     if (!this.drag || this.drag.pointerId !== event.pointerId) return;
+    // Clear stale mouse drags if the button was released outside the window without firing pointerup.
+    if (event.pointerType === "mouse" && event.buttons === 0) {
+      this.drag = null;
+      this.pointers.delete(event.pointerId);
+      return;
+    }
     const dx = event.clientX - this.drag.x;
     const dy = event.clientY - this.drag.y;
+    if (dx === 0 && dy === 0) return;
     const sunDrag = this.mode === "sun" || (event.buttons & 2) !== 0;
     if (sunDrag) {
+      this.drag = { ...this.drag, moved: true };
       const [low, high] = SUN_ELEVATION_RANGE;
       const bearing = ((this.drag.bearing + dx * SUN_DRAG_BEARING + 540) % 360) - 180;
       const elevation = Math.min(high, Math.max(low, this.drag.elevation - dy * SUN_DRAG_ELEVATION));
@@ -550,7 +650,7 @@ export class ViewportController {
       return;
     }
     const radiansPerPixel = (this.cameraState.fov * DEG) / Math.max(1, this.canvas.clientHeight);
-    this.drag = { ...this.drag, x: event.clientX, y: event.clientY };
+    this.drag = { ...this.drag, x: event.clientX, y: event.clientY, moved: true };
     this.setCamera({
       ...this.cameraState,
       yaw: this.cameraState.yaw - dx * radiansPerPixel,
@@ -561,6 +661,8 @@ export class ViewportController {
 
   private readonly onPointerUp = (event: PointerEvent): void => {
     if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+    const hadMovedDrag = this.drag?.moved ?? false;
+    const hadPinch = this.pointers.size >= 2;
     this.pointers.delete(event.pointerId);
     this.pinchDistance = this.currentPinchDistance();
     if (this.pointers.size === 1) {
@@ -571,16 +673,20 @@ export class ViewportController {
         y: pos.y,
         bearing: this.settings.bearing,
         elevation: this.settings.elevation,
+        moved: false,
       };
     } else if (this.pointers.size === 0) {
       this.drag = null;
     }
-    this.touch();
+    if (hadMovedDrag || hadPinch) this.touch();
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
     event.preventDefault();
-    const distance = -event.deltaY * 0.0006 * (0.25 + this.cameraState.altitude * 2);
+    const deltaPx = normalizeWheelPixels(event);
+    if (Math.abs(deltaPx) < WHEEL_MIN_PX) return;
+    const effectiveAltitude = Math.min(this.cameraState.altitude, MAX_SPEED_ALTITUDE_KM);
+    const distance = -deltaPx * 0.0006 * (0.25 + effectiveAltitude * 1.5);
     this.moveCameraForward(distance);
   };
 
@@ -607,15 +713,31 @@ export class ViewportController {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     this.boost = event.shiftKey;
-    if (isTypingTarget(event.target) || !MOVE_KEYS.has(event.code)) return;
+    // Modifier shortcuts (e.g. Cmd+A on macOS) swallow keyup; drop held flight keys so the camera never keeps spinning.
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      this.clearHeldInput();
+      return;
+    }
+    if (isTypingTarget(event.target)) {
+      this.keys.clear();
+      return;
+    }
+    if (!MOVE_KEYS.has(event.code)) return;
     event.preventDefault();
     this.keys.add(event.code);
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.boost = event.shiftKey;
-    this.keys.delete(event.code);
-    this.touch();
+    if (event.key === "Meta") {
+      this.clearHeldInput();
+      return;
+    }
+    if (this.keys.delete(event.code)) this.touch();
+  };
+
+  private readonly onFocusIn = (event: FocusEvent): void => {
+    if (isTypingTarget(event.target)) this.keys.clear();
   };
 
   private readonly onCursorMove = (event: PointerEvent): void => {
@@ -627,10 +749,23 @@ export class ViewportController {
     this.cursorOffset = null;
   };
 
-  private readonly onBlur = (): void => {
+  private clearHeldInput(): void {
+    const hadKeys = this.keys.size > 0;
     this.keys.clear();
     this.boost = false;
+    this.drag = null;
+    this.pointers.clear();
+    this.pinchDistance = null;
     this.cursorOffset = null;
+    if (hadKeys) this.touch();
+  }
+
+  private readonly onBlur = (): void => {
+    this.clearHeldInput();
+  };
+
+  private readonly onVisibilityChange = (): void => {
+    if (document.hidden) this.clearHeldInput();
   };
 
   private readonly onContextMenu = (event: Event): void => event.preventDefault();
@@ -648,7 +783,9 @@ export class ViewportController {
     document.documentElement.addEventListener("pointerleave", this.onCursorLeave);
     addEventListener("keydown", this.onKeyDown);
     addEventListener("keyup", this.onKeyUp);
+    addEventListener("focusin", this.onFocusIn);
     addEventListener("blur", this.onBlur);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
   }
 
   private detachInput(): void {
@@ -664,6 +801,8 @@ export class ViewportController {
     document.documentElement.removeEventListener("pointerleave", this.onCursorLeave);
     removeEventListener("keydown", this.onKeyDown);
     removeEventListener("keyup", this.onKeyUp);
+    removeEventListener("focusin", this.onFocusIn);
     removeEventListener("blur", this.onBlur);
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
   }
 }

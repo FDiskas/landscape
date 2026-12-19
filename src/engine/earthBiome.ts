@@ -15,6 +15,10 @@ export interface EarthBiome {
   readonly duneStrength: number;
   /** 0 = standard rock, 1 = sedimentary red-rock / plateau stratification. */
   readonly strataStrength: number;
+  /** 0..1 glaciated coastal fjord potential (Norway, Fiordland, Patagonia, SE Alaska, Greenland). */
+  readonly fjordPotential: number;
+  /** 0..1 deep stratified arid canyon potential (Colorado Plateau / Grand Canyon). */
+  readonly canyonPotential: number;
   /** 0..1 wetland, riparian corridor, or coastal mangrove influence (Nile, Everglades, deltas). */
   readonly wetland: number;
   /** 0..1 permanent glacier / ice-sheet influence (Vatnajökull, Greenland, Antarctica, high alpine). */
@@ -39,6 +43,8 @@ export interface BiomeSampleInput {
   readonly elevationKm: number;
   /** Minimum real DEM elevation within ~35 km. */
   readonly minNearbyElevationKm: number;
+  /** Local elevation span (km) within ~28 km; optional for backwards compatibility. */
+  readonly localReliefKm?: number;
   /** 0..1 coastal ocean proximity (1 at coast, 0 deep inland); optional for backwards compatibility. */
   readonly oceanProximity?: number;
   /** 0..1 inland river/lake mask at or near the point. */
@@ -79,6 +85,7 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
   const absLat = Math.abs(latDeg);
   const declination = input.declinationDeg ?? DEFAULT_SOLAR_DECLINATION_DEG;
   const oceanProximity = input.oceanProximity ?? (1 - smoothstep(0.02, 0.25, minNearbyElevationKm));
+  const localReliefKm = input.localReliefKm ?? Math.max(0, elevationKm - minNearbyElevationKm);
   const waterMask = input.waterMask ?? 0;
 
   // Hemisphere seasonal warmth: +1 in local summer, -1 in local winter, 0 at equator.
@@ -130,6 +137,23 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
       (1 - wetland),
   );
   const strataStrength = Math.min(1, Math.max(coloradoPlateau * 0.95, coloradoSouthwest * 0.45));
+  const canyonPotential = Math.min(1, strataStrength * smoothstep(0.35, 0.85, localReliefKm));
+
+  // Glaciated high-latitude coastal fjord belts: steep maritime mountains carved by Pleistocene ice sheets.
+  const fjordBelts = Math.max(
+    geoRegion(latDeg, lonDeg, [58, 71.5, 4, 27], 2.5),
+    geoRegion(latDeg, lonDeg, [-47.5, -43.2, 166, 169.5], 1.5),
+    geoRegion(latDeg, lonDeg, [-55.5, -41, -76.5, -71.5], 2),
+    geoRegion(latDeg, lonDeg, [52, 62, -152, -126], 2.5),
+    geoRegion(latDeg, lonDeg, [60, 72, -55, -13], 2.5),
+  );
+  const fjordPotential = Math.min(
+    1,
+    fjordBelts *
+      smoothstep(0.35, 0.65, oceanProximity) *
+      smoothstep(0.55, 0.92, localReliefKm) *
+      (1 - aridity),
+  );
 
   // Climatic snow line: latitude + maritime warmth + hemisphere season + aridity precipitation deficit.
   const maritimeEurope = geoRegion(latDeg, lonDeg, [45, 70, -12, 24], 5);
@@ -175,6 +199,8 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
     moisture,
     duneStrength,
     strataStrength,
+    fjordPotential,
+    canyonPotential,
     wetland,
     glacier,
     snowLineKm,
@@ -215,5 +241,41 @@ export function solarAnglesForLocation(
   return {
     bearing: Math.round(bearing),
     elevation: Math.round(polarCapElev * 2) / 2,
+  };
+}
+
+/**
+ * Keeps the user's current sun angles when moving to a new Earth location: flips the north-south
+ * component only when crossing between hemispheres and clamps elevation only to physical polar bounds.
+ */
+export function adaptSolarForLocation(
+  current: SolarAngles,
+  fromLatDeg: number | null,
+  toLatDeg: number,
+  declinationDeg = DEFAULT_SOLAR_DECLINATION_DEG,
+): SolarAngles {
+  const latRad = toLatDeg * DEG_TO_RAD;
+  const declRad = declinationDeg * DEG_TO_RAD;
+  const maxSunDeg =
+    Math.asin(Math.max(-1, Math.min(1, Math.sin(latRad) * Math.sin(declRad) + Math.cos(latRad) * Math.cos(declRad)))) *
+    RAD_TO_DEG;
+  const minSunDeg =
+    Math.asin(Math.max(-1, Math.min(1, Math.sin(latRad) * Math.sin(declRad) - Math.cos(latRad) * Math.cos(declRad)))) *
+    RAD_TO_DEG;
+
+  let bearing = current.bearing;
+  const crossedHemisphere =
+    fromLatDeg !== null && ((fromLatDeg >= 5 && toLatDeg < -5) || (fromLatDeg <= -5 && toLatDeg > 5));
+  if (crossedHemisphere) {
+    const rad = bearing * DEG_TO_RAD;
+    bearing = Math.atan2(Math.sin(rad), -Math.cos(rad)) * RAD_TO_DEG;
+  }
+
+  const minAllowed = Math.max(-8, Math.min(minSunDeg, -8));
+  const maxAllowed = Math.min(75, Math.max(-8, maxSunDeg));
+  const clampedElev = Math.max(minAllowed, Math.min(maxAllowed, current.elevation));
+  return {
+    bearing: Math.round(bearing),
+    elevation: Math.round(clampedElev * 2) / 2,
   };
 }

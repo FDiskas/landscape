@@ -2,14 +2,16 @@
 export const UNIFORMS = /* glsl */ `
 uniform sampler2D heightTex, surfaceTex, shadowTex, history, blueNoiseTex, earthDemTex;
 uniform sampler3D noiseTex;
+uniform samplerCube starMapTex;
 uniform vec2 resolution, subpixel;
 uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform vec3 earthEast, earthUp, earthNorth;
+uniform vec3 celestialEast, celestialUp, celestialNorth;
 uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
-uniform float halo, stars;
+uniform float halo, stars, starMapFaceSize, starMapEncoded;
 uniform float tileSize, maxHeight, waterLevel, seaLevel, isOcean, snowLine, treeLine;
 uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, ripples, reliefScale, haze;
 // Valley fog: its density, the valley floor's height (km) and how far (km) above the floor its top lies.

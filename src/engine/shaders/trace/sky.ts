@@ -1,12 +1,60 @@
 /** Sky, stars, aerial perspective and the air the light crosses. */
 export const SKY = /* glsl */ `
 // ---------------------------------------------------------------- sky
-vec3 starField(vec3 rd){
-  vec3 g=rd*420.;
+vec3 localDirToCelestial(vec3 rd){
+  return normalize(rd.x*celestialEast+rd.y*celestialUp+rd.z*celestialNorth);
+}
+
+/** Fallback procedural star field locked to celestial direction, used only while the NASA map loads or if loading fails. */
+vec3 fallbackStars(vec3 cDir,float coneAngle){
+  vec3 g=cDir*260.;
   vec3 h=hashCell(ivec3(floor(g))+ivec3(1<<16),97u);
   vec3 d=fract(g)-(.25+.5*h.zxy);
-  float core=exp(-dot(d,d)*90.);
-  return vec3(.85,.92,1.)*step(.982,h.x)*core*pow(h.y,5.)*7.*smoothstep(0.,.2,rd.y);
+  float width=max(.08,coneAngle*260.*.55);
+  float core=exp(-dot(d,d)/(width*width));
+  vec3 tint=mix(vec3(1.,.86,.72),vec3(.78,.88,1.),h.z);
+  return tint*step(.978,h.x)*core*pow(h.y,4.)*4.5;
+}
+
+/**
+ * Samples the NASA Deep Star Maps 2020 cube map in ICRF / J2000 celestial coordinates with
+ * footprint-matched linear mipmaps so stars stay locked to the sky without swimming or shimmering.
+ */
+vec3 sampleStarMap(vec3 rd,float coneAngle){
+  vec3 cDir=localDirToCelestial(rd);
+  if(starMapFaceSize<=0.)return fallbackStars(cDir,coneAngle);
+  float faceAxis=max(abs(cDir.x),max(abs(cDir.y),abs(cDir.z)));
+  float texelAngle=(2./starMapFaceSize)*faceAxis;
+  float lodBias=quality==0?0.:.25;
+  float lod=max(0.,log2(max(coneAngle/texelAngle,1e-4))-lodBias);
+  vec3 sampleRgb=textureLod(starMapTex,cDir,lod).rgb;
+  if(starMapEncoded>.5){
+    vec3 linearRgb=max(sampleRgb*sampleRgb*sampleRgb-vec3(.00016),vec3(0));
+    float luma=dot(linearRgb,vec3(.2126,.7152,.0722));
+    float boost=1.+3.2*pow(max(luma-.04,0.),.75);
+    return linearRgb*boost;
+  }
+  return sampleRgb;
+}
+
+/**
+ * Atmospheric night sky star layer: fades stars and Milky Way with twilight, moonlight glare,
+ * horizon airmass and haze extinction, while clouds, fog and terrain occlude them downstream.
+ */
+vec3 starField(vec3 rd,float mu,vec3 skyBg,float coneAngle){
+  vec3 raw=sampleStarMap(rd,coneAngle);
+  float horizonFade=smoothstep(0.,.055,rd.y);
+  float airmass=1./(max(rd.y,0.)+.085);
+  vec3 extinction=exp(-vec3(.12,.17,.28)*max(haze,.15)*max(airmass-1.,0.))*horizonFade;
+  float bgLuma=dot(skyBg,vec3(.2126,.7152,.0722));
+  float a=max(0.,1.-mu);
+  float moonGlare=halo*(.35*exp(-8.*a)+.85*exp(-55.*a));
+  float wash=bgLuma+moonGlare*.08;
+  float starVis=stars*exp(-wash*8.);
+  float milkyVis=smoothstep(.35,.95,stars)*exp(-wash*32.);
+  vec3 diffuse=min(raw,vec3(.05));
+  vec3 bright=max(raw-diffuse,vec3(0));
+  return (diffuse*milkyVis+bright*starVis)*extinction*2.2;
 }
 
 /**
@@ -171,7 +219,7 @@ SkyVeil skyVeils(vec3 rd,float a){
   return veil;
 }
 
-vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
+vec3 skyRadiance(vec3 rd,float mu,float coneAngle,out vec3 air){
   float y=rd.y+.035;
   float fall=sqrt(.0009+y*y);
   vec3 high=mix(zenith,horizon,exp(-9.1*fall));
@@ -183,7 +231,7 @@ vec3 skyRadiance(vec3 rd,float mu,out vec3 air){
   air=color;
   SkyVeil veil=SkyVeil(vec3(0),1.,1.);
   if(rd.y>0.)veil=skyVeils(rd,a);
-  if(stars>0.&&rd.y>0.)color+=starField(rd)*stars;
+  if(stars>0.&&rd.y>0.)color+=starField(rd,mu,color,coneAngle);
   float disk=smoothstep(.99996,.999985,mu);
   vec3 sun=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a))+sunColor*40.*disk;
   return color*veil.transmit+sun*veil.sunSeen+veil.scatter;
@@ -222,10 +270,12 @@ const float FAR_RIDGE_NEAR_KM=11.,FAR_RIDGE_FAR_KM=24.;
  * The shadow's edge widens with distance, as the sun's disc does.
  */
 float farRidgeVisibility(vec3 p){
+  if(length(p.xz)>LOCAL_PATCH_LIMIT_KM)return 1.;
   float vis=1.;
   for(int i=0;i<2;i++){
     float reach=i==0?FAR_RIDGE_NEAR_KM:FAR_RIDGE_FAR_KM;
     vec3 q=p+sunDir*reach;
+    if(length(q.xz)>LOCAL_PATCH_LIMIT_KM)continue;
     vis*=smoothstep(-.02*reach,.04*reach,q.y-baseHeight(q.xz));
   }
   return vis;
@@ -247,11 +297,15 @@ float airSunShare(vec3 ro,vec3 rd,float t){
     vec3 p=ro+rd*s;
     float weight=exp(-max(p.y,0.)*MIE_FALLOFF)*f*exp(-s*.035);
     float vis=1.;
-    for(int j=0;j<3;j++){
-      vec3 q=p+sunDir*(j==0?.3:j==1?1.3:4.5);
-      vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
+    if(length(p.xz)<=LOCAL_PATCH_LIMIT_KM){
+      for(int j=0;j<3;j++){
+        vec3 q=p+sunDir*(j==0?.3:j==1?1.3:4.5);
+        if(length(q.xz)<=LOCAL_PATCH_LIMIT_KM){
+          vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
+        }
+      }
+      vis*=farRidgeVisibility(p);
     }
-    vis*=farRidgeVisibility(p);
     lit+=weight*vis;total+=weight;
   }
   return total>1e-5?lit/total:1.;
@@ -274,11 +328,11 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   vec3 aerosol=mix(air,grey,.45)*.9*mix(vec3(.55,.62,.8),vec3(1),share)
     +sunColor*(hg(dot(rd,sunDir),.76)*SUN_HAZE_GLOW+.006)*sunUp*share;
   vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
-  // Over a green land the far air is not neutral blue: ranges go blue-green with distance. The in-scatter leans teal
-  // (less red, a little more green), and only as much as the air is already cool, so warm dusk air keeps its colour.
-  // It is the glow that carries it, so near ground is untouched and the tint grows as the air thickens.
-  float cool=sat((air.b-air.r)/max(air.b,1e-3)*5.);
-  scatter*=mix(vec3(1),vec3(.8,1.07,.96),cool);
+  // Over a green land the far air leans slightly teal; fade this out in arid climates and at far horizons so skies stay band-free.
+  float cool=sat((air.b-air.r)/max(air.b,1e-3)*5.)*(1.-aridity)*(1.-smoothstep(28.,95.,t));
+  scatter*=mix(vec3(1),vec3(.92,1.03,.99),cool);
+  // Ease distant horizon haze cleanly into the sky dome colour so the planet limb dissolves without a tinted band.
+  scatter=mix(scatter,air,smoothstep(35.,120.,t));
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 

@@ -13,6 +13,11 @@ declare module "*.gz" {
   export = path;
 }
 
+declare module "*.bin" {
+  const path: string;
+  export = path;
+}
+
 declare module "*.css" {}
 
 declare module "*.module.css" {

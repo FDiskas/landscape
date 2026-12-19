@@ -3,12 +3,14 @@ import { TILE_KM, UNIT } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
 import { probeCapabilities, type GpuCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
+import { celestialFrameForSky } from "./celestial";
 import { enuFrameAt, sampleEarthDem, uploadEarthDemTexture, type EarthDem } from "./earthDem";
 import type { Frame, Quality, Region } from "./frame";
 import { cloudLayerUniforms, sunShaftUniforms } from "./frameUniforms";
 import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram } from "./gl";
 import { bakeNoiseVolume, uploadBlueNoiseTable } from "./noiseTextures";
 import type { ResolvedScene } from "./settings";
+import { StarMapLoader } from "./starMap";
 import {
   BAKE_NOISE_VOLUME,
   BAKE_PROBE,
@@ -29,6 +31,13 @@ const slot = (sample: number) => (sample % 2) as 0 | 1;
 /** Above this altitude (km) the view uses the spherical globe directly, so local 48 km rebakes can wait until descent. */
 const ORBITAL_SKIP_BAKE_KM = 28;
 const SURFACE_BLEND_START_KM = 14;
+/** Altitude (km) above which the orbital sky begins showing space stars. */
+const STAR_MAP_ORBIT_ALTITUDE_KM = 8;
+const STAR_MAP_MIN_STRENGTH = 0.001;
+/** Pixel angular footprint (rad) below which desktop preview benefits from the 16K detail cube map. */
+const PREVIEW_DETAIL_PIXEL_ANGLE_RAD = 0.00065;
+/** Long edge (px) at which desktop still exports request the optional 16K star detail cube map. */
+const STILL_DETAIL_MIN_EDGE = 3840;
 
 interface Programs extends TerrainPrograms {
   readonly noise: ShaderProgram;
@@ -49,13 +58,16 @@ export class LandscapeRenderer {
   private readonly noiseVolume: WebGLTexture;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
+  private readonly starMap: StarMapLoader;
   private hasBakedTerrain = false;
+  private previewNeedsDetail = false;
 
   readonly capabilities: GpuCapabilities;
 
   private constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly earthDem: EarthDem,
+    onStarMapReady?: () => void,
   ) {
     this.capabilities = probeCapabilities(gl);
     gl.disable(gl.DITHER);
@@ -80,9 +92,14 @@ export class LandscapeRenderer {
     this.targets = new AccumulationTargets(gl, this.capabilities);
     this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
+    this.starMap = new StarMapLoader(gl, {
+      deviceClass: this.capabilities.deviceClass,
+      maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      onReady: () => onStarMapReady?.(),
+    });
   }
 
-  static create(canvas: HTMLCanvasElement, earthDem: EarthDem): LandscapeRenderer {
+  static create(canvas: HTMLCanvasElement, earthDem: EarthDem, onStarMapReady?: () => void): LandscapeRenderer {
     const gl = canvas.getContext("webgl2", {
       alpha: false,
       depth: false,
@@ -91,7 +108,11 @@ export class LandscapeRenderer {
       powerPreference: "high-performance",
     });
     if (!gl) throw new Error("Landscape Lab needs WebGL 2. Turn on graphics acceleration and reload.");
-    return new LandscapeRenderer(gl, earthDem);
+    return new LandscapeRenderer(gl, earthDem, onStarMapReady);
+  }
+
+  dispose(): void {
+    this.starMap.dispose();
   }
 
   /**
@@ -171,6 +192,20 @@ export class LandscapeRenderer {
     this.targets.dispose(target);
   }
 
+  /** Ensures the star map is ready for a dark-sky or orbital still export (plus 16K detail for 4K/5K on desktop). */
+  async prepareStillStarMap(scene: ResolvedScene, altitudeKm: number, longEdgePx: number): Promise<void> {
+    if (scene.stars <= STAR_MAP_MIN_STRENGTH && altitudeKm < STAR_MAP_ORBIT_ALTITUDE_KM) return;
+    await this.starMap.ensureRuntimeForExport();
+    if (longEdgePx >= STILL_DETAIL_MIN_EDGE && this.starMap.canUseDetail) {
+      await this.starMap.ensureDetail();
+    }
+  }
+
+  /** Frees optional 16K detail after a still export if the live preview does not resolve it. */
+  releaseStillStarMap(): void {
+    if (!this.previewNeedsDetail) this.starMap.releaseDetail();
+  }
+
   /** Adds one jittered sample. With regions, call once per region, then `completeSample`. */
   accumulate(target: AccumulationTarget, frame: Frame, quality: Quality, region?: Region): void {
     const gl = this.gl;
@@ -184,6 +219,22 @@ export class LandscapeRenderer {
     const viewLat = frame.camera.lat ?? frame.scene.earth.latDeg;
     const viewLon = frame.camera.lon ?? frame.scene.earth.lonDeg;
     const enu = enuFrameAt(viewLat, viewLon);
+    const needsStars = frame.scene.stars > STAR_MAP_MIN_STRENGTH || frame.camera.altitude >= STAR_MAP_ORBIT_ALTITUDE_KM;
+    if (needsStars) {
+      this.starMap.requestRuntime();
+      if (quality !== 2) {
+        const pixelAngle = (2 * basis.tanHalfFov) / Math.max(1, target.height);
+        this.previewNeedsDetail = pixelAngle < PREVIEW_DETAIL_PIXEL_ANGLE_RAD && this.starMap.canUseDetail;
+        if (this.previewNeedsDetail) void this.starMap.ensureDetail();
+        else this.starMap.releaseDetail();
+      }
+    }
+    const celestial = celestialFrameForSky({
+      latDeg: viewLat,
+      emitterDir: frame.scene.sunDir,
+      isMoonlight: frame.scene.isMoonlight,
+    });
+    const starState = this.starMap.state;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
     gl.viewport(0, 0, target.width, target.height);
     this.setScissor(region);
@@ -198,9 +249,15 @@ export class LandscapeRenderer {
       noiseTex: UNIT.noise,
       blueNoiseTex: UNIT.blueNoise,
       earthDemTex: UNIT.earthDem,
+      starMapTex: UNIT.starMap,
+      starMapFaceSize: starState.faceSize,
+      starMapEncoded: starState.encoded,
       earthEast: enu.east,
       earthUp: enu.up,
       earthNorth: enu.north,
+      celestialEast: celestial.east,
+      celestialUp: celestial.up,
+      celestialNorth: celestial.north,
       cameraAltitudeKm: frame.camera.altitude,
       blueSequence: [(sample * 0.8191725134) % 1, (sample * 0.6710436067) % 1, (sample * 0.5497004779) % 1],
       history: UNIT.history,
@@ -296,5 +353,6 @@ export class LandscapeRenderer {
     bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
     bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
     bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
+    bindTexture(gl, UNIT.starMap, gl.TEXTURE_CUBE_MAP, this.starMap.state.texture);
   }
 }

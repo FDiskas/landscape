@@ -27,7 +27,7 @@ export const GALLERY: readonly GalleryItem[] = [
     "fjord-golden",
     "Geirangerfjord, golden hour",
     "Sunlit Norwegian fjord under steep mountain walls and layered clouds",
-    "#landscape=fjord&seed=51147&crowns=solid&relief=1&erosion=1&water=0&snow=1&greenery=1&forest=1&flowers=1&ripples=0.3&haze=1&fogHeight=0.15&cloudHeight=0&contrast=0.12&saturation=1.05&warmth=0&bloom=1&grain=0.3&vignette=0.35&lighting=golden&bearing=60&elevation=7&clouds=0.45&fog=0&exposure=0&c.x=0&c.z=-6&c.altitude=0.35&c.yaw=0.1&c.pitch=-0.08&c.fov=60&c.lat=62.10&c.lon=7.09",
+    "#landscape=fjord&seed=51147&crowns=solid&relief=1.15&erosion=1&water=0&snow=1&greenery=1&forest=1&flowers=0.4&ripples=0.22&haze=0.9&fogHeight=0.15&cloudHeight=0.15&contrast=0.12&saturation=1.05&warmth=0&bloom=0.8&grain=0.2&vignette=0.3&lighting=golden&bearing=60&elevation=8&clouds=0.42&fog=0.15&exposure=0&c.x=0&c.z=-4.6&c.altitude=0.18&c.yaw=0.04&c.pitch=0.04&c.fov=56&c.lat=62.10&c.lon=7.09",
   ),
   item(
     "dolomites-sunset",

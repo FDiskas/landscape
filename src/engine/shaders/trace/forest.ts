@@ -10,7 +10,7 @@ vec3 standTint(vec2 xz){
   float yellow=smoothstep(.58,.74,n.g);
   float dark=smoothstep(.45,.3,n.b)*(1.-yellow);
   vec3 tint=mix(vec3(1.),vec3(1.65,1.5,.62),yellow*.75);
-  return tint*mix(1.,.7,dark)*mix(1.,.9,yellow);
+  return tint*mix(1.,.8,dark)*mix(1.,.92,yellow);
 }
 
 /**
@@ -25,7 +25,7 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   float steepness=upness+slack*8.;
   float level=smoothstep(.78,.92,steepness);
   float patches=planarNoise(xz,4.2,.27,0.).g*.75+planarNoise(xz,1.1,.61,0.).r*.25;
-  float threshold=1.-forest*.42-slack*8.;
+  float threshold=1.-min(forest,1.45)*.38-slack*8.;
   float broad=smoothstep(threshold-.06,threshold+.06,patches)*level;
   // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
   // however the broad patches fall; only the lowest few hundred metres above the water, where soil and moisture
@@ -106,8 +106,8 @@ vec3 foliageColour(float species,float tone){
     float autumn=1.-smoothstep(.4,.85,greenery);
     return mix(vec3(.05,.08,.022),vec3(.26,.16,.025),autumn)*(.8+.4*tone);
   }
-  if(species==BROADLEAF)return vec3(.03,.05,.017)*(.8+.4*tone);
-  return vec3(.012,.021,.014)*(.75+.5*tone);
+  if(species==BROADLEAF)return vec3(.032,.054,.019)*(.82+.36*tone);
+  return vec3(.018,.031,.018)*(.8+.4*tone);
 }
 
 /**

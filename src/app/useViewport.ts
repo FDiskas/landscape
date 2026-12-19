@@ -20,8 +20,8 @@ export interface ViewportHandle {
   readonly earthDem: EarthDem | null;
   readonly error: string | null;
   readonly refinement: Refinement | null;
-  /** True once the first view has fully refined; stays true afterwards. */
-  readonly settled: boolean;
+  /** True only while the current main 3D view has finished refining. */
+  readonly mainRefined: boolean;
 }
 
 /** Loads the bundled Earth DEM, creates the renderer for a canvas once, and reports its progress. */
@@ -30,7 +30,6 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
   const [earthDem, setEarthDem] = useState<EarthDem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refinement, setRefinement] = useState<Refinement | null>(null);
-  const [settled, setSettled] = useState(false);
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
   const initialRef = useRef(initial);
@@ -49,7 +48,6 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
           onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
           onConverge: (samples, total) => {
             setRefinement((previous) => (previous?.samples === samples && previous.total === total ? previous : { samples, total }));
-            if (samples >= total && total > 1) setSettled(true);
           },
           onError: setError,
         });
@@ -64,5 +62,6 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
     };
   }, [canvasRef]);
 
-  return { controller, earthDem, error, refinement, settled };
+  const mainRefined = refinement !== null && refinement.samples >= refinement.total && refinement.total > 1;
+  return { controller, earthDem, error, refinement, mainRefined };
 }

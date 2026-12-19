@@ -15,7 +15,7 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
 
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
-  vec3 color=skyRadiance(rd,dot(rd,sunDir),air);
+  vec3 color=skyRadiance(rd,dot(rd,sunDir),pixelAngle,air);
   float tWater=waterDistance(ro,rd);
   int steps=quality==0?220:quality==1?360:560;
   PlantProbe plants;
@@ -78,7 +78,8 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       tEnd=min(tGlobe,320.);
     }else{
       open=1.;
-      veil=1.-smoothstep(.0,.12,rd.y);
+      // Open sky radiance already integrates the horizon atmosphere; avoid re-hazing it into a visible band.
+      veil=0.;
     }
   }
 #ifdef FOLIAGE_VOLUME

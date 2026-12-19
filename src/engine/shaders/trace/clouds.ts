@@ -9,9 +9,12 @@ vec2 cloudBody(vec3 q,float footprint){
   float h=(q.y-cloudBase)/(cloudTop-cloudBase);
   if(h<=0.||h>=1.)return vec2(0,h);
   float layer=cloudLayer;
-  vec4 broad=planarNoise(q.xz,WEATHER_KM,.31,0.);
+  // Warped, incommensurate weather lattices prevent visible periodic grids across wide horizons.
+  vec4 broadA=detailNoise(q.xz,WEATHER_KM*1.15,.31,0.);
+  vec4 broadB=detailNoise(q.xz+vec2(19.3,7.1),WEATHER_KM*1.87,.67,0.);
+  vec4 broad=broadA*.62+broadB*.38;
   vec2 alongWind=vec2(dot(q.xz,CLOUD_WIND)/STREET_STRETCH,dot(q.xz,vec2(-CLOUD_WIND.y,CLOUD_WIND.x)));
-  vec4 local=planarNoise(alongWind,WEATHER_KM*.29,.47,0.);
+  vec4 local=detailNoise(alongWind+(broad.rg-.5)*5.5,WEATHER_KM*.37,.47,0.);
   // Clear gaps and cloud streets: a contrasty weather map, not an even sprinkle.
   float weather=smoothstep(.3,.75,broad.r*.55+local.g*.45);
   // A sheet (stratocumulus, stratus) is not a sprinkle of puffs: the weather map only thins it, so gaps are few and broken.
@@ -56,12 +59,13 @@ vec2 cloudBody(vec3 q,float footprint){
   // Wind shear tilts rising turrets gently downwind and pulls a cumulonimbus anvil far ahead of its tower.
   vec2 windOffset=CLOUD_WIND*(h*CLOUD_WIND_SHEAR_KM*(1.-.5*layer)+max(h-CLOUD_ANVIL_FROM,0.)*CLOUD_ANVIL_SHEAR_KM*cloudAnvil);
   vec3 sheared=vec3(q.x-windOffset.x,q.y,q.z-windOffset.y);
-  // One noise tile puts one cloud to a cell, repeated every 10 km: from above, rows of identical clouds. A second
-  // lattice, turned and at an unrelated spacing, is blended in, so cells never line up and nothing repeats in view.
+  // Domain-warp and rotate two incommensurate lattices so cumulus rows never repeat across clear horizons.
   float size=cloudSize();
-  vec4 shape=ditheredNoise(sheared+vec3(0,cloudEvolve,0),CLOUD_SHAPE_KM*size,footprint);
-  vec3 turned=vec3(sheared.x*.8+sheared.z*.6+7.3,sheared.y+.9-cloudEvolve*.8,sheared.z*.8-sheared.x*.6+3.1);
-  vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.37*size,footprint);
+  vec2 shapeWarp=(broad.rg-.5)*3.8+(local.ba-.5)*1.6;
+  vec3 warped=vec3(sheared.x+shapeWarp.x,sheared.y,sheared.z+shapeWarp.y);
+  vec4 shape=ditheredNoise(warped+vec3(0,cloudEvolve,0),CLOUD_SHAPE_KM*size,footprint);
+  vec3 turned=vec3(warped.x*.4266+warped.z*.9044+7.3,warped.y+.9-cloudEvolve*.8,warped.z*.4266-warped.x*.9044+3.1);
+  vec4 other=ditheredNoise(turned,CLOUD_SHAPE_KM*1.47*size,footprint);
   float cells=shape.g*.625+shape.b*.25+shape.a*.125;
   float cellsOther=other.g*.625+other.b*.25+other.a*.125;
   // Mix multi-lobed convective clusters with smaller broken cells so clouds build turrets instead of smooth single loaves.
@@ -223,8 +227,9 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
     if(d>.002){
       float h=sat(body.y*shellScale);
       float under=1.-smoothstep(0.,.24,h);
-      // Heavy decks are thicker toward their bases.
-      float sigma=d*CLOUD_EXTINCTION*cloudDensity*smoothstep(CLOUD_HAZED_OUT,.45,seen)*(1.+.4*dark*under);
+      // Heavy decks are thicker toward their bases; fade gently before CLOUD_FAR to avoid a horizon cutoff band.
+      float farFade=1.-smoothstep(CLOUD_FAR*.62,CLOUD_FAR,t);
+      float sigma=d*CLOUD_EXTINCTION*cloudDensity*smoothstep(CLOUD_HAZED_OUT,.45,seen)*farFade*(1.+.4*dark*under);
       // A hashed start, not the screen-space jitter: that one is correlated between
       // rows, and the light march is noisy enough at low sun to print it as stripes.
       float tau=sunOpticalDepth(p,fract(lightJitter+float(i)*.618))*.78;

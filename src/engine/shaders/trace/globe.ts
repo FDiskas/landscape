@@ -13,12 +13,9 @@ vec3 orbitalSunColor(){
   return mix(sunColor,spaceWhite,spaceBlend);
 }
 
-vec3 spaceStars(vec3 rd){
-  vec3 g=rd*420.;
-  vec3 h=hashCell(ivec3(floor(g))+ivec3(1<<16),97u);
-  vec3 d=fract(g)-(.25+.5*h.zxy);
-  float core=exp(-dot(d,d)*90.);
-  return vec3(.86,.92,1.)*step(.982,h.x)*core*pow(h.y,4.5)*5.5;
+vec3 spaceStars(vec3 rd,float aSun){
+  float sunGlare=exp(-2.8*exp(-16.*aSun));
+  return sampleStarMap(rd,pixelAngle)*1.45*sunGlare;
 }
 
 /** Cancellation-free ray-sphere intersection, accurate at R = 6371 km even near ground level. */
@@ -249,7 +246,7 @@ vec3 shadeGlobeWater(vec3 uLocal,vec3 rd,float depthKm,float cloudVis,vec3 sunLi
   vec3 reflDir=reflect(rd,uLocal);
   reflDir=normalize(vec3(reflDir.x,abs(reflDir.y)+.004,reflDir.z));
   vec3 dummyAir;
-  vec3 localSkyRefl=skyRadiance(reflDir,dot(reflDir,sunDir),dummyAir);
+  vec3 localSkyRefl=skyRadiance(reflDir,dot(reflDir,sunDir),max(pixelAngle,.004),dummyAir);
   vec3 spaceSkyRefl=skyLight*(.24+.35*smoothstep(-.12,.22,dot(uLocal,sunDir)));
   vec3 reflected=mix(localSkyRefl,spaceSkyRefl,orbitalShare);
 
@@ -417,7 +414,7 @@ vec4 renderOrbitalView(vec3 ro,vec3 rd){
   float aSun=max(0.,1.-muSun);
   float disk=smoothstep(.99992,.99998,muSun);
   vec3 baseSun=orbitalSunColor();
-  vec3 spaceColor=spaceStars(rd)+baseSun*(.18*exp(-120.*aSun)+1.5*exp(-2200.*aSun)+35.*disk);
+  vec3 spaceColor=spaceStars(rd,aSun)+baseSun*(.18*exp(-120.*aSun)+1.5*exp(-2200.*aSun)+35.*disk);
   vec2 atmoHit=sphereHit(ro,rd,center,EARTH_RADIUS+GLOBE_ATMO_KM);
   if(atmoHit.y<=0.)return vec4(spaceColor,1.);
 

@@ -92,8 +92,9 @@ button {
 }
 
 .ui-hidden .chrome,
-.ui-hidden .refine-bar {
+.ui-hidden .refine-status {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
@@ -791,6 +792,14 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.slider-warning {
+  display: block;
+  margin-top: 2px;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
 .slider input {
   width: 100%;
   height: 18px;
@@ -921,15 +930,37 @@ button {
 
 /* ---------------------------------------------------------------- overlays */
 
-.refine-bar {
+.refine-status {
   position: absolute;
   top: 0;
   left: 0;
-  width: 100%;
-  height: 2px;
-  transform-origin: left;
-  background: rgba(255, 255, 255, 0.55);
+  right: 0;
   pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.refine-bar {
+  width: 100%;
+  height: 3px;
+  transform-origin: left;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(255, 207, 138, 0.45);
+}
+
+.refine-label {
+  position: absolute;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(16, 19, 27, 0.78);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .status {
@@ -958,30 +989,6 @@ button {
   outline: 1px solid rgba(255, 255, 255, 0.6);
   box-shadow: 0 0 0 100vmax rgba(5, 7, 12, 0.5);
   pointer-events: none;
-}
-
-.unhide-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 22px;
-  transform: translateX(-50%);
-  padding: 8px 16px;
-  border-radius: 20px;
-  background: rgba(10, 12, 18, 0.5);
-  color: var(--muted);
-  font-size: 12px;
-  pointer-events: none;
-  animation: fade-out 3.5s ease forwards;
-}
-
-@keyframes fade-out {
-  0%,
-  70% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
 }
 
 .export-overlay {

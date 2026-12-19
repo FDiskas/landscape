@@ -48,6 +48,8 @@ export interface LandscapeDefinition {
   readonly waterAbsorb: Vec3;
   readonly waterScatter: Vec3;
   readonly camera: CameraRecipe;
+  /** Representative real-Earth coordinates used to render distinctive preset thumbnails. */
+  readonly previewCoords: { readonly lat: number; readonly lon: number };
 }
 
 export const LANDSCAPES = {
@@ -62,6 +64,7 @@ export const LANDSCAPES = {
     waterFraction: 0.1, snowFraction: 0.5, treeFraction: 0.33, forest: 0.9, flowers: 0.4, lushness: 1, fluvial: 0.0016,
     rock: [1, 0.96, 0.9], waterAbsorb: [300, 45, 38], waterScatter: [0.01, 0.075, 0.08],
     camera: { distance: 6.5, altitude: 0.45, pitch: -11, fov: 60 },
+    previewCoords: { lat: 46.58, lon: 7.96 },
   },
   dolomites: {
     name: "Dolomites",
@@ -73,7 +76,8 @@ export const LANDSCAPES = {
     },
     waterFraction: 0.13, snowFraction: 0.72, treeFraction: 0.28, forest: 1.1, flowers: 1, lushness: 1.2, fluvial: 0.001,
     rock: [1.4, 1.24, 1], waterAbsorb: [320, 60, 40], waterScatter: [0.01, 0.06, 0.05],
-    camera: { distance: 3.2, altitude: 0.025, pitch: 5, fov: 58 },
+    camera: { distance: 4.5, altitude: 0.16, pitch: 4, fov: 56 },
+    previewCoords: { lat: 46.54, lon: 12.14 },
   },
   highlands: {
     name: "Highlands",
@@ -86,6 +90,7 @@ export const LANDSCAPES = {
     waterFraction: 0.07, snowFraction: 2, treeFraction: 0.3, forest: 0.25, flowers: 0.3, lushness: 0.9, fluvial: 0.0024,
     rock: [0.78, 0.76, 0.72], waterAbsorb: [380, 140, 90], waterScatter: [0.02, 0.085, 0.07],
     camera: { distance: 4.2, altitude: 0.04, pitch: 0, fov: 52 },
+    previewCoords: { lat: 56.68, lon: -5.0 },
   },
   fjord: {
     name: "Fjord",
@@ -98,6 +103,7 @@ export const LANDSCAPES = {
     waterFraction: 0.2, snowFraction: 0.68, treeFraction: 0.42, forest: 1, flowers: 0.1, lushness: 1.1, fluvial: 0.0016,
     rock: [0.85, 0.86, 0.88], waterAbsorb: [420, 90, 55], waterScatter: [0.004, 0.03, 0.04],
     camera: { distance: 10, altitude: 0.05, pitch: 2, fov: 52 },
+    previewCoords: { lat: 62.10, lon: 7.09 },
   },
   meadows: {
     name: "Meadows",
@@ -110,6 +116,7 @@ export const LANDSCAPES = {
     waterFraction: 0.12, snowFraction: 0.7, treeFraction: 0.55, forest: 0.9, flowers: 1.4, lushness: 1.6, fluvial: 0.0012,
     rock: [1.05, 1, 0.9], waterAbsorb: [300, 80, 60], waterScatter: [0.01, 0.05, 0.04],
     camera: { distance: 3, altitude: 0.05, pitch: -2, fov: 60 },
+    previewCoords: { lat: 47.42, lon: 12.84 },
   },
   archipelago: {
     name: "Archipelago",
@@ -122,6 +129,7 @@ export const LANDSCAPES = {
     waterFraction: 0.3, snowFraction: 2, treeFraction: 0.6, forest: 0.9, flowers: 0.2, lushness: 1.2, fluvial: 0.0014,
     rock: [0.95, 0.9, 0.84], waterAbsorb: [280, 40, 25], waterScatter: [0.006, 0.05, 0.06],
     camera: { distance: 2.2, altitude: 0.16, pitch: -5, fov: 55 },
+    previewCoords: { lat: 59.35, lon: 18.85 },
   },
 } as const satisfies Record<string, LandscapeDefinition>;
 

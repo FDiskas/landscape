@@ -11,9 +11,9 @@ import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
-import { solarAnglesForLocation } from "./engine/earthBiome";
-import { cameraEarthCoords, sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
-import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
+import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
+import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
+import { defaultSettings, randomSeed, withLandscape, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
 import { AdjustPanel } from "./ui/AdjustPanel";
 import { CoordinateField } from "./ui/CoordinateField";
 import { ExportPanel } from "./ui/ExportPanel";
@@ -62,13 +62,13 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const birdsRef = useRef<HTMLCanvasElement>(null);
-  const { controller, earthDem, error, refinement, settled } = useViewport(canvasRef, initial, {
+  const { controller, earthDem, error, refinement, mainRefined } = useViewport(canvasRef, initial, {
     onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
     onCameraChange: setCamera,
   });
   const thumbnailCategory: ThumbnailCategory =
     panel === "gallery" || panel === "landscape" || panel === "lighting" ? panel : null;
-  const thumbnails = useThumbnails(controller, settled, thumbnailCategory);
+  const thumbnails = useThumbnails(controller, mainRefined, thumbnailCategory);
   const savedView = useSavedView(controller, { settings, camera });
   const drawBirds = useBirds(controller, birdsRef, playing);
   const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
@@ -85,17 +85,29 @@ export function App() {
   }
 
   function changeSeed(seed: number): void {
+    const location = earthDem ? seedToEarthLocation(earthDem, seed) : null;
+    if (location) {
+      const nextSolar = adaptSolarForLocation(settings, currentCoords?.latDeg ?? null, location.latDeg);
+      setSettings((current) => ({ ...current, seed, water: 0, ...nextSolar }));
+      updateCamera(frameEarthTarget(location, camera.fov));
+      return;
+    }
     const framing = defaultCamera(settings.landscape, seed);
-    const rig = LIGHTING[settings.lighting];
-    const solar = earthDem ? solarAnglesForLocation(seedToEarthLocation(earthDem, seed).latDeg, rig) : null;
-    setSettings(solar ? { ...settings, seed, ...solar } : { ...settings, seed });
-    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw, lat: undefined, lon: undefined });
+    setSettings((current) => ({ ...current, seed, water: 0 }));
+    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw });
   }
 
   function changeLandscape(landscape: SceneSettings["landscape"]): void {
-    setSettings({ ...settings, landscape });
+    setSettings((current) => withLandscape(current, landscape));
     const framing = defaultCamera(landscape, settings.seed);
     updateCamera({ ...framing, lat: camera.lat, lon: camera.lon });
+  }
+
+  function changeLighting(id: SceneSettings["lighting"]): void {
+    const next = withLighting(settings, id);
+    const rig = LIGHTING[id];
+    const solar = currentCoords && rig.stars < 1 ? solarAnglesForLocation(currentCoords.latDeg, rig) : null;
+    setSettings(solar ? { ...next, ...solar } : next);
   }
 
   /** Applies a view whole: landscape, light, every adjustment, seed and camera. */
@@ -161,22 +173,19 @@ export function App() {
   }, []);
 
   const seedInputId = useId();
-  const refining = refinement && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+  const refining = refinement && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+  const refinePercent = refining !== null ? Math.round(refining * 100) : 0;
   const exportAspect = exporter.resolution.width / exporter.resolution.height;
   const currentCoords = useMemo<EarthCoords | null>(() => {
-    const origin: EarthCoords | null =
-      camera.lat !== undefined && camera.lon !== undefined
-        ? { latDeg: camera.lat, lonDeg: camera.lon }
-        : earthDem
-          ? seedToEarthLocation(earthDem, settings.seed)
-          : null;
-    return origin ? cameraEarthCoords(origin, camera) : null;
-  }, [camera, earthDem, settings.seed]);
+    if (camera.lat !== undefined && camera.lon !== undefined) {
+      return { latDeg: camera.lat, lonDeg: camera.lon };
+    }
+    return earthDem ? seedToEarthLocation(earthDem, settings.seed) : null;
+  }, [camera.lat, camera.lon, earthDem, settings.seed]);
 
   function jumpToCoords(coords: EarthCoords): void {
-    const rig = LIGHTING[settings.lighting];
-    const solar = solarAnglesForLocation(coords.latDeg, rig);
-    setSettings((current) => ({ ...current, ...solar }));
+    const nextSolar = adaptSolarForLocation(settings, currentCoords?.latDeg ?? null, coords.latDeg);
+    setSettings((current) => ({ ...current, water: 0, ...nextSolar }));
     if (camera.altitude >= 28 || !earthDem) {
       updateCamera({ ...camera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg });
       return;
@@ -186,10 +195,22 @@ export function App() {
   }
 
   return (
-    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={refinement ? refinement.samples >= refinement.total && refinement.total > 1 : false}>
+    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={mainRefined}>
       <canvas ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
-      {refining !== null && <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />}
+      {refining !== null && (
+        <div
+          className="refine-status"
+          role="progressbar"
+          aria-label="Refining landscape"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={refinePercent}
+        >
+          <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />
+          <span className="refine-label">Refining {refinePercent}%</span>
+        </div>
+      )}
       {!refinement && !error && <div className="status">Preparing the landscape…</div>}
       {error && <div className="status error">{error}</div>}
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
@@ -270,7 +291,7 @@ export function App() {
               open={panel === "lighting"}
               onToggle={() => togglePanel("lighting")}
               onSelect={(id) => {
-                setSettings(withLighting(settings, id));
+                changeLighting(id);
                 setPanel(null);
               }}
             />
@@ -305,12 +326,10 @@ export function App() {
             </button>
           </div>
           <p className="attribution">
-            Elevation: AWS Terrain Tiles (Mapzen Terrarium) · Water: Natural Earth (Public Domain) · Look: Cloud Lab (MIT)
+            Elevation: AWS Terrain Tiles (Mapzen Terrarium) · Water: Natural Earth (Public Domain) · Stars: NASA/Goddard Space Flight Center Scientific Visualization Studio; Gaia DR2: ESA/Gaia/DPAC · Look: Cloud Lab (MIT)
           </p>
         </footer>
       </div>
-
-      {hidden && <div className="unhide-hint">Press H or double-click to show controls</div>}
 
       {exporter.job && (
         <div className="export-overlay">

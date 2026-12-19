@@ -257,18 +257,18 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     clumps=sat(1.+leafBump.w*1.6);
   }
   float distantWoods=woods*(1.-fade);
-  vec3 woodsColour=needles*.85;
-  float woodsAo=.62;
+  vec3 woodsColour=needles*.92;
+  float woodsAo=.72;
   if(distantWoods>.01){
     // Beyond the modelled crowns a forest still reads as trees: sunlit crowns and dark gaps at crown
     // scale, and pale patches of broadleaf. Clump contrast fades smoothly at high-altitude footprints
     // so distant forests never turn into coarse polka dots from above.
     vec4 crowns=detailNoise(xz,.06,.5,fp);
     float crownResolve=1.-smoothstep(.008,.045,fp);
-    float clump=mix(.52,smoothstep(.2,.85,crowns.b*.65+crowns.g*.35),crownResolve);
+    float clump=mix(.54,smoothstep(.22,.82,crowns.b*.65+crowns.g*.35),crownResolve);
     float leafy=broadleafShare(ground)*smoothstep(.42,.64,fine.g);
-    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.85,leafy)*(.5+1.05*clump)*standTint(xz);
-    woodsAo*=mix(.88,.75+.5*clump,crownResolve);
+    woodsColour=mix(woodsColour,foliageColour(BROADLEAF,fine.b)*.9,leafy)*(.7+.68*clump)*standTint(xz);
+    woodsAo*=mix(.92,.82+.36*clump,crownResolve);
   }
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);

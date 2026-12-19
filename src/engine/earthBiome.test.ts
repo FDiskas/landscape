@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { resolveEarthBiome, solarAnglesForLocation } from "./earthBiome";
+import { adaptSolarForLocation, resolveEarthBiome, solarAnglesForLocation } from "./earthBiome";
 import { decodeEarthDemBinary, sampleEarthLocation } from "./earthDem";
 import { cloudLayerUniforms } from "./frameUniforms";
-import { defaultSettings, resolveScene } from "./settings";
+import { defaultSettings, resolveScene, withLandscape } from "./settings";
 
 const dem = decodeEarthDemBinary(new Uint8Array(gunzipSync(readFileSync("src/assets/earth-dem.bin.gz"))));
 
@@ -119,5 +119,69 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
     expect(northPoleJune.elevation).toBeLessThanOrEqual(21);
     const southPoleJune = solarAnglesForLocation(-89.5, { bearing: 165, elevation: 55 }, 20);
     expect(southPoleJune.elevation).toBeLessThan(0);
+  });
+
+  test("gives Geirangerfjord and Milford Sound sea-level fjord water while keeping Grand Canyon and Sossusvlei dry", () => {
+    const geiranger = resolveScene(defaultSettings("alpine", "golden"), sampleEarthLocation(dem, 62.1, 7.09));
+    const milford = resolveScene(defaultSettings("alpine", "golden"), sampleEarthLocation(dem, -44.64, 167.9));
+    const canyon = resolveScene(defaultSettings("alpine", "noon"), sampleEarthLocation(dem, 36.055, -112.14));
+    const sossus = resolveScene(defaultSettings("alpine", "golden"), sampleEarthLocation(dem, -24.739, 15.471));
+    expect(geiranger.waterLevel).toBe(0);
+    expect(Number(geiranger.terrain.fjordStrength)).toBeGreaterThan(0.5);
+    expect(milford.waterLevel).toBe(0);
+    expect(Number(milford.terrain.fjordStrength)).toBeGreaterThan(0.5);
+    expect(Number(canyon.terrain.canyonStrength)).toBeGreaterThan(0.5);
+    expect(canyon.waterLevel).toBeLessThan(canyon.earth.patchMinElevationKm - 1);
+    expect(sossus.waterLevel).toBeLessThan(sossus.earth.patchMinElevationKm - 0.1);
+  });
+
+  test("withLandscape resets terrain and nature adjustments without changing lighting or seed", () => {
+    const customized = {
+      ...defaultSettings("alpine", "sunset"),
+      seed: 4242,
+      water: 1.2,
+      snow: 1.8,
+      greenery: 0.3,
+      forest: 1.9,
+      relief: 1.7,
+    };
+    const switched = withLandscape(customized, "highlands");
+    expect(switched.landscape).toBe("highlands");
+    expect(switched.water).toBe(0);
+    expect(switched.snow).toBe(1);
+    expect(switched.greenery).toBe(1);
+    expect(switched.forest).toBe(1);
+    expect(switched.relief).toBe(1);
+    expect(switched.lighting).toBe("sunset");
+    expect(switched.seed).toBe(4242);
+  });
+
+  test("applies distinct snow line and rock tint per landscape preset", () => {
+    const alps = sampleEarthLocation(dem, 46.58, 7.96);
+    const alpine = resolveScene(defaultSettings("alpine", "golden"), alps);
+    const highlands = resolveScene(defaultSettings("highlands", "golden"), alps);
+    const dolomites = resolveScene(defaultSettings("dolomites", "golden"), alps);
+    expect(Number(highlands.shading.snowLine)).toBeGreaterThan(Number(alpine.shading.snowLine) + 1.5);
+    const doloRock = dolomites.shading.rockTint as readonly [number, number, number];
+    const highRock = highlands.shading.rockTint as readonly [number, number, number];
+    expect(doloRock[0]).toBeGreaterThan(highRock[0] + 0.3);
+  });
+
+  test("keeps cloud base safely above terrain elevation when Cloud height is 0", () => {
+    const milford = sampleEarthLocation(dem, -44.64, 167.9);
+    const scene = resolveScene({ ...defaultSettings("fjord", "storm"), cloudHeight: 0 }, milford);
+    const clouds = cloudLayerUniforms(
+      { scene, camera: { x: 0, z: -4, altitude: 0.2, yaw: 0, pitch: 0, fov: 55 }, time: 0 },
+      1.8,
+    );
+    expect(Number(clouds.cloudBase)).toBeGreaterThan(milford.elevationKm + 0.3);
+  });
+
+  test("adaptSolarForLocation preserves angles in the same hemisphere and flips when crossing the equator", () => {
+    const custom = { bearing: 42, elevation: 18 };
+    expect(adaptSolarForLocation(custom, 46.5, 62.1)).toEqual(custom);
+    const southern = adaptSolarForLocation(custom, 46.5, -44.6);
+    expect(southern.bearing).toBe(138);
+    expect(southern.elevation).toBe(18);
   });
 });

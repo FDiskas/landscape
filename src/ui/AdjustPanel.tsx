@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
 import { CLOUD_GENERA, CLOUD_GENUS_IDS, type CloudLevel, type CloudTypeSelection } from "../engine/cloudGenera";
-import { SLIDER_GROUPS, type AdjustableKey, type SceneSettings } from "../engine/settings";
+import { SLIDER_GROUPS, WATER_LEVEL_STEP_METERS, type AdjustableKey, type SceneSettings } from "../engine/settings";
 import { CloseIcon } from "./icons";
 import { Slider } from "./Slider";
 
@@ -87,6 +87,22 @@ function cloudTypeSummary(selection: CloudTypeSelection): string {
   return CLOUD_GENERA[selection].summary;
 }
 
+function formatWaterOffset(value: number): string {
+  const meters = Math.round(value * WATER_LEVEL_STEP_METERS);
+  if (meters === 0) return "0 m (natural)";
+  return `${meters > 0 ? "+" : ""}${meters} m`;
+}
+
+function extremeSliderWarning(key: AdjustableKey, value: number): string | null {
+  if (key === "cloudHeight" && value <= -0.5) return "Very low cloud base; clouds may brush mountain ridges.";
+  if (key === "forest" && value >= 1.7) return "Very dense forest cover; slopes become heavily wooded.";
+  if (key === "greenery" && value >= 1.7) return "Extreme greenery; overrides arid desert and rock tones.";
+  if (key === "relief" && value >= 1.55) return "Exaggerated vertical relief.";
+  if (key === "water" && Math.abs(value) >= 0.8) return "Large water shift; may flood valleys or expose lake beds.";
+  if (key === "haze" && value >= 4) return "Heavy haze reduces distant visibility.";
+  return null;
+}
+
 type SliderControl = {
   readonly kind: "slider";
   readonly id: string;
@@ -96,6 +112,7 @@ type SliderControl = {
   readonly step: number;
   readonly unit?: string;
   readonly format?: (value: number) => string;
+  readonly warning?: string | null;
   readonly value: number;
   readonly onChange: (value: number) => void;
 };
@@ -205,6 +222,8 @@ export function AdjustPanel({ settings, camera, surfaceElevationKm, onSetting, o
         kind: "slider",
         id: key,
         ...spec,
+        format: key === "water" ? formatWaterOffset : undefined,
+        warning: extremeSliderWarning(key, settings[key]),
         value: settings[key],
         onChange: (value: number) => onSetting(key, value),
       }));

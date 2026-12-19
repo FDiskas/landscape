@@ -292,4 +292,42 @@ describe("stepCameraFlight", () => {
     expect(vilnius.altitude).toBeLessThan(0.2);
     expect(vilnius.z).toBeLessThan(0);
   });
+
+  test("frameEarthTarget aligns camera along fjord water corridor and rim-frames canyons", () => {
+    const geiranger = frameEarthTarget({
+      latDeg: 62.1,
+      lonDeg: 7.09,
+      elevationKm: 0.79,
+      waterMask: 0,
+      isOcean: false,
+      localReliefKm: 0.96,
+      minNearbyElevationKm: 0.1,
+      patchMinElevationKm: 0.37,
+      isCoastalOcean: false,
+      oceanProximity: 0.55,
+      lakeElevationKm: null,
+      hasRiver: false,
+    });
+    expect(geiranger.x).toBe(0);
+    expect(geiranger.z).toBeLessThan(-3);
+    expect(geiranger.pitch).toBeGreaterThan(0);
+
+    const grandCanyon = frameEarthTarget({
+      latDeg: 36.055,
+      lonDeg: -112.14,
+      elevationKm: 1.64,
+      waterMask: 0.55,
+      isOcean: false,
+      localReliefKm: 0.94,
+      minNearbyElevationKm: 1.1,
+      patchMinElevationKm: 1.39,
+      isCoastalOcean: false,
+      oceanProximity: 0,
+      lakeElevationKm: null,
+      hasRiver: true,
+    });
+    expect(grandCanyon.pitch).toBeLessThan(0);
+    expect(grandCanyon.lat).toBe(36.055);
+    expect(grandCanyon.lon).toBe(-112.14);
+  });
 });

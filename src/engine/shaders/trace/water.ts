@@ -127,7 +127,7 @@ vec3 waterNormal(vec2 xz,float t,float stretch,out float sigma,out float lostSlo
 
 vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   vec3 air;
-  vec3 color=skyRadiance(r,dot(r,sunDir),air);
+  vec3 color=skyRadiance(r,dot(r,sunDir),cone,air);
   PlantProbe plants;
   // The visible waterline is where the detailed ground (outcrops and ledges, mostly below the bilinear heightfield)
   // meets the water, so beside a bank the water lies under the heightfield the reflection is traced against. Started

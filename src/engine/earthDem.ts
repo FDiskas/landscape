@@ -53,6 +53,8 @@ export interface EarthLocation extends EarthCoords, EarthSample {
   readonly lakeElevationKm: number | null;
   /** True when a mapped river crosses the local 48 km patch. */
   readonly hasRiver: boolean;
+  /** Azimuth (radians, 0 = North, +PI/2 = East) from target toward the lowest open valley/water vantage. */
+  readonly vantageAzimuthRad?: number;
 }
 
 export interface EnuFrame {
@@ -267,6 +269,34 @@ interface LocalNeighborhood {
   readonly oceanProximity: number;
   readonly lakeElevationKm: number | null;
   readonly hasRiver: boolean;
+  readonly vantageAzimuthRad: number;
+}
+
+const VANTAGE_PROBE_RADII_KM = [4.5, 9] as const;
+const VANTAGE_DIRECTIONS = 12;
+
+/** Finds the compass azimuth (0 = North, +PI/2 = East) with the lowest open valley or water approach. */
+function findOpenVantageAzimuth(dem: EarthDem, origin: EarthCoords): number {
+  let bestAzimuth = Math.PI;
+  let bestScore = Infinity;
+  for (let i = 0; i < VANTAGE_DIRECTIONS; i++) {
+    const azimuth = (i * Math.PI * 2) / VANTAGE_DIRECTIONS;
+    const sinA = Math.sin(azimuth);
+    const cosA = Math.cos(azimuth);
+    let score = 0;
+    for (const radiusKm of VANTAGE_PROBE_RADII_KM) {
+      const point = offsetEarthCoords(origin, [sinA * radiusKm, cosA * radiusKm]);
+      const sample = sampleEarthDem(dem, point.latDeg, point.lonDeg);
+      // Prefer open valleys and water surfaces over high ridges so the camera has an unobstructed view of the target.
+      const waterBonus = sample.isOcean || sample.waterMask >= MAPPED_LAKE_THRESHOLD ? -0.35 : 0;
+      score += sample.elevationKm + waterBonus;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestAzimuth = azimuth;
+    }
+  }
+  return bestAzimuth;
 }
 
 function measureOceanProximity(dem: EarthDem, origin: EarthCoords): number {
@@ -336,6 +366,7 @@ function measureLocalNeighborhood(dem: EarthDem, latDeg: number, lonDeg: number)
 
   const isCoastalOcean = hasOceanInPatch || (oceanNearCount > 0 && patchMinElevationKm <= 0.15);
   const oceanProximity = isCoastalOcean ? 1 : measureOceanProximity(dem, origin);
+  const vantageAzimuthRad = findOpenVantageAzimuth(dem, origin);
 
   return {
     localReliefKm: Math.max(0, maxNearKm - minNearKm),
@@ -345,6 +376,7 @@ function measureLocalNeighborhood(dem: EarthDem, latDeg: number, lonDeg: number)
     oceanProximity,
     lakeElevationKm,
     hasRiver,
+    vantageAzimuthRad,
   };
 }
 
