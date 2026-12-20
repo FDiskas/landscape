@@ -21,9 +21,9 @@ void addFoliage(inout FoliageView view,vec4 foliage,float t,float ds,vec2 xz){
   float exposure=foliage.z;
   // A crown is lit from one side by a sun that is warm and a sky that is grey; a surface turns that into green by its
   // normal, a volume has none, so the leaves' own colour is pushed toward green here (needles and larch less).
-  vec3 leafy=foliage.y==MAT_LEAVES?vec3(.92,1.3,.6):vec3(.95,1.15,.75);
+  vec3 leafy=foliage.y==MAT_LEAVES?vec3(1.,1.04,.92):vec3(1.,1.02,.96);
   vec3 albedo=crownColour(foliageSpecies(foliage.y),foliage.w,smoothstep(.45,1.,exposure))*leafy*standTint(xz)*weight;
-  float through=foliage.y==MAT_NEEDLES?.15:.6;
+  float through=foliage.y==MAT_NEEDLES?.14:.38;
   view.reflects+=albedo*exposure;
   view.glows+=albedo*through*exposure;
   view.skyLit+=albedo*(.3+.7*exposure);

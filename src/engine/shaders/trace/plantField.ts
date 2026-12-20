@@ -1,6 +1,7 @@
 /** The plants near a point: the nearest tree and shrub, the crowns they add, and the vegetation lookup. */
 export const PLANT_FIELD = /* glsl */ `
-vec4 nearestTree(vec3 p,Plot plot,vec4 best){
+vec4 nearestTree(vec3 p,float exactWithin){
+  vec4 best=vec4(1e3,0.,0.,0.);
 #else
 /**
  * The modelled plants at a point. Solid: the nearest trunk, snag or shrub
@@ -31,7 +32,7 @@ void addCrown(inout PlantSample plants,vec4 parts,float material,float barkMat,f
   if(trunk<plants.solid.x)plants.solid=vec4(trunk,barkMat,parts.y*.65,tone);
   plants.crownGap=min(plants.crownGap,max(parts.x-rim,0.)*.001);
   float extinction=foliageExtinction(material);
-  float density=extinction*smoothstep(rim,-rim,parts.x)*mix(.42,1.18,parts.w);
+  float density=extinction*(1.-smoothstep(-rim,rim,parts.x))*mix(.42,1.18,parts.w);
   if(density<=0.)return;
   plants.foliage.x+=density;
   // Pre-baked crown internal AO + local rim depth shade the interior cleanly without neon rims.
@@ -40,53 +41,63 @@ void addCrown(inout PlantSample plants,vec4 parts,float material,float barkMat,f
   if(density*2.>=plants.foliage.x)plants.foliage.yzw=vec3(material,exposure,tone);
 }
 
-void addTrees(vec3 p,Plot plot,inout PlantSample plants){
+void addTrees(vec3 p,float exactWithin,inout PlantSample plants){
 #endif
-  vec2 i=floor(p.xz/TREE_CELL);
-  float fp=footprintAt(p);
+  ivec2 origin=ivec2(floor(p.xz/TREE_CELL));
+  float fromEye=distance(p,eye);
+  float fp=fromEye*pixelAngle;
+  float scale=canopyFade(fromEye);
+  if(scale<.06){
+#ifndef FOLIAGE_VOLUME
+    return best;
+#else
+    return;
+#endif
+  }
   vec4 sharedSpray=vec4(.5);
   bool hasSpray=false;
 #ifdef FOLIAGE_VOLUME
-  float rim=max(FOLIAGE_RIM,fp*1000.);
+  float rim=clamp(fp*1000.,FOLIAGE_RIM,.45);
 #endif
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-    vec2 cell=i+vec2(x,y);
-    vec3 r=treeHash(cell);
-    // plot.woods is the loosened forest cover ceiling and groveFactor <= 1, so r.z >= plot.woods guarantees presence == 0.
-    if(r.z>=plot.woods)continue;
-    vec2 trunk=trunkPosition(cell,r);
+    ivec2 cell=origin+ivec2(x,y);
+    vec4 stem=treeAt(cell);
+    if(stem.w==0.)continue;
+    float hKm=fract(stem.w)*TREE_HEIGHT_SCALE*scale;
+    float tile=floor(stem.w);
+    float species=speciesOfTile(tile);
+    bool isSnag=tile==TREE_TILE_SNAG;
 #ifndef FOLIAGE_VOLUME
     float limitKm=best.x;
-    if(distance(p.xz,trunk)-crownReach(r,plot.ground)>=limitKm)continue;
 #else
-    float limitKm=min(plants.solid.x,plants.crownGap);
-    if(distance(p.xz,trunk)-crownReach(r,plot.ground)-rim*.001>=limitKm)continue;
+    float limitKm=max(plants.solid.x,plants.crownGap+rim*.001);
 #endif
-    vec3 traits=treeTraits(cell);
-    vec3 foot=vec3(trunk.x,rootHeight(trunk),trunk.y);
-    // Cheap vertical cull against this tree's upper height bound skips forestDensity/groveFactor for shorter trees below the ray.
-    float maxTreeH=TREE_HEIGHT*(.50+.92*r.x);
-    if(p.y-foot.y-maxTreeH*1.06>=limitKm)continue;
-    if(clearedForCamera(trunk,traits)||!drawnAsModel(foot,traits))continue;
-    // Deep inside full forest stands (away from shore & treeline), plot.cover is already saturated at ~1,
-    // avoiding 4-tap forestDensity re-evaluation for every cell in the 3x3 neighborhood.
-    bool fullStand=plot.cover>=.98&&foot.y>waterLevel+SHORE_WOODS_KM&&foot.y<treeLine-.15;
-    float coverAtTrunk=fullStand?1.:forestDensity(trunk,foot.y,plot.normal.y);
-    float presence=(coverAtTrunk*GROVE_DENSITY.x-r.z>=.17)?1.:sat((coverAtTrunk*groveFactor(trunk)-r.z)*6.);
-    if(presence<=0.)continue;
-    float hKm=treeHeight(r.x,presence,foot.y);
-    if(p.y-foot.y-hKm*1.06>=limitKm)continue;
-    vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),7),211u);
-    Plant tree=Plant((p-foot)*1000.,hKm*1000.,seed,p);
+    float rise=p.y-stem.y;
+    float vertical=rise-hKm*1.06;
+    if(vertical>=limitKm)continue;
+    float radius=hKm*(species==BROADLEAF?BROADLEAF_REACH:.30-.20*sat(rise/hKm));
+    float radial=distance(p.xz,stem.xz)-min(MAX_TREE_RADIUS,radius+.0004);
+    float bound=max(radial,vertical);
+    if(bound>=limitKm||clearedForCamera(stem.xyz,hKm))continue;
+    // Keep bounds and exact distances in one traversal. Material zero can only shorten a step.
+    if(bound>exactWithin){
+#ifndef FOLIAGE_VOLUME
+      best=vec4(bound,0.,0.,0.);
+#else
+      if(bound<plants.solid.x)plants.solid=vec4(bound,0.,0.,0.);
+      plants.crownGap=min(plants.crownGap,bound);
+#endif
+      continue;
+    }
+    vec3 seed=hashCell(ivec3(cell,7),211u);
+    Plant tree=Plant((p-stem.xyz)*1000.,hKm*1000.,seed,p);
     tree.local.xz-=trunkSway(tree);
-    float species=treeSpecies(r.y,foot.y);
-    bool isSnag=deadSnag(species,traits);
 #ifndef FOLIAGE_VOLUME
     float bestDistM=best.x*1000.;
 #else
     float bestDistM=1e3;
 #endif
-    vec4 parts=sampleTreeArchetype(tree,species,traits,isSnag,bestDistM,sharedSpray,hasSpray,fp);
+    vec4 parts=sampleTreeArchetype(tree,tile,bestDistM,sharedSpray,hasSpray,fp);
     if(parts.y<0.){
       float boundKm=parts.x*.001;
 #ifndef FOLIAGE_VOLUME
@@ -139,40 +150,22 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
 }
 
 #ifndef FOLIAGE_VOLUME
-/** Nearest modelled tree or shrub: distance (km), material, depth inside its crown (0 at the rim) and tone. */
-vec4 vegetation(vec3 p,Plot plot){
-#else
-/** The modelled trees and shrubs at a point; above the crowns, only the clearance to them. */
-PlantSample vegetation(vec3 p,Plot plot){
-#endif
-  float above=p.y-plot.ground;
-  // Trees uphill stand higher than the ground under the point.
-  float slope=length(plot.normal.xz)/plot.normal.y;
-  float clearance=above-TALLEST_TREE-TALLEST_TREE*.4*slope-.002;
-#ifndef FOLIAGE_VOLUME
-  if(clearance>0.)return vec4(clearance,0,0,0);
-  vec4 best=vec4(1e3,0,0,0);
-#else
-  if(clearance>0.)return noPlantSample(clearance);
-  PlantSample plants=noPlantSample(1e3);
-#endif
-  float fromEye=distance(p,eye);
-#ifndef FOLIAGE_VOLUME
-  if(plot.woods>0.)best=nearestTree(p,plot,best);
-  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&(plot.woods>0.||lowlandSuitability(plot.ground,plot.normal.y)<.98))best=nearestShrub(p,plot,best);
+vec4 vegetation(vec3 p,Plot plot,float exactWithin){
+  vec4 best=nearestTree(p,exactWithin);
+  if(plot.shrubs)best=nearestShrub(p,plot,best);
   return best;
-#else
-  if(plot.woods>0.){
-    addTrees(p,plot,plants);
-    if(plants.foliage.x>0.){
-      // Clumps of needles and leaves with sky between them; further out they blur to their mean.
-      vec4 clumps=volumeNoise(p,FOLIAGE_CLUMP_KM,fromEye*pixelAngle);
-      plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
-      plants.foliage.z*=.5+clumps.b;
-    }
-  }
-  if(above<SHRUB_REACH&&fromEye<SHRUB_RANGE+SHRUB_CELL*2.&&(plot.woods>0.||lowlandSuitability(plot.ground,plot.normal.y)<.98))plants.solid=nearestShrub(p,plot,plants.solid);
-  return plants;
-#endif
 }
+#else
+PlantSample vegetation(vec3 p,Plot plot,float exactWithin){
+  PlantSample plants=noPlantSample(1e3);
+  addTrees(p,exactWithin,plants);
+  if(plants.foliage.x>0.){
+    vec4 clumps=volumeNoise(p,FOLIAGE_CLUMP_KM,footprintAt(p));
+    plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
+    plants.foliage.z*=.5+clumps.b;
+  }
+  if(plot.shrubs)plants.solid=nearestShrub(p,plot,plants.solid);
+  return plants;
+}
+#endif
 `;

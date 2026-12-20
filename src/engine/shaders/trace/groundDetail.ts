@@ -116,10 +116,7 @@ float groundDetail(vec2 xz,float ground,float upness,float t){
   return h;
 }
 
-float detailHeight(vec2 xz,float ground,vec3 nBase,float cover,float t){
-  float cFade=canopyFade(t);
-  float canopy=(cFade>0.&&cover>=.02)?treeCanopy(vec3(xz.x,ground,xz.y),cover).x:0.;
-  if(canopy>0.)canopy*=(1.+(planarNoise(xz,LEAF_CLUMP_KM,.5,0.).r-.5)*.42)*cFade;
-  return groundDetail(xz,ground,nBase.y,t)*detailFade(t)+canopy;
+float detailHeight(vec2 xz,float ground,vec3 nBase,float t){
+  return groundDetail(xz,ground,nBase.y,t)*detailFade(t);
 }
 `;

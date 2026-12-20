@@ -133,22 +133,19 @@ FieldParcel sampleFieldParcel(vec2 xz,float ground,float upness,float drainage,f
   return p;
 }
 
-/**
- * Ultra-lean roadside avenue and riparian tree-line cover for forestCover (zero structs, zero hashes).
- * Keeps traceTerrain register pressure identical to baseline so GPU occupancy never spills.
- */
-float corridorTreeCover(vec2 xz,vec2 w,vec4 macroW,vec4 midW,float ground,float upness,float slack){
+/** Tree cover beside roads and streams reuses the woodland noise fields. */
+float corridorTreeCover(vec2 xz,vec2 w,vec4 macroW,vec4 midW,float ground,float upness){
   float gap=midW.b;
-  if(gap<.32-slack*4.)return 0.;
+  if(gap<.32)return 0.;
   float suit=lowlandSuitability(ground,upness);
   if(suit<=.02)return 0.;
   float drainage=textureLod(heightTex,xz/tileSize,0.).g;
-  float riparian=smoothstep(.42-slack*5.,.66,drainage)*(1.-smoothstep(.78,.94,drainage))*smoothstep(.32-slack*4.,.68,gap)*.92;
+  float riparian=smoothstep(.42,.66,drainage)*(1.-smoothstep(.78,.94,drainage))*smoothstep(.32,.68,gap)*.92;
   vec2 warped=w+(macroW.rg-.5)*.52+(midW.gb-.5)*.09;
   vec2 base=mat2(.838,-.545,.545,.838)*warped;
   vec2 dFrac=fract(base/DISTRICT_KM);
   float roadKm=min(min(dFrac.x,1.-dFrac.x),min(dFrac.y,1.-dFrac.y))*DISTRICT_KM;
-  float roadTrees=smoothstep(.0035-slack*.3,.0065,roadKm)*(1.-smoothstep(.011+slack,.020+slack,roadKm))*smoothstep(.38-slack*4.,.70,gap)*.58;
+  float roadTrees=smoothstep(.0035,.0065,roadKm)*(1.-smoothstep(.011,.020,roadKm))*smoothstep(.38,.70,gap)*.58;
   return sat(max(riparian,roadTrees))*suit;
 }
 `;

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   BROADLEAF_BOX_RADIUS,
+  BROADLEAF_REACH,
   CONIFER_BOX_RADIUS,
   TREE_ATLAS_TILES,
   TREE_SDF_RANGE,
@@ -17,7 +18,6 @@ import {
 } from "./treeAtlas";
 
 const MAX_QUANTIZATION_ERROR_NORM = TREE_SDF_RANGE / 255;
-const PLANT_BOUNDS_BROADLEAF_REACH = 0.58;
 const PLANT_BOUNDS_TOP_MARGIN = 1.08;
 
 describe("treeAtlas SDF packing", () => {
@@ -87,7 +87,7 @@ describe("treeAtlas dimensions and conservative bounds", () => {
   test("keeps canonical box strictly within plantBounds limits", () => {
     expect(TREE_Y_MAX).toBeLessThan(PLANT_BOUNDS_TOP_MARGIN);
     expect(TREE_Y_SPAN).toBeCloseTo(TREE_Y_MAX - TREE_Y_MIN, 12);
-    expect(BROADLEAF_BOX_RADIUS).toBeLessThan(PLANT_BOUNDS_BROADLEAF_REACH);
+    expect(BROADLEAF_BOX_RADIUS).toBeLessThan(BROADLEAF_REACH);
     expect(CONIFER_BOX_RADIUS).toBeLessThan(BROADLEAF_BOX_RADIUS);
     expect<number>(TREE_TILE.snag).toBe(TREE_ATLAS_TILES - 1);
   });

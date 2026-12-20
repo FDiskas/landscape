@@ -1,13 +1,31 @@
+import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
+import { ORBITAL_ATMOSPHERE } from "./orbitalAtmosphere";
+import { ORBITAL_CLOUDS } from "./orbitalClouds";
+
 /** Real-Earth spherical globe, unified distant water/biomes, and orbital atmosphere. */
 export const GLOBE = /* glsl */ `
+${ORBITAL_ATMOSPHERE}
+${ORBITAL_CLOUDS}
 // ---------------------------------------------------------------- globe
 const float GLOBE_ATMO_KM=110.;
 const float GLOBE_MAX_PEAK_KM=10.5;
 const float GLOBE_DECLINATION_DEG=20.;
+const float ORBITAL_BLEND_START_KM=12.,ORBITAL_VIEW_KM=22.;
+
+float orbitalBlend(){return smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm);}
+
+// Preserve the local relief visible through cloud gaps until the terrain bake ends.
+float localReliefShare(vec2 xz){
+  if(cameraAltitudeKm<=ORBITAL_BLEND_START_KM||cameraAltitudeKm>=${ORBITAL_SKIP_BAKE_KM}.)return 0.;
+  float local=1.-smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,length(xz));
+  return orbitalBlend()*local*(1.-smoothstep(20.,${ORBITAL_SKIP_BAKE_KM}.,cameraAltitudeKm));
+}
 
 vec3 spaceStars(vec3 rd,float aSun){
-  float sunGlare=exp(-2.8*exp(-16.*aSun));
-  return sampleStarMap(rd,pixelAngle)*1.45*sunGlare;
+  float daylight=smoothstep(-.18,-.025,sunDir.y)*(1.-stars);
+  float visibility=mix(1.,.04*smoothstep(55.,350.,cameraAltitudeKm),daylight);
+  if(visibility<=0.)return vec3(0);
+  return sampleStarMap(rd,pixelAngle)*1.45*visibility*exp(-2.8*exp(-16.*aSun));
 }
 
 /** Smooth Catmull-Rom sample of the global DEM so continents and islands never show blocky bilinear facets. */
@@ -77,7 +95,7 @@ float globeShadedElevationKm(vec3 ecef){
 
 /** Normal of the real Earth terrain sphere at an ECEF point (pole-safe, cubic-filtered). */
 vec3 globeTerrainNormal(vec3 ecef,float footprintKm){
-  float eps=clamp(footprintKm*1.4,.35,20.)/EARTH_RADIUS;
+  float eps=clamp(footprintKm*1.4,.22,20.)/EARTH_RADIUS;
   vec3 t1,t2;
   sphereTangents(ecef,t1,t2);
   float h0=globeShadedElevationKm(ecef);
@@ -87,47 +105,6 @@ vec3 globeTerrainNormal(vec3 ecef,float footprintKm){
   float stepKm=eps*EARTH_RADIUS;
   vec3 ecefNormal=normalize(ecef-(t1*(h1-h0)+t2*(h2-h0))*(reliefBoost/stepKm));
   return normalize(vec3(dot(ecefNormal,earthEast),dot(ecefNormal,earthUp),dot(ecefNormal,earthNorth)));
-}
-
-/** Thin glowing spherical Rayleigh + Mie atmosphere along [t0, t1], scaled by Haze slider. */
-void globeAtmosphere(vec3 ro,vec3 rd,float t0,float t1,bool hitsPlanet,out vec3 scatter,out vec3 transmit){
-  vec3 center=vec3(0.,-EARTH_RADIUS,0.);
-  const int STEPS=12;
-  float ds=(t1-t0)/float(STEPS);
-  vec3 rayleighSum=vec3(0);
-  float mieSum=0.;
-  float optR=0.,optM=0.;
-  float hazeScale=clamp(.35+haze*.65,.2,2.8);
-  const vec3 BETA_R=vec3(.0021,.0052,.0142);
-  float betaM=.0011*hazeScale;
-  const float H_R=8.4;
-  const float H_M=2.0;
-  for(int i=0;i<STEPS;i++){
-    float t=t0+(float(i)+.5)*ds;
-    vec3 p=ro+rd*t;
-    vec3 v=p-center;
-    float h=max(length(v)-EARTH_RADIUS,0.);
-    float dR=exp(-h/H_R)*ds;
-    float dM=exp(-h/H_M)*ds;
-    optR+=dR;
-    optM+=dM;
-    vec3 upDir=normalize(v);
-    float muSun=dot(upDir,sunDir);
-    float sunHeight=length(v-sunDir*min(dot(v,sunDir),0.))-EARTH_RADIUS;
-    float lit=smoothstep(-28.,65.,sunHeight);
-    float airMass=1./(max(muSun,.06)+.15*pow(max(93.885-acos(clamp(muSun,-1.,1.))*(180./PI),1.),-1.253));
-    airMass=min(airMass,26.);
-    vec3 sunAtten=exp(-(BETA_R*H_R+betaM*H_M)*airMass*exp(-h/H_R))*lit;
-    vec3 viewAtten=exp(-(BETA_R*optR+betaM*optM));
-    rayleighSum+=viewAtten*sunAtten*dR;
-    mieSum+=dot(viewAtten*sunAtten,vec3(.333))*dM;
-  }
-  float mu=dot(rd,sunDir);
-  float phaseR=.75*(1.+mu*mu);
-  float phaseM=hg(mu,.78);
-  float boost=hitsPlanet?.48:1.55;
-  scatter=(rayleighSum*BETA_R*phaseR+vec3(mieSum*betaM*phaseM))*orbitalSunColor()*boost;
-  transmit=exp(-(BETA_R*optR+betaM*optM));
 }
 
 /**
@@ -173,7 +150,7 @@ vec3 shadeGlobeWater(vec3 uLocal,vec3 rd,float depthKm,float cloudVis,vec3 sunLi
 }
 
 /** Shades a hit on the real Earth sphere (oceans, continents, lakes, rivers, mountains, glaciers, clouds). */
-vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
+vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
   vec3 v=p-center;
   vec3 uLocal=normalize(v);
@@ -183,19 +160,21 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
   float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
   float lonDeg=atan(ecef.z,ecef.x)*(180./PI);
   float absLat=abs(latDeg);
-  float orbitalShare=smoothstep(8.,32.,cameraAltitudeKm);
+  float orbitalShare=mix(smoothstep(8.,32.,cameraAltitudeKm),1.,orbitalBlend());
 
   float ndlSphere=dot(uLocal,sunDir);
   float daylight=smoothstep(-.12,.18,ndlSphere);
-  float twilight=exp(-pow((ndlSphere-.01)/.14,2.));
-  vec3 baseSun=orbitalSunColor();
-  vec3 sunLit=mix(baseSun,baseSun*vec3(1.22,.54,.24),twilight*.6*orbitalShare);
+  vec3 direct=incidentSun()*sunTransmission(max(elevKm,0.),ndlSphere);
+  vec3 sunLit=mix(sunColor,direct,orbitalBlend());
   vec3 localAmbient=skyLight*.75+bounce*.35;
   vec3 orbitalAmbient=mix(vec3(.004,.008,.018),skyLight*.26,daylight);
   vec3 ambient=mix(localAmbient,orbitalAmbient,orbitalShare);
 
-  // Globe hits can be outside the local shadow map.
-  float cloudVis=cloudTransmittance(p,4);
+  float relief=localReliefShare(p.xz);
+  if(relief>0.){
+    elevKm=mix(elevKm,baseHeight(p.xz),relief);
+    cloudVis*=mix(1.,textureLod(shadowTex,p.xz/tileSize,0.).r,relief);
+  }
 
   // Treat below-sea-level mapped lakes or open ocean cleanly using global seaLevel.
   bool isSea=elevKm<=seaLevel&&inlandWater<.45;
@@ -205,6 +184,7 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
   }else{
     float footprintKm=tHit*pixelAngle;
     vec3 n=globeTerrainNormal(ecef,footprintKm);
+    if(relief>0.)n=normalize(mix(n,bakedNormal(surfaceAt(p.xz)),relief));
     float ndl=max(dot(n,sunDir),0.);
     float arid=globeAridity(ecef,latDeg,lonDeg,elevKm,inlandWater);
     float micro=sphereNoise(ecef,18.);
@@ -242,9 +222,9 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
     float seasonShift=localSummer*.55*smoothstep(12.,55.,absLat);
     float extraSnow=max(0.,snowSetting-1.);
     float latSnowKm=mix(5.0,.32,pow(smoothstep(0.,78.,absLat),1.45))+seasonShift+maritimeWarm+arid*2.1-(snowSetting-1.)*1.1-extraSnow*arid*2.5;
-    float effectiveSnowKm=mix(snowLine,latSnowKm,orbitalShare);
+    float effectiveSnowKm=mix(snowLine,latSnowKm,orbitalShare*(1.-relief));
     float greenland=globeGeoRegion(latDeg,lonDeg,60.,83.,-72.,-16.,3.)*smoothstep(.4,1.1,elevKm);
-    float antarctica=smoothstep(-64.,-70.,latDeg);
+    float antarctica=1.-smoothstep(-70.,-64.,latDeg);
     float iceSheet=max(greenland,antarctica);
     float snowMask=max(smoothstep(effectiveSnowKm-.35,effectiveSnowKm+.45,elevKm),iceSheet)*sat(snowSetting);
     vec3 snowCol=mix(vec3(.82,.87,.94),vec3(.72,.83,.96),iceSheet);
@@ -266,6 +246,20 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
   return surfaceColor;
 }
 
+vec3 shadeLocalGlobeHit(vec3 p,vec3 rd,float tHit){
+  return shadeGlobeHit(p,rd,tHit,cloudTransmittance(p,4));
+}
+
+float globeSurfaceHeight(vec3 p,float radius){
+  float local=localReliefShare(p.xz);
+  if(local==1.)return max(baseHeight(p.xz),seaLevel);
+  float water;
+  float e=globeElevationKm(localDirToEcef((p-EARTH_CENTER)/radius),water);
+  float height=water>=.45?e:max(e,seaLevel);
+  if(local>0.)height=mix(height,max(baseHeight(p.xz),seaLevel),local);
+  return height;
+}
+
 /** Intersects the real Earth sphere (with mountain relief steps) and returns hit distance or -1. */
 float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
@@ -280,14 +274,18 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   bool nearHorizon=cameraAltitudeKm<120.;
   int steps=nearHorizon?60:40;
   float dt=nearHorizon?max(.22,(tEnd-tStart)*.001):(tEnd-tStart)/float(steps);
+  // From above, the first few kilometres are almost always clear air.
+  // Keep the fine spacing for the local relief and grazing mountain rays.
+  if(cameraAltitudeKm>=${ORBITAL_SKIP_BAKE_KM}.&&sea.x>tStart&&sea.x<1e8){
+    float slope=abs(dot(rd,normalize(ro+rd*sea.x-center)));
+    if(slope>.12)dt=max(dt,(tEnd-tStart)/12.);
+  }
   for(int i=0;i<=60;i++){
     if(i>steps)break;
     vec3 p=ro+rd*t;
     vec3 v=p-center;
     float r=length(v);
-    float w;
-    float e=globeElevationKm(localDirToEcef(v/r),w);
-    float h=w>=.45?e:max(e,seaLevel);
+    float h=globeSurfaceHeight(p,r);
     if(r-EARTH_RADIUS<=h){
       float lo=prevT,hi=t;
       for(int b=0;b<6;b++){
@@ -295,9 +293,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
         vec3 pm=ro+rd*mid;
         vec3 vm=pm-center;
         float rm=length(vm);
-        float wm;
-        float em=globeElevationKm(localDirToEcef(vm/rm),wm);
-        float hm=wm>=.45?em:max(em,seaLevel);
+        float hm=globeSurfaceHeight(pm,rm);
         if(rm-EARTH_RADIUS<=hm)hi=mid;else lo=mid;
       }
       return hi;
@@ -310,31 +306,25 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   return sea.x>tMin&&sea.x<1e8?sea.x:-1.;
 }
 
-/** Full orbital / space rendering of the spherical Earth, unified multi-layer clouds, starry sky, sun, and glowing atmosphere limb. */
-vec4 renderOrbitalView(vec3 ro,vec3 rd,float jitter){
-  vec3 center=vec3(0.,-EARTH_RADIUS,0.);
-  float aSun=max(0.,1.-dot(rd,sunDir));
-  vec3 spaceColor=spaceStars(rd,aSun)+orbitalSunColor()*(.18*exp(-120.*aSun)+1.5*exp(-2200.*aSun));
-  vec2 atmoHit=sphereHit(ro,rd,center,EARTH_RADIUS+GLOBE_ATMO_KM);
-  if(atmoHit.y<=0.)return vec4(spaceColor+solarDisc(rd,1.),1.);
-
-  float tStart=max(0.,atmoHit.x);
-  float tGlobe=intersectGlobe(ro,rd,0.);
+vec4 renderOrbitalView(vec3 ro,vec3 rd){
+  vec2 air=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+GLOBE_ATMO_KM);
+  float tGlobe=air.y>0.?intersectGlobe(ro,rd,0.):-1.;
   bool hitsPlanet=tGlobe>0.;
-  float tAtmoEnd=hitsPlanet?min(tGlobe,atmoHit.y):atmoHit.y;
-  vec3 atmoScatter,atmoTransmit;
-  globeAtmosphere(ro,rd,tStart,tAtmoEnd,hitsPlanet,atmoScatter,atmoTransmit);
-
-  float cloudSunSeen=1.;
-  float stepScale=quality==0?2.6:quality==1?1.5:1.0;
-  float tCloudEnd=hitsPlanet?tGlobe:atmoHit.y;
-  vec4 clouds=evaluateAllClouds(ro,rd,tCloudEnd,vec3(0),jitter,stepScale,pixelAngle,false,true,cloudSunSeen);
+  float tEnd=hitsPlanet?tGlobe:air.y;
+  CloudColumn clouds=orbitalClouds(ro,rd,tEnd);
+  vec3 background=vec3(0);
   if(hitsPlanet){
-    vec3 surface=clouds.a<=CLOUD_OPAQUE?vec3(0):shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
-    vec3 combined=surface*clouds.a+clouds.rgb;
-    return vec4(combined*atmoTransmit+atmoScatter,0.);
+    if(clouds.transmit>CLOUD_OPAQUE){
+      vec3 p=ro+rd*tGlobe;
+      background=shadeGlobeHit(p,rd,tGlobe,orbitalCloudShadow(p,tGlobe*pixelAngle));
+    }
+  }else{
+    float aSun=max(0.,1.-dot(rd,sunDir));
+    float glare=.014*exp(-34.*aSun)+.000052/(.000020+aSun);
+    background=spaceStars(rd,aSun)+solarDisc(rd,1.)+incidentSun()*glare;
   }
-  vec3 limbWithClouds=spaceColor*clouds.a+clouds.rgb+solarDisc(rd,cloudSunSeen);
-  return vec4(limbWithClouds*atmoTransmit+atmoScatter,clouds.a);
+  if(air.y<=0.)return vec4(background,0.);
+  vec3 color=globeAtmosphere(ro,rd,max(0.,air.x),tEnd,clouds,background);
+  return vec4(color,0.);
 }
 `;

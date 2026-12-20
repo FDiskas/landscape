@@ -1,9 +1,4 @@
-/**
- * Shared spherical Earth coordinates, climate aridity, and orbital synoptic weather modulation.
- * Near the ground the unified 10-layer cloud uniforms drive exact local coverage and altitudes with zero
- * redundant DEM fetches; in high flight and orbit this blends in planetary latitude belts, ITCZ,
- * subtropical marine stratocumulus, and analytic C-infinity Rossby cyclones.
- */
+/** Shared spherical Earth coordinates, climate and pressure fields. */
 export const WEATHER = /* glsl */ `
 // ---------------------------------------------------------------- weather
 const vec3 EARTH_CENTER=vec3(0.,-EARTH_RADIUS,0.);
@@ -111,64 +106,5 @@ float rossbyPressure(vec3 ecef,out vec3 gradTan){
   vec3 g=.38*cos(a1)*k1+.28*cos(a2)*k2+.20*cos(a3)*k3+.14*cos(a4)*k4;
   gradTan=g-ecef*dot(g,ecef);
   return p;
-}
-
-/**
- * Planetary weather envelope used smoothly above 24 km altitude (high flight -> orbital globe view).
- * Near ground (orbitMix == 0) it returns neutral 1.0 cover multiplier and zero swirl so the 10 editable
- * cloud layers behave with exact predictability and zero redundant DEM lookups.
- */
-struct OrbitalWeather{
-  float coverMod;
-  vec3 swirlOffset;
-};
-
-OrbitalWeather sampleOrbitalWeather(vec3 ecef){
-  OrbitalWeather ow;
-  ow.coverMod=1.;
-  ow.swirlOffset=vec3(0);
-  float orbitMix=smoothstep(24.,120.,cameraAltitudeKm);
-  if(orbitMix<=.005)return ow;
-
-  float sinLat=clamp(ecef.y,-1.,1.);
-  float latRad=asin(sinLat);
-  float latDeg=latRad*(180./PI);
-  float absLat=abs(latDeg);
-  float lonRad=atan(ecef.z,ecef.x);
-  float lonDeg=lonRad*(180./PI);
-  vec2 demUv=vec2(lonRad/TAU+.5,.5-latRad/PI);
-  vec2 demHere=textureLod(earthDemTex,demUv,0.).rg;
-  float isSea=1.-smoothstep(-.02,.05,demHere.x);
-
-  float itcz=exp(-pow((latDeg-3.5*sin(lonRad*2.+.4))/8.5,2.));
-  float stormTrack=exp(-pow((absLat-50.)/16.,2.));
-  float coriolis=sign(sinLat)*smoothstep(3.,20.,absLat);
-
-  float subtropDry=exp(-pow((absLat-26.)/9.0,2.));
-  float arid=globeAridity(ecef,latDeg,lonDeg,demHere.x,demHere.y)*(1.-isSea);
-
-  float zonalSpeed=mix(-.45,1.,smoothstep(18.,38.,absLat));
-  vec3 drifted=spinY(ecef,-cloudTime*.000018*zonalSpeed);
-  vec3 gradP;
-  float pWave=rossbyPressure(drifted,gradP);
-  float gradMag=length(gradP);
-  vec3 geoFlow=coriolis*cross(gradP,drifted);
-  float cyclonic=smoothstep(.25,-.55,pWave)*(.35+.65*stormTrack);
-  float swirlAmp=(.042+.078*stormTrack)*(1.-.55*itcz);
-  vec3 macroSwirl=-geoFlow*swirlAmp-gradP*(.016*cyclonic);
-  vec3 qEcef=normalize(drifted+macroSwirl);
-
-  float sysA=normWorley(textureLod(noiseTex,qEcef*2.4+cloudSeed*.23,0.).g);
-  float sysB=normWorley(textureLod(noiseTex,CLOUD_ROT3*(qEcef*6.4+vec3(.41,.17,.63))+cloudSeed*.37,0.).g);
-  float frontRibbon=smoothstep(1.0,2.5,gradMag)*smoothstep(.18,.72,sysA*.6+sysB*.4)*(.48+.52*stormTrack);
-  float lowPress=smoothstep(.35,-.52,pWave)*smoothstep(.20,.74,sysA*.62+sysB*.38);
-  float cycloneBands=sat(lowPress*.85+frontRibbon*.95);
-  float itczBands=itcz*smoothstep(.22,.72,sysA*.5+sysB*.5)*.95;
-  float drySuppress=(1.-.78*subtropDry)*(1.-.88*arid);
-  float planetField=sat(max(itczBands,cycloneBands*(.56+.44*stormTrack)*drySuppress));
-
-  ow.coverMod=mix(1.,planetField*1.45,orbitMix);
-  ow.swirlOffset=macroSwirl*orbitMix*.85;
-  return ow;
 }
 `;

@@ -2,7 +2,8 @@
 export const UNIT = {
   height: 0, surface: 1, shadow: 2, noise: 3, history: 4, image: 5,
   bakeSource: 6, bakeEroded: 7, bakeOriginal: 8, blueNoise: 9, earthDem: 10, starMap: 11, valleyFloor: 12, tree: 13,
-  cloudShadow: 14, refinement: 15,
+  // The trace pass reuses the terrain erosion input unit after baking.
+  treeGrid: 6, cloudShadow: 14, refinement: 15,
 } as const;
 
 /** Edge (km) of the local baked terrain patch (radius 48 km). */

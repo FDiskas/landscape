@@ -1,5 +1,7 @@
+import { CANOPY_LIMIT_KM, TALLEST_TREE_KM, TREE_CELL_KM, TREE_HEIGHT_SCALE_KM } from "../../treeGrid";
 import {
   BROADLEAF_BOX_RADIUS,
+  BROADLEAF_REACH,
   CONIFER_BOX_RADIUS,
   TREE_ATLAS_TILES,
   TREE_SDF_RANGE,
@@ -29,27 +31,24 @@ float waterDistance(vec3 ro,vec3 rd){
   return t>0.?t:1e9;
 }
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
-// Heightfield tree crowns hand off cleanly to crown-bumped distantWoods over this range (km),
-// keeping rock ledges/outcrops at full DETAIL_FAR while cutting distant 3x3 canopy march cost by ~65%.
-const vec2 CANOPY_RANGE=vec2(.65,1.15);
+// Fade 3D trees into filtered forest relief within the cached tree grid.
+const vec2 CANOPY_RANGE=vec2(.85,${CANOPY_LIMIT_KM});
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
 const vec2 CUBIC_RANGE=vec2(2.4,4.5);
-const float TREE_CELL=.0105, TREE_HEIGHT=.021, TALLEST_TREE=TREE_HEIGHT*1.42;
-// Trees nearer than this (km) are solid models with a trunk and branch tiers; further out,
-// a crown height over the ground. Each tree switches at its own distance, so there is no seam.
-const vec2 TREE_MODEL_RANGE=vec2(.24,.38);
+const float TREE_CELL=${TREE_CELL_KM}, TREE_HEIGHT=.021, TALLEST_TREE=${TALLEST_TREE_KM};
+const float TREE_HEIGHT_SCALE=${TREE_HEIGHT_SCALE_KM};
 // No tree stands this close to the camera (km), so the view never starts inside a crown.
-const float TREE_CLEARING=.012;
+const float TREE_CLEARING=.008;
 // Trees stand in groves some GROVE_KM across with open glades between: a tree's density is scaled by a factor between
 // these two (glade, grove), and a tree at the tree line stays this share of its height.
-const vec2 GROVE_DENSITY=vec2(.4,1.);
-const float GROVE_KM=.055, TREELINE_STUNT=.55;
+const vec2 GROVE_DENSITY=vec2(.58,1.);
+const float GROVE_KM=.21, TREELINE_STUNT=.55;
 // Wind in modelled trees: its direction (plan, the cloud drift's), how far a crown tip sways as a share of the tree's height, and the
 // gust's wavelength along the wind (rad per km).
 const vec2 WIND_DIRECTION=vec2(.915,.407);
-const float WIND_SWAY=.03, GUST_RAD_PER_KM=12.;
-// How far a crown reaches sideways from its trunk, as a share of the tree's height (leaning trunk and crown noise included).
-const float BROADLEAF_REACH=.58, CONIFER_REACH=.36;
+const float WIND_SWAY=.014, GUST_RAD_PER_KM=12.;
+// A 3×3 neighbourhood covers one cell of reach in every direction.
+const float MAX_TREE_RADIUS=TREE_CELL*.98;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
 // Baked 3D tree archetype atlas layout (shared with treeAtlas.ts and bakeTree.ts).
@@ -59,6 +58,7 @@ const float TREE_Y_MIN_F=${TREE_Y_MIN};
 const float TREE_Y_SPAN_F=${TREE_Y_SPAN};
 const float CONIFER_BOX_R_F=${CONIFER_BOX_RADIUS};
 const float BROADLEAF_BOX_R_F=${BROADLEAF_BOX_RADIUS};
+const float BROADLEAF_REACH=${BROADLEAF_REACH};
 const float TREE_TILE_SPRUCE_A=${TREE_TILE.spruceA}.;
 const float TREE_TILE_SPRUCE_B=${TREE_TILE.spruceB}.;
 const float TREE_TILE_LARCH=${TREE_TILE.larch}.;
@@ -99,9 +99,6 @@ const float FOLIAGE_HIDDEN=.04;
 // Optical depth toward the sun past which a point gets no sun through the foliage.
 const float FOLIAGE_OPAQUE=10.;
 #endif
-const float LEAF_CLUMP_KM=.0075;
-const int CANOPY_SHADOW_STEPS=4;
-const float CANOPY_SHADOW_STEP=.0048, CANOPY_SHADOW_SOFTNESS=.0024;
 const float FLOWER_TILE_KM=.045;
 // Share of the grass blades that is lost to the shade of woods at full cover.
 const float FLOOR_BLADE_LOSS=.85;

@@ -8,6 +8,7 @@ import { CLOUD_CONSTANTS } from "./trace/cloudConstants";
 import { NOISE } from "./trace/noise";
 import { GROUND } from "./trace/ground";
 import { LAND_COVER } from "./trace/landCover";
+import { BAKE_TREE_GRID } from "./bakeTreeGrid";
 import { FOREST } from "./trace/forest";
 import { GROUND_DETAIL } from "./trace/groundDetail";
 import { PLANT_MODELS } from "./trace/plantModels";
@@ -32,6 +33,7 @@ const SHARED = [
   COMMON, ACCUMULATION_CODEC, CUBIC_SAMPLE, UNIFORMS, LAND_CONSTANTS,
   AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, GROUND,
 ].join("");
+export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + BAKE_TREE_GRID;
 const ATMOSPHERE = [WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
 

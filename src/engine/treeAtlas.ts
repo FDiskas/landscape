@@ -24,6 +24,7 @@ export const TREE_Y_SPAN = TREE_Y_MAX - TREE_Y_MIN;
 /** Horizontal half-extents of the canonical tree box in units of tree height. */
 export const CONIFER_BOX_RADIUS = 0.28;
 export const BROADLEAF_BOX_RADIUS = 0.48;
+export const BROADLEAF_REACH = 0.51;
 
 export interface TreeAtlasDimensions {
   readonly tileWidth: number;

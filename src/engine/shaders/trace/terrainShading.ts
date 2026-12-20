@@ -80,10 +80,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 nBase=groundNormal(xz,footprintDistance,fp,baked);
   float fade=detailed?detailFade(footprintDistance):0.;
   float cFade=detailed?canopyFade(footprintDistance):0.;
-  // Same inputs as the march, so crowns are shaded where they were hit.
   float woods=forestDensity(xz,ground,baked.y);
-  vec3 crown=cFade>0.?treeCanopy(vec3(xz.x,ground,xz.y),woods):vec3(0);
-  float canopy=crown.x*cFade;
   vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
   vec4 broad=detailNoise(xz,1.9,.43,fp);
   vec4 fine=detailNoise(xz,.21,.77,fp);
@@ -134,7 +131,6 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
 
   float sandMantle=aridity>.05?sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95):0.;
   float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder)*(1.-sandMantle*.78);
-  vec3 surfaceNormal=n;
   vec4 bump=rockiness>.01?rockBump(p,n,fp):vec4(n,0.);
   n=normalize(mix(n,bump.xyz,rockiness));
   vec2 beds=rockBeds(xz,ground,fp);
@@ -264,19 +260,6 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   snowCover*=mix(1.,smoothstep(.42,.7,n.y+ledge*.18),rockiness);
 
   vec3 needles=foliageColour(SPRUCE,fine.g);
-  // Height above the bare ground: a hit well above it is a crown, even at the crown's thin rim.
-  float lift=canopy>0.?p.y-ground-groundDetail(xz,ground,baked.y,footprintDistance)*fade:0.;
-  float tree=step(.0004,canopy)*smoothstep(.0001,.0006,lift);
-  // Each tree gets its own shade and a touch of yellow or blue.
-  float within=sat(lift/max(canopy,.001));
-  vec3 foliage=crownColour(crown.y,crown.z,smoothstep(.55,1.,within)*smoothstep(.3,.7,fine.b))*(.85+.3*fine.b)*standTint(xz);
-  foliage*=mix(vec3(.9,1.,1.1),vec3(1.12,1.,.82),crown.z);
-  float clumps=1.;
-  if(tree>0.){
-    vec4 leafBump=foliageBump(p,surfaceNormal,fp);
-    n=normalize(mix(n,leafBump.xyz,tree));
-    clumps=sat(1.+leafBump.w*1.6);
-  }
   float distantWoods=woods*(1.-cFade);
   vec3 woodsColour=needles;
   float woodsAo=.82;
@@ -325,26 +308,24 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   }
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);
-  albedo=mix(albedo,foliage*mix(.72,1.18,within)*clumps,tree);
   // Light pools between the trunks: the floor under the crowns is darker, and cooler, since only the sky's blue reaches it.
-  float floorShade=understorey*(1.-tree)*(1.-distantWoods);
-  float occlusion=ao*mix(1.,mix(.46,1.,within)*clumps,tree)*mix(1.,FLOOR_SHADE,floorShade);
+  float floorShade=understorey*(1.-distantWoods);
+  float occlusion=ao*mix(1.,FLOOR_SHADE,floorShade);
   // Snow thins to a dirty edge; permanent glaciers keep a crisp pale-blue firn tint above snow line.
   float thin=1.-smoothstep(.35,.95,snowCover);
   vec3 baseSnow=mix(vec3(.8,.84,.9),vec3(.68,.81,.96),glacier*smoothstep(snowLine,snowLine+.6,ground));
   vec3 snowColour=mix(baseSnow,mix(albedo*1.4,vec3(.42,.4,.36),.5),thin*(.5+.5*fine.g));
   snowColour*=clamp(1.+hill.cavity*.37+convex*.06,.84,1.08);
-  albedo=mix(albedo,snowColour,snowCover*(1.-tree)*(1.-distantWoods*.7));
+  albedo=mix(albedo,snowColour,snowCover*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);
   float sunVis=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover;
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
-  if(cFade>0.&&woods>.02)sunVis*=canopyShadow(p,woods);
   sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);
   // Snow is translucent: light wraps past the terminator, so it softens instead of cutting off.
-  float snowSeen=snowCover*(1.-tree)*(1.-distantWoods*.7);
+  float snowSeen=snowCover*(1.-distantWoods*.7);
   float wrapped=sat((dot(n,sunDir)+.4)/1.4);
   float diffuse=mix(ndl,wrapped,snowSeen);
   // With the sun low the sky is bright all round and the lit horizon fills the shade, warmer on the sunward side.
@@ -361,7 +342,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
     +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
-  vec3 color=albedo*light+albedo*sunColor*backlit*(grassCover*.35+tree*.25)*(1.-snowCover);
+  vec3 color=albedo*light+albedo*sunColor*backlit*grassCover*.35*(1.-snowCover);
   // Light that enters snow and scatters out: red is absorbed first, so it comes back blue-white,
   // and it fills the shade side of drifts and the rims of sunlit peaks.
   float scatterIn=sat(dot(n,sunDir)*.5+.55);

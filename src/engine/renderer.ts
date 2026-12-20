@@ -26,8 +26,9 @@ import {
 import { BAKE_TREE_VOLUME } from "./shaders/bakeTree";
 import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
-import { CLOUD_SHADOW_PASS, traceShader } from "./shaders/trace";
+import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, traceShader } from "./shaders/trace";
 import { TerrainBake, type TerrainPrograms } from "./terrainBake";
+import { TreeGrid } from "./treeGrid";
 import { bakeTreeVolume, type TreeVolumeAtlas } from "./treeTextures";
 
 /** Ping-pong index: the texture a given sample writes. */
@@ -46,6 +47,7 @@ interface Programs extends TerrainPrograms {
   readonly refinement: ShaderProgram;
   readonly noise: ShaderProgram;
   readonly tree: ShaderProgram;
+  readonly treeGrid: ShaderProgram;
   readonly finish: ShaderProgram;
 }
 
@@ -62,6 +64,7 @@ export class LandscapeRenderer {
   private readonly cloudShadow: CloudShadowMap;
   private readonly targets: AccumulationTargets;
   private readonly noiseVolume: WebGLTexture;
+  private readonly treeGrid: TreeGrid;
   private readonly treeVolume: TreeVolumeAtlas;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
@@ -92,6 +95,7 @@ export class LandscapeRenderer {
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
       noise: createProgram(gl, BAKE_NOISE_VOLUME, "Noise"),
       tree: createProgram(gl, BAKE_TREE_VOLUME, "Tree volume"),
+      treeGrid: createProgram(gl, TREE_GRID_PASS, "Tree grid"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
@@ -103,6 +107,7 @@ export class LandscapeRenderer {
       earthDemTexture: this.earthDemTexture,
       noiseVolume: this.noiseVolume,
     });
+    this.treeGrid = new TreeGrid(gl, this.programs.treeGrid);
     this.cloudShadow = new CloudShadowMap(gl, this.programs.cloudShadow);
     this.targets = new AccumulationTargets(gl, this.capabilities);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
@@ -126,6 +131,7 @@ export class LandscapeRenderer {
   }
 
   dispose(): void {
+    this.treeGrid.dispose();
     this.cloudShadow.dispose();
     this.starMap.dispose();
   }
@@ -266,6 +272,7 @@ export class LandscapeRenderer {
     const starState = this.starMap.state;
     this.bindBakedTextures();
     const environment = this.environmentUniforms(frame, viewLat, viewLon);
+    const trees = this.treeGrid.prepare(frame, environment);
     this.cloudShadow.prepare(frame, environment);
     const adaptive = options.adaptive && target.refinement && sample >= WARMUP_SAMPLES;
     if (adaptive && sample === WARMUP_SAMPLES) this.classifyPreview(target);
@@ -276,6 +283,7 @@ export class LandscapeRenderer {
     bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
     this.trace(frame.scene.crowns).use({
       ...environment,
+      ...trees,
       adaptive: adaptive ? 1 : 0,
       refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
       cloudShadowTex: UNIT.cloudShadow,

@@ -62,35 +62,6 @@ vec3 weatheredRock(vec3 rock,vec3 p,vec3 n,float drainage){
   return mix(rock,weathered,resolved);
 }
 
-/** Worley relief, rotated and mildly warped per octave so flat ground never shows a repeating lattice. */
-vec4 noiseBump(vec3 p,vec3 n,float fp,float tile,float amp){
-  vec3 slope=vec3(0);
-  float cavity=0.;
-  for(int i=0;i<6;i++){
-    if(i>=3&&tile<fp*6.)break;
-    float fade=1.-smoothstep(tile*.08,tile*.28,fp);
-    if(fade>.005){
-      float a=float(i)*1.17+tile*7.3;
-      float c=cos(a),s=sin(a);
-      vec3 q=vec3(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);
-      vec2 u=q.xz/tile;
-      q.xz+=tile*.48*vec2(sin(u.y*.61+a),sin(u.x*.53+a*1.7));
-      float e=max(tile/VOLUME_TEXELS,fp);
-      float lod=log2(max(fp*VOLUME_TEXELS/tile,1.));
-      float h0=textureLod(noiseTex,q/tile,lod).g;
-      vec3 dq=vec3(textureLod(noiseTex,(q+vec3(e,0,0))/tile,lod).g,
-                   textureLod(noiseTex,(q+vec3(0,e,0))/tile,lod).g,
-                   textureLod(noiseTex,(q+vec3(0,0,e))/tile,lod).g)-h0;
-      vec3 g=vec3(c*dq.x-s*dq.z,dq.y,s*dq.x+c*dq.z);
-      slope+=g/e*tile*amp*fade;
-      if(i==0)cavity=(h0-.6)*fade;
-    }
-    tile*=.31;amp*=.8;
-  }
-  slope-=n*dot(slope,n);
-  return vec4(normalize(n-slope),cavity);
-}
-
 // A pair of tilted fracture planes. Fold the distance to the joint to leave a
 // sharp, shaded crack between slabs instead of rounded bumps on a steep face.
 float slabHeight(vec3 q,float lod){
@@ -122,22 +93,6 @@ vec4 rockBump(vec3 p,vec3 n,float fp){
     amplitude*=.76;
   }
   return vec4(normalize(n-gradient),cavity);
-}
-
-// Foliage clumps a few metres across, deep enough to self-shade.
-vec4 foliageBump(vec3 p,vec3 n,float fp){return noiseBump(p,n,fp,.022,.35);}
-
-/** Sun light left after neighbouring crowns drawn as height: a short march toward the sun through the canopy. */
-float canopyShadow(vec3 p,float density){
-  if(sunDir.y<=0.||distance(p,eye)<TREE_MODEL_RANGE.x-.055)return 1.;
-  float lit=1.;
-  for(int i=1;i<=CANOPY_SHADOW_STEPS;i++){
-    vec3 q=p+sunDir*(float(i)*CANOPY_SHADOW_STEP);
-    float ground=baseHeight(q.xz);
-    float top=ground+treeCanopy(vec3(q.x,ground,q.z),density).x;
-    lit=min(lit,sat((q.y-top)/CANOPY_SHADOW_SOFTNESS+.5));
-  }
-  return lit;
 }
 
 vec3 barkAlbedo(float material,vec4 bn,float fp,float heightAboveGround,float woods){
@@ -172,8 +127,8 @@ vec3 plantAlbedo(vec4 hit,vec3 p,vec4 microNoise,float fp,float heightAboveGroun
   float material=hit.y,tone=hit.w;
   if(isWoodMaterial(material))return barkAlbedo(material,microNoise,fp,heightAboveGround,woods);
   // Sprays of needles and leaves a hand or two across (reuses the single microNoise tap).
-  float sprayNoise=microNoise.b;
-  float spray=.75+.5*sprayNoise;
+  float sprayNoise=smoothstep(.30,.64,dot(microNoise.ba,vec2(.42,.58)));
+  float spray=.39+1.25*sprayNoise;
   if(material==MAT_SHRUB){
     // Hawthorn, willow-olive, grey juniper, russet heather; sunlit sprays blend naturally with meadow and forest edge.
     vec3 bush=tone<.35?vec3(.032,.048,.024):tone<.6?vec3(.048,.064,.028):tone<.82?vec3(.042,.054,.034):vec3(.062,.048,.034);
@@ -202,7 +157,7 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
   float woods=forestDensity(p.xz,plot.ground,plot.normal.y);
   float heightAboveGround=p.y-plot.ground;
   // One shared 3D noise fetch powers both albedo detail and close-up micro-normal relief.
-  vec4 microNoise=wood?solidNoise(p*vec3(1.,.14,1.),.0014,fp):solidNoise(p,.0012,fp);
+  vec4 microNoise=wood?solidNoise(p*vec3(1.,.14,1.),.0014,fp):solidNoise(p,.00072,fp);
   vec3 albedo=plantAlbedo(hit,p,microNoise,fp,heightAboveGround,woods);
   if(wood&&fp<.0025){
     float barkFade=1.-smoothstep(.0005,.0025,fp);
@@ -210,16 +165,18 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     n=normalize(n+furrowPerturb-n*dot(furrowPerturb,n));
   }else if(!wood&&fp<.0042){
     float leafFade=1.-smoothstep(.0004,.0042,fp);
-    vec3 tuftPerturb=(microNoise.rgb-.5)*(.46*leafFade);
+    vec3 tuftPerturb=(microNoise.rgb-.5)*(1.48*leafFade);
     n=normalize(n+tuftPerturb-n*dot(tuftPerturb,n));
   }
   float cover=cloudShadow(p);
   float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat(heightAboveGround/TREE_HEIGHT);
+  sunVis*=1.-woods*lowness*lowness*.68;
   float occlusion=surfaceAt(p.xz).z*mix(1.,.3,hit.z)*mix(1.,.5,woods*lowness);
-  float wrap=wood?0.:.2;
+  float wrap=wood?0.:.32;
   float ndl=sat((dot(n,sunDir)+wrap)/(1.+wrap));
+  if(!wood)ndl=mix(ndl,.42,.26)*(1.-.42*hit.z);
   vec3 light=sunColor*ndl*sunVis
     +sky*occlusion*(.62+.6*n.y)
     +bounce*occlusion*(.6-.4*n.y);
@@ -234,7 +191,7 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     float cuticle=(pow(max(dot(n,hv),0.),specExp)*specGain+fresnel*.026*ndl)*(1.-hit.z);
     color+=sunColor*sunVis*cuticle;
 #ifndef FOLIAGE_VOLUME
-    float through=hit.y==MAT_NEEDLES?.15:hit.y==MAT_SHRUB?.25:.6;
+    float through=hit.y==MAT_NEEDLES?.45:hit.y==MAT_SHRUB?.25:.62;
     color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*through*(1.-.5*hit.z);
 #else
     color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*.25*(1.-.5*hit.z);

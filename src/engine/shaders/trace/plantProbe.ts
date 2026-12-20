@@ -83,18 +83,17 @@ bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
     probe.normal+=tetraCorner(step-1)*solid.x;
 #endif
   }else{
-    // Only a measured plant (a material) darkens. A bound is just a lower limit, and its cones
-    // also stand where the density leaves no tree: their shade would be of trees that are not there.
+    // Bounds limit the stride. Only a sampled surface casts a shadow.
 #ifndef FOLIAGE_VOLUME
     bool measured=isPlantSurface(gaps.plant);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*gaps.plant.x/probe.sunReach);
     if(probe.shade<.01||probe.sunReach>MODEL_SHADOW_REACH)return false;
-    probe.sunReach+=clamp(measured?gaps.plant.x:gaps.bound,.0003,.005);
+    probe.sunReach+=clamp(gaps.plant.x,.0003,.005);
 #else
     bool measured=isPlantSurface(solid);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*solid.x/probe.sunReach);
     float crown=gaps.plants.crownGap>0.?gaps.plants.crownGap:FOLIAGE_SUN_STEP;
-    float stride=clamp(min(measured?solid.x:gaps.bound,crown),.0003,.005);
+    float stride=clamp(min(solid.x,crown),.0003,.005);
     probe.sunDepth+=gaps.plants.foliage.x*stride;
     if(probe.shade<.01||probe.sunDepth>FOLIAGE_OPAQUE||probe.sunReach>MODEL_SHADOW_REACH)return false;
     probe.sunReach+=stride;

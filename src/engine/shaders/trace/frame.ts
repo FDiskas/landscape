@@ -1,4 +1,3 @@
-import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
 import { BLOCK_SIZE } from "../refinement";
 
 /** One view ray, blue noise and the program's entry point. */
@@ -42,7 +41,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       if(!hidden)
 #endif
       {
-        cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,pixelAngle,true,false,cloudSunSeen);
+        cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,pixelAngle,cloudSunSeen);
       }
       if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
         return vec4(cloud.rgb,0.);
@@ -77,7 +76,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
         color=shadeTerrain(hitFlat,rd,tHit,true,plants);
         float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
         if(edgeBlend>.01){
-          color=mix(color,shadeGlobeHit(hitPos,rd,tHit),edgeBlend);
+          color=mix(color,shadeLocalGlobeHit(hitPos,rd,tHit),edgeBlend);
         }
         tEnd=tHit;
         tCloudEnd=tHit;
@@ -98,7 +97,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       }else{
         float tGlobe=intersectGlobe(ro,rd,tExit);
         if(tGlobe>0.){
-          color=shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
+          color=shadeLocalGlobeHit(ro+rd*tGlobe,rd,tGlobe);
           tEnd=min(tGlobe,320.);
           tCloudEnd=tGlobe;
         }else{
@@ -138,11 +137,11 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
 }
 
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
-  if(cameraAltitudeKm>=${ORBITAL_SKIP_BAKE_KM}.)return renderOrbitalView(ro,rd,jitter);
-  vec4 local=renderLocalView(ro,rd,jitter);
-  float globeBlend=smoothstep(12.,${ORBITAL_SKIP_BAKE_KM}.,cameraAltitudeKm);
+  float globeBlend=orbitalBlend();
+  vec4 local=vec4(0);
+  if(globeBlend<1.)local=renderLocalView(ro,rd,jitter);
   if(globeBlend<=0.)return local;
-  return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
+  return mix(local,renderOrbitalView(ro,rd),globeBlend);
 }
 
 /**

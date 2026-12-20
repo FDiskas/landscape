@@ -60,9 +60,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     // Lift from the curved (0, -EARTH_RADIUS, 0) sphere back to ASL so terrain, plants, water, and globe share one surface.
     vec3 pFlat=vec3(p.x,p.y+earthDrop(length(p.xz)),p.z);
 #ifndef FOLIAGE_VOLUME
-    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),vec4(1e3,0,0,0),1e3);
+    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),vec4(1e3,0,0,0));
 #else
-    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),noPlantSample(1e3),1e3);
+    SceneGaps gaps=SceneGaps(pFlat.y-baseHeight(pFlat.xz),noPlantSample(1e3));
 #endif
     if(detailed){
       // The hit and its normal taps measure the plants exactly, as their surface
@@ -92,7 +92,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
       continue;
     }
     if(gap<.00022*t+.00003){
-      lo=previous;hi=t;bisections=HIT_BISECTIONS;
+      lo=previous;hi=t;
+      // A bracket already one pixel wide needs only two more halvings on a plant.
+      bisections=plantSurface(gaps)<gaps.soil&&hi-lo<.00008+2.*t*pixelAngle?2:HIT_BISECTIONS;
       continue;
     }
     // Beyond CANOPY_RANGE.y, if terrain clearance is steady (flat plain/valley, not a rising cliff), step faster safely.
@@ -107,17 +109,20 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool detailed,out Pla
     // and crowns are crossed in pixel steps that gather their foliage.
 #endif
     float stride=.0004+t*.0016;
+    // At grazing angles a long run just above the canopy can exhaust the march.
+    // Once most of the budget is spent, widen the search step toward the horizon.
+    float horizonStep=amongPlantModels(t)?smoothstep(.55,.95,float(i)/float(maxSteps))*max(0.,gaps.soil-.005)*.26:0.;
 #ifndef FOLIAGE_VOLUME
     float plantStep=gaps.plant.x*(isPlantSurface(gaps.plant)?.78:.9);
-    float near=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):max(plantStep,.00003+t*pixelAngle);
-    t+=min(max(gaps.soil*soilRate,stride),near);
+    float near=max(plantStep,.00004+t*pixelAngle);
+    t+=max(horizonStep,min(max(gaps.soil*soilRate,stride),near));
 #else
     PlantSample near=gaps.plants;
     float pixel=.00003+t*pixelAngle;
     float crown=near.crownGap>0.?max(near.crownGap*.82,pixel):foliageStep(t,i);
     float solidStep=near.solid.x*(isPlantSurface(near.solid)?.78:.9);
-    float reach=gaps.bound>PLANT_BOUND_MARGIN?max(gaps.bound*.9,stride):min(max(solidStep,pixel),crown);
-    float ds=min(max(gaps.soil*soilRate,stride),reach);
+    float reach=min(max(solidStep,pixel),crown);
+    float ds=max(horizonStep,min(max(gaps.soil*soilRate,stride),reach));
     addFoliage(plants.view,near.foliage,t,ds,(ro+rd*t).xz);
     if(hideBehindFoliage(plants.view)){
       hi=-1.;probe=beginProbe(plants,ro,rd,hi);
@@ -135,11 +140,9 @@ vec3 terrainNormal(vec2 xz,float t,vec3 nBase,float ground){
   if(detailFade(t)<=0.)return nBase;
   // Differences at the pixel footprint, but no finer than the smallest relief.
   float e=max(.00003,t*pixelAngle);
-  // Inside model-only range treeCanopy always returns 0, so skip 3 redundant forestDensity evaluations.
-  bool hasCanopy=canopyFade(t)>0.&&t>=TREE_MODEL_RANGE.x-TREE_CELL*2.5;
-  float d0=detailHeight(xz,ground,nBase,hasCanopy?forestDensity(xz,ground,nBase.y):0.,t);
-  float dx=detailHeight(xz+vec2(e,0),ground,nBase,hasCanopy?forestDensity(xz+vec2(e,0),ground,nBase.y):0.,t);
-  float dz=detailHeight(xz+vec2(0,e),ground,nBase,hasCanopy?forestDensity(xz+vec2(0,e),ground,nBase.y):0.,t);
+  float d0=detailHeight(xz,ground,nBase,t);
+  float dx=detailHeight(xz+vec2(e,0),ground,nBase,t);
+  float dz=detailHeight(xz+vec2(0,e),ground,nBase,t);
   vec3 g=nBase/nBase.y;
   return normalize(vec3(g.x-(dx-d0)/e,1.,g.z-(dz-d0)/e));
 }

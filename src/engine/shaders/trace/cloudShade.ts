@@ -22,9 +22,9 @@ float sunShadow(float shadow){return mix(shadow,1.,cloudSunDiffusion);}
  * Density the sun's beam meets at a point inside the low/vertical cloud volume: uses the exact same
  * cloudBody as primary rays so every cloud casts a matching shadow directly onto terrain and water.
  */
-float cloudShadowDensity(vec3 p,float altKm,float fp,OrbitalWeather ow){
+float cloudShadowDensity(vec3 p,float altKm,float fp){
   vec3 ecefHere=pointEcef(p);
-  LowBodySample body=cloudBody(p,ecefHere,altKm,fp,ow);
+  LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
   // The shadow footprint exceeds the billow fade distance. Only the
   // filtered body contributes at this scale.
   return sat(remap(body.density,.12,.88,0.,1.))*body.extScale;
@@ -48,23 +48,17 @@ float cloudTransmittance(vec3 p,int samples){
   float startAlt=max(pAlt,cloudBase);
   float remaining=max(cloudTop-startAlt,0.);
   float slope=max(sunElev,.01);
-  // Solve the spherical altitude increment without subtracting nearly equal roots.
-  float reach=2.*remaining/(slope+sqrt(slope*slope+2.*remaining/EARTH_RADIUS));
-  float tRef=reach*.35+max(cloudBase-pAlt,0.)/slope;
-  OrbitalWeather ow=sampleOrbitalWeather(pointEcef(p+sunDir*tRef));
-
   float fp=max(CLOUD_SHADOW_FOOTPRINT_KM,cameraAltitudeKm*.012);
-  bool fastOrbit=cameraAltitudeKm>25.;
   float d=0.;
   // Integrate the remaining column continuously as a slope enters the cloud.
   for(int i=0;i<samples;i++){
     float targetAlt=startAlt+remaining*(float(i)+.5)/float(samples);
     float delta=max(targetAlt-pAlt,0.);
     float t=2.*delta/(slope+sqrt(slope*slope+2.*delta/EARTH_RADIUS));
-    d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp,ow);
+    d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp);
   }
   d*=remaining/thick*(2./float(samples));
-  return vis*mix(fastOrbit?.28:.06,1.,exp(-d*3.4));
+  return vis*mix(.06,1.,exp(-d*3.4));
 }
 `;
 

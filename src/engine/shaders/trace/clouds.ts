@@ -1,9 +1,9 @@
 /**
- * Unified 10-layer spherical cloud renderer:
+ * Local 10-layer spherical cloud renderer:
  * - High ice shells (Cirrus, Cirrocumulus, Cirrostratus) at 6–13 km ASL
  * - Mid mixed shells (Altocumulus, Altostratus) at 2–6.5 km ASL
  * - Low & vertical 3D volumetric raymarch (Cumulus, Stratocumulus, Stratus, Nimbostratus, Cumulonimbus)
- * One single source of truth for Auto and Manual modes, depth-sorted front to back from ground to orbit.
+ * One single source of truth for Auto and Manual modes, depth-sorted from the surface to high flight.
  */
 export const CLOUDS = /* glsl */ `
 // ---------------------------------------------------------------- clouds
@@ -131,13 +131,13 @@ float evalCirrostratusTau(vec3 ecef,float altKm,float fp,vec4 cfg,vec2 windDir){
   return mask*(.68+.32*fibre)*CIRROSTRATUS_TAU*dens*1.15;
 }
 
-vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight,bool orbitalMode,out float sunSeen){
+vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight,out float sunSeen){
   sunSeen=1.;
   vec3 p=ro+rd*t;
   vec3 u=normalize(p-EARTH_CENTER);
   float cosInc=abs(dot(u,rd));
   float slant=1./(.42+.58*cosInc);
-  float farAtten=orbitalMode?1.:(1.-smoothstep(155.,295.,t));
+  float farAtten=(1.-smoothstep(155.,295.,t));
   float horizonSoft=smoothstep(.022,.11,cosInc)*farAtten;
   float effTau=min(tau*slant*horizonSoft,1.15);
   if(effTau<=.001)return vec4(0,0,0,1);
@@ -151,10 +151,10 @@ vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight
 
   vec3 localAmbient=skyLight*mix(vec3(.46,.60,.88),vec3(.56,.62,.76),sunLit);
   vec3 spaceAmbient=mix(vec3(.004,.008,.018),skyLight*.36,smoothstep(-.10,.18,sunElev));
-  vec3 fill=mix(localAmbient,spaceAmbient,orbitalMode?1.:smoothstep(12.,35.,cameraAltitudeKm));
+  vec3 fill=mix(localAmbient,spaceAmbient,smoothstep(12.,35.,cameraAltitudeKm));
 
   vec3 haloCol=vec3(0);
-  if(csWeight>.02&&!orbitalMode){
+  if(csWeight>.02){
     vec3 haloRing=vec3(
       exp(-pow((a-.0685)/.009,2.)),
       exp(-pow((a-.0728)/.011,2.)),
@@ -163,7 +163,7 @@ vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight
     haloCol=highSun*haloRing*.26;
   }
 
-  float iceGain=mix(ICE_SCATTER,1.55,orbitalMode?1.:smoothstep(15.,60.,cameraAltitudeKm));
+  float iceGain=mix(ICE_SCATTER,1.55,smoothstep(15.,60.,cameraAltitudeKm));
   vec3 lit=(beam+fill*.52+haloCol)*iceGain;
   float transmit=exp(-effTau);
   sunSeen=exp(-SUN_DISC_EXTINCTION*effTau);
@@ -171,7 +171,7 @@ vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight
 }
 
 /** Evaluates all enabled high ice genera (Ci, Cc, Cs) at their own altitudes, depth-composited cleanly. */
-vec4 evalHighLayer(vec3 ro,vec3 rd,float tEnd,float cone,bool orbitalMode,out float tHigh,out float sunSeen){
+vec4 evalHighLayer(vec3 ro,vec3 rd,float tEnd,float cone,out float tHigh,out float sunSeen){
   tHigh=-1.;
   sunSeen=1.;
   if(cloudCi.x<=.004&&cloudCc.x<=.004&&cloudCs.x<=.004)return vec4(0,0,0,1);
@@ -190,19 +190,16 @@ vec4 evalHighLayer(vec3 ro,vec3 rd,float tEnd,float cone,bool orbitalMode,out fl
     float nearFade=smoothstep(.4,2.8,t);
     vec3 p=ro+rd*t;
     vec3 ecef=pointEcef(p);
-    OrbitalWeather ow=sampleOrbitalWeather(ecef);
-    vec4 modCfg=vec4(sat(cfg.x*ow.coverMod),cfg.yzw);
-    vec3 qEcef=normalize(ecef+ow.swirlOffset);
     float fp=max(t*cone,.012);
     float tau=k==0
-      ?evalCirrusTau(qEcef,altKm,fp,modCfg,windDir)
-      :(k==1?evalCirrocumulusTau(qEcef,altKm,fp,modCfg,windDir)
-            :evalCirrostratusTau(qEcef,altKm,fp,modCfg,windDir));
+      ?evalCirrusTau(ecef,altKm,fp,cfg,windDir)
+      :(k==1?evalCirrocumulusTau(ecef,altKm,fp,cfg,windDir)
+            :evalCirrostratusTau(ecef,altKm,fp,cfg,windDir));
     tau*=nearFade;
     if(tau<=.001)continue;
     float csW=k==2?sat(tau/(CIRROSTRATUS_TAU*.65)):0.;
     float layerSun;
-    vec4 col=shadeHighShell(ro,rd,t,altKm,tau,csW,orbitalMode,layerSun);
+    vec4 col=shadeHighShell(ro,rd,t,altKm,tau,csW,layerSun);
     if(col.a<.999){
       accRgb+=accA*col.rgb;
       float opacity=accA*(1.-col.a);
@@ -304,12 +301,12 @@ float midLayerShadow(vec3 p){
   return vis;
 }
 
-vec4 shadeMidShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float sunEdge,float asShare,bool orbitalMode){
+vec4 shadeMidShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float sunEdge,float asShare){
   vec3 p=ro+rd*t;
   vec3 u=normalize(p-EARTH_CENTER);
   float cosInc=abs(dot(u,rd));
   float slant=1./(.44+.56*cosInc);
-  float farAtten=orbitalMode?1.:(1.-smoothstep(165.,310.,t));
+  float farAtten=(1.-smoothstep(165.,310.,t));
   float horizonSoft=smoothstep(.03,.15,cosInc)*farAtten;
   float effTau=tau*slant*horizonSoft;
   if(effTau<=.002)return vec4(0,0,0,1);
@@ -329,7 +326,7 @@ vec4 shadeMidShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float sunEdge,f
 
   vec3 localAmbient=skyLight*mix(vec3(.46,.58,.86),vec3(.60,.66,.78),sunLit);
   vec3 spaceAmbient=mix(vec3(.004,.008,.018),skyLight*.38,smoothstep(-.10,.18,sunElev));
-  vec3 fill=mix(localAmbient,spaceAmbient,orbitalMode?1.:smoothstep(12.,35.,cameraAltitudeKm));
+  vec3 fill=mix(localAmbient,spaceAmbient,smoothstep(12.,35.,cameraAltitudeKm));
 
   vec3 direct=sunAtMid*sunLit*highVis*(directGain*backLobe+forwardLobe)*bellyShade;
   vec3 ambient=fill*mix(.46+.24*bellyShade,.62+.32*bellyShade,fromAbove);
@@ -341,7 +338,7 @@ vec4 shadeMidShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float sunEdge,f
 }
 
 /** Evaluates all enabled mid mixed genera (Ac, As) at their own altitudes, depth-composited cleanly. */
-vec4 evalMidLayer(vec3 ro,vec3 rd,float tEnd,float cone,bool orbitalMode,out float tMid){
+vec4 evalMidLayer(vec3 ro,vec3 rd,float tEnd,float cone,out float tMid){
   tMid=-1.;
   if(cloudAc.x<=.004&&cloudAs.x<=.004)return vec4(0,0,0,1);
 
@@ -359,23 +356,20 @@ vec4 evalMidLayer(vec3 ro,vec3 rd,float tEnd,float cone,bool orbitalMode,out flo
     float nearFade=smoothstep(.35,2.4,t);
     vec3 p=ro+rd*t;
     vec3 ecef=pointEcef(p);
-    OrbitalWeather ow=sampleOrbitalWeather(ecef);
-    vec4 modCfg=vec4(sat(cfg.x*ow.coverMod),cfg.yzw);
-    vec3 qEcef=normalize(ecef+ow.swirlOffset);
     float fp=max(t*cone,.01);
     float tau=(k==0
-      ?evalAltocumulusTau(qEcef,altKm,fp,modCfg,windDir)
-      :evalAltostratusTau(qEcef,altKm,fp,modCfg,windDir))*nearFade;
+      ?evalAltocumulusTau(ecef,altKm,fp,cfg,windDir)
+      :evalAltostratusTau(ecef,altKm,fp,cfg,windDir))*nearFade;
     if(tau<=.002)continue;
 
     float sunEdge=.55;
     if(k==0&&tau>.03){
       float offsetKm=clamp(fp*10.,.45,6.);
-      vec3 ecefSun=normalize(pointEcef(p+sunDir*offsetKm)+ow.swirlOffset);
-      float tauSun=evalAltocumulusTau(ecefSun,altKm,fp,modCfg,windDir)*nearFade;
+      vec3 ecefSun=pointEcef(p+sunDir*offsetKm);
+      float tauSun=evalAltocumulusTau(ecefSun,altKm,fp,cfg,windDir)*nearFade;
       sunEdge=sat(.55+(tau-tauSun)*1.35);
     }
-    vec4 col=shadeMidShell(ro,rd,t,altKm,tau,sunEdge,k==1?1.:0.,orbitalMode);
+    vec4 col=shadeMidShell(ro,rd,t,altKm,tau,sunEdge,k==1?1.:0.);
     if(col.a<.999){
       accRgb+=accA*col.rgb;
       float opacity=accA*(1.-col.a);
@@ -404,15 +398,14 @@ struct LowBodySample{
  * Evaluates all enabled Low & Vertical genera (Cu, Sc, St, Ns, Cb) at world point p in one unified pass.
  * Each genus respects its own base altitude, thickness, coverage, density, scale, and wind direction.
  */
-LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,OrbitalWeather ow){
+LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
   LowBodySample s;
   s.density=0.;s.h=0.;s.rough=1.;s.darkness=.25;s.extScale=1.;s.iceTop=0.;s.detailScale=1.;s.macroWarp=vec3(0);
   if(altKm<cloudBase-.25||altKm>cloudTop+.05)return s;
 
-  vec3 qEcef=normalize(ecefHere+ow.swirlOffset);
   float lodMacro=log2(max(footprint*VOLUME_TEXELS/60.,1.));
-  vec4 macroA=textureLod(noiseTex,qEcef*92.+cloudSeed*.71,lodMacro);
-  vec4 macroB=textureLod(noiseTex,CLOUD_ROT3*(qEcef*165.+vec3(.31,.67,.19))+cloudSeed*.43,lodMacro);
+  vec4 macroA=textureLod(noiseTex,ecef*92.+cloudSeed*.71,lodMacro);
+  vec4 macroB=textureLod(noiseTex,CLOUD_ROT3*(ecef*165.+vec3(.31,.67,.19))+cloudSeed*.43,lodMacro);
   float nA=normWorley(macroA.g);
   float nB=normWorley(macroB.g);
   float nBb=normWorley(macroB.b);
@@ -426,7 +419,6 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   float cellResolve=1.-smoothstep(.12,.68,footprint);
   float macroBody=sat(nA*.52+nB*.30+nBb*.18);
-  float humid=cloudHumidity();
   float driftBase=cloudTime*.030;
 
   float bestD=0.;
@@ -435,7 +427,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   // 1. Cumulus (Cu): crisp flat condensation base, sunlit cauliflower domes, clean sky gaps.
   if(cloudCu.x>.004&&altKm>=cloudCu.y-.08&&altKm<=cloudCu.y+cloudCu.z+.05){
-    float cov=sat(cloudCu.x*ow.coverMod);
+    float cov=cloudCu.x;
     float h=(altKm-cloudCu.y)/max(cloudCu.z,.2);
     float baseLift=ridge*CLOUD_RIDGE_LIFT*.25+(nBb-.5)*.04;
     float base=max(.04+baseLift,0.);
@@ -447,7 +439,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
       float field=macroBody;
       if(cellResolve>.01){
         float shear=h*CLOUD_WIND_SHEAR_KM;
-        vec3 cA=windAlignedCoord(qEcef,altKm+cloudEvolve,CLOUD_SHAPE_KM*scl,wDir,driftBase+shear);
+        vec3 cA=windAlignedCoord(ecef,altKm+cloudEvolve,CLOUD_SHAPE_KM*scl,wDir,driftBase+shear);
         cA.xy*=vec2(.72,1.08);
         cA+=s.macroWarp*.35;
         float lodA=log2(max(footprint*VOLUME_TEXELS/(CLOUD_SHAPE_KM*scl),1.));
@@ -467,7 +459,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   // 2. Stratocumulus (Sc): lumpy wind-aligned rolls and broad banks with narrow sky breaks.
   if(cloudSc.x>.004&&altKm>=cloudSc.y-.08&&altKm<=cloudSc.y+cloudSc.z+.05){
-    float cov=sat(cloudSc.x*ow.coverMod);
+    float cov=cloudSc.x;
     float h=(altKm-cloudSc.y)/max(cloudSc.z,.2);
     float base=max(.04+(nBb-.5)*.05+ridge*CLOUD_RIDGE_LIFT*.25,0.);
     float scTop=mix(.62,.96,nB*.6+nA*.4);
@@ -477,7 +469,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
       vec2 wDir=cloudScGeom.yz;
       float field=macroBody;
       if(cellResolve>.01){
-        vec3 cA=windAlignedCoord(qEcef,altKm+cloudEvolve*.8,12.*scl,wDir,driftBase)*vec3(.65,1.35,1.)+s.macroWarp*.20;
+        vec3 cA=windAlignedCoord(ecef,altKm+cloudEvolve*.8,12.*scl,wDir,driftBase)*vec3(.65,1.35,1.)+s.macroWarp*.20;
         float lodA=log2(max(footprint*VOLUME_TEXELS/(12.*scl),1.));
         float rA=normWorley(textureLod(noiseTex,cA,lodA).g);
         field=mix(macroBody,sat(rA*.66+macroBody*.34),cellResolve);
@@ -493,14 +485,14 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   // 3. Stratus (St): smooth, flat, soft low grey deck (no cauliflower towers, no speckle).
   if(cloudSt.x>.004&&altKm>=cloudSt.y-.08&&altKm<=cloudSt.y+cloudSt.z+.05){
-    float cov=sat(cloudSt.x*ow.coverMod);
+    float cov=cloudSt.x;
     float h=(altKm-cloudSt.y)/max(cloudSt.z,.2);
     float base=max(.04+(nA-.5)*.04,0.);
     float grad=smoothstep(base,base+.16,h)*(1.-smoothstep(.58,.96,h))*wall;
     if(grad>.002){
       float scl=max(cloudStGeom.x,.35);
       vec2 wDir=cloudStGeom.yz;
-      vec3 cS=windAlignedCoord(qEcef,altKm,26.*scl,wDir,driftBase*.85)+s.macroWarp*.12;
+      vec3 cS=windAlignedCoord(ecef,altKm,26.*scl,wDir,driftBase*.85)+s.macroWarp*.12;
       float lodS=log2(max(footprint*VOLUME_TEXELS/(26.*scl),1.));
       float swell=sat((textureLod(noiseTex,cS,lodS).r-.39)/.50)*.70+macroBody*.30;
       float mask=cloudCoverMask(swell,cov,.16);
@@ -514,17 +506,17 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   // 4. Nimbostratus (Ns): thick, dark brooding rain deck with sagging virga curtains and deep shade.
   if(cloudNs.x>.004&&altKm>=cloudNs.y-.22&&altKm<=cloudNs.y+cloudNs.z+.05){
-    float cov=sat(cloudNs.x*ow.coverMod);
+    float cov=cloudNs.x;
     float h=(altKm-cloudNs.y)/max(cloudNs.z,.3);
     float scl=max(cloudNsGeom.x,.35);
     vec2 wDir=cloudNsGeom.yz;
-    vec3 cN=windAlignedCoord(qEcef,altKm,22.*scl,wDir,driftBase)+s.macroWarp*.14;
+    vec3 cN=windAlignedCoord(ecef,altKm,22.*scl,wDir,driftBase)+s.macroWarp*.14;
     float lodN=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
     float deck=sat((textureLod(noiseTex,cN,lodN).r-.39)/.50)*.65+macroBody*.35;
     float virga=0.;
     if(h<.14&&footprint<.06){
       float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
-      float vTex=textureLod(noiseTex,sphereCloudCoord(qEcef,altKm*.18,CLOUD_VIRGA_KM),vLod).g;
+      float vTex=textureLod(noiseTex,sphereCloudCoord(ecef,altKm*.18,CLOUD_VIRGA_KM),vLod).g;
       virga=smoothstep(.54,.86,vTex)*.45;
     }
     float lower=max(.04-virga*.10,-.07);
@@ -541,19 +533,19 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
 
   // 5. Cumulonimbus (Cb): massive towering storm cores with dark rain bases and wide downwind glaciated anvil.
   if(cloudCb.x>.004&&altKm>=cloudCb.y-.22&&altKm<=cloudCb.y+cloudCb.z+.05){
-    float cov=sat(cloudCb.x*ow.coverMod);
+    float cov=cloudCb.x;
     float h=(altKm-cloudCb.y)/max(cloudCb.z,.5);
     float scl=max(cloudCbGeom.x,.35);
     vec2 wDir=cloudCbGeom.yz;
     float towerShear=h*1.35;
-    vec3 cCore=windAlignedCoord(qEcef,altKm*.35+cloudEvolve,15.*scl,wDir,driftBase+towerShear)+s.macroWarp*.22;
+    vec3 cCore=windAlignedCoord(ecef,altKm*.35+cloudEvolve,15.*scl,wDir,driftBase+towerShear)+s.macroWarp*.22;
     float lodC=log2(max(footprint*VOLUME_TEXELS/(15.*scl),1.));
     vec4 sC=textureLod(noiseTex,cCore,lodC);
     float coreField=sat(normWorley(sC.g*.625+sC.b*.25+sC.a*.125)*.55+sat((sC.r-.42)/.54)*.45);
     float virga=0.;
     if(h<.10&&footprint<.06){
       float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
-      virga=smoothstep(.56,.88,textureLod(noiseTex,sphereCloudCoord(qEcef,altKm*.15,CLOUD_VIRGA_KM),vLod).g)*.42;
+      virga=smoothstep(.56,.88,textureLod(noiseTex,sphereCloudCoord(ecef,altKm*.15,CLOUD_VIRGA_KM),vLod).g)*.42;
     }
     float lower=max(.03-virga*.06,-.03);
     float towerGrad=smoothstep(lower,lower+.08+.04*virga,h)*(1.-smoothstep(.74,.92,h))*wall;
@@ -565,7 +557,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecefHere,float altKm,float footprint,Orbital
     float anvilSlab=smoothstep(CLOUD_ANVIL_FROM-.04,CLOUD_ANVIL_FROM+.06,h)*(1.-smoothstep(CLOUD_ANVIL_TO-.08,CLOUD_ANVIL_TO,h));
     if(anvilSlab>.002){
       float anvilShear=towerShear+max(h-CLOUD_ANVIL_FROM+.06,0.)*CLOUD_ANVIL_SHEAR_KM;
-      vec3 cAnv=windAlignedCoord(qEcef,altKm*.25,22.*scl,wDir,driftBase+anvilShear)*vec3(.48,1.15,1.)+s.macroWarp*.12;
+      vec3 cAnv=windAlignedCoord(ecef,altKm*.25,22.*scl,wDir,driftBase+anvilShear)*vec3(.48,1.15,1.)+s.macroWarp*.12;
       float lodAnv=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
       float anvNoise=sat((textureLod(noiseTex,cAnv,lodAnv).r-.32)/.52)*.62+coreField*.38;
       float anvilCover=sat(cov*1.45+.14*smoothstep(.05,.25,cov));
@@ -608,17 +600,16 @@ float billowCarve(float billow,float upper,float rough){
  * Multi-scale 3D billowing & turbulent detail with footprint-driven distance merging:
  * carves bold sunlit cauliflower turrets on Cu/Cb, chunky rolls on Sc, and keeps St/Ns silky and speckle-free.
  */
-float cloudDetail(vec3 p,vec3 ecefHere,float altKm,LowBodySample body,float footprint,OrbitalWeather ow,out float cavity){
+float cloudDetail(vec3 p,vec3 ecef,float altKm,LowBodySample body,float footprint,out float cavity){
   float rough=body.rough;
   float scl=body.detailScale;
   float upper=smoothstep(.04,.30,body.h);
   float billowKeep=1.-smoothstep(CLOUD_BILLOW_FADE_NEAR,CLOUD_BILLOW_FADE_FAR,footprint);
 
-  vec3 warpedEcef=normalize(ecefHere+ow.swirlOffset);
   float billow=.56;
   vec3 bGba=vec3(.50);
   if(billowKeep>.01&&rough>.06){
-    vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(warpedEcef,altKm-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
+    vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(ecef,altKm-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
     float bLod=log2(max(footprint*VOLUME_TEXELS/(CLOUD_BILLOW_KM*scl),1.));
     vec4 b=textureLod(noiseTex,bCoord+voxelDither*(.55/VOLUME_TEXELS),bLod);
     billow=mix(.56,cloudBillow(b),billowKeep);
@@ -634,7 +625,7 @@ float cloudDetail(vec3 p,vec3 ecefHere,float altKm,LowBodySample body,float foot
   float wisp=.54;
   vec3 wGba=vec3(.50);
   if(wispKeep>.01&&rough>.08){
-    vec3 wCoord=sphereCloudCoord(warpedEcef,altKm+cloudEvolve*5.0,CLOUD_WISP_KM*scl)+isotropicWarp(bGba.x,bGba.y,bGba.z)*.32;
+    vec3 wCoord=sphereCloudCoord(ecef,altKm+cloudEvolve*5.0,CLOUD_WISP_KM*scl)+isotropicWarp(bGba.x,bGba.y,bGba.z)*.32;
     float wLod=log2(max(footprint*VOLUME_TEXELS/(CLOUD_WISP_KM*scl),1.));
     vec4 wTex=textureLod(noiseTex,wCoord+voxelDither*(.55/VOLUME_TEXELS),wLod);
     wisp=mix(.54,normWorley(wTex.g*.72+wTex.b*.28),wispKeep);
@@ -664,7 +655,7 @@ float cloudDetail(vec3 p,vec3 ecefHere,float altKm,LowBodySample body,float foot
  * Optical depth toward the sun through the low/vertical volume.
  * Geometric steps share a cloudBody call site to keep shader link time down.
  */
-float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps,OrbitalWeather ow){
+float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps){
   float depth=0.,len=.11*(.78+.44*jitter);
   vec3 q=p;
   for(int i=0;i<CLOUD_SUN_STEPS;i++){
@@ -674,12 +665,12 @@ float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps,OrbitalWeather 
     if(qAlt>cloudTop+.05)break;
     vec3 qEcef=pointEcef(q);
     float sampleFp=i==0?len*.66:len*1.25;
-    LowBodySample body=cloudBody(q,qEcef,qAlt,sampleFp,ow);
+    LowBodySample body=cloudBody(q,qEcef,qAlt,sampleFp);
     if(body.density>0.){
       float carve=.18*body.rough;
       if(i==0&&steps>1&&distKm<22.&&body.rough>.22){
         float scl=body.detailScale;
-        vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(normalize(qEcef+ow.swirlOffset),qAlt-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
+        vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(qEcef,qAlt-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
         vec4 b=textureLod(noiseTex,bCoord,log2(max(len*VOLUME_TEXELS/(CLOUD_BILLOW_KM*scl),1.)));
         carve=billowCarve(cloudBillow(b),smoothstep(.04,.30,body.h),body.rough);
       }
@@ -698,15 +689,14 @@ vec3 overcastSky(float cover);
  * Volumetric raymarch of all enabled Low & Vertical cloud layers (Cu, Sc, St, Ns, Cb).
  * Energy-conserving 4-order Mie-to-isotropic multiple scattering, cool blue-slate bases, warm sunlit tops.
  */
-vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,bool orbitalMode,out float depth){
+vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth){
   depth=tEnd;
   if(cloudTop<=cloudBase+.01)return vec4(0,0,0,1);
 
   vec2 topHit=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+cloudTop);
   if(topHit.y<=0.)return vec4(0,0,0,1);
   float t0=max(topHit.x,0.);
-  float t1=min(topHit.y,tEnd);
-  if(!orbitalMode)t1=min(t1,CLOUD_FAR_KM);
+  float t1=min(min(topHit.y,tEnd),CLOUD_FAR_KM);
 
   float shellBottom=max(cloudBase-.22,0.);
   vec2 baseHit=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+shellBottom);
@@ -727,9 +717,7 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
   float phase3=.095;
   float backlit=smoothstep(.06,.94,mu);
 
-  float orbitFactor=orbitalMode?1.:smoothstep(20.,60.,cameraAltitudeKm);
   float shellSpan=t1-t0;
-  float orbitStep=max(shellSpan/9.,.14);
 
   vec3 slate=mix(skyLight,overcastSky(1.),.48)*vec3(.78,.93,1.18);
   float nearWater=1.-smoothstep(.2,1.6,cloudBase-waterLevel);
@@ -742,19 +730,13 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
   bool fastRefl=stepScale>1.35;
   // Limit undersampling of backlit edges. Cover at least a full layer even
   // when the sun is low and the ray crosses the shell at a shallow angle.
-  float stepCap=fastRefl||orbitalMode?1e6:max(.115,shellSpan/float(CLOUD_MAX_STEPS));
-  float initBase=min(cloudStep(t0,stepScale),stepCap);
-  float initStep=orbitalMode?min(initBase,orbitStep):mix(initBase,min(initBase,orbitStep),orbitFactor);
-  // At grazing angles a growing empty step can jump over a whole turret.
-  float emptyStride=mix(fastRefl?CLOUD_EMPTY_STRIDE:2.1,1.2,orbitFactor);
+  float stepCap=fastRefl?1e6:max(.115,shellSpan/float(CLOUD_MAX_STEPS));
+  float initStep=min(cloudStep(t0,stepScale),stepCap);
+  float emptyStride=fastRefl?CLOUD_EMPTY_STRIDE:2.1;
   // Use one full low-discrepancy cycle per pixel, independent of the sub-voxel shift.
   float startJitter=fastRefl?jitter:fract(voxelDither.x+.5-blueSequence.x+sequence);
   float t=t0+initStep*emptyStride*startJitter;
 
-  float lastWeatherT=-1e9;
-  OrbitalWeather cachedOw;
-  cachedOw.coverMod=1.;
-  cachedOw.swirlOffset=vec3(0);
   float cachedMidShadow=1.;
   float cachedMidT=-1e9;
   float lastTau=1.5;
@@ -764,50 +746,39 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
 
   for(int i=0;i<CLOUD_MAX_STEPS;i++){
     if(i>=maxSteps||t>=t1)break;
-    float baseDs=min(cloudStep(t,stepScale),stepCap);
-    float ds=orbitalMode?min(baseDs,orbitStep):mix(baseDs,min(baseDs,orbitStep),orbitFactor);
+    float ds=min(cloudStep(t,stepScale),stepCap);
     vec3 p=ro+rd*t;
     float altKm=pointAltitudeKm(p);
-
-    float seen=1.;
-    if(!orbitalMode){
-      seen=exp(-(RAYLEIGH.g*airPath(ro,rd,t,RAYLEIGH_FALLOFF)+MIE*airPath(ro,rd,t,MIE_FALLOFF))*haze);
-      if(seen<CLOUD_HAZED_OUT)break;
-    }
+    float seen=exp(-(RAYLEIGH.g*airPath(ro,rd,t,RAYLEIGH_FALLOFF)+MIE*airPath(ro,rd,t,MIE_FALLOFF))*haze);
+    if(seen<CLOUD_HAZED_OUT)break;
 
     vec3 u=normalize(p-EARTH_CENTER);
     vec3 ecefHere=localDirToEcef(u);
-    if(cameraAltitudeKm>20.&&t-lastWeatherT>max(shellSpan*.4,18.)){
-      cachedOw=sampleOrbitalWeather(ecefHere);
-      lastWeatherT=t;
-    }
-
     float fp=max(t*cone,fastRefl?.045:ds*.043);
-    LowBodySample body=cloudBody(p,ecefHere,altKm,fp,cachedOw);
+    LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
     if(body.density<=0.){
       t+=ds*emptyStride;
       continue;
     }
 
     // Sample thin, backlit borders more closely than dense interiors.
-    if(!fastRefl&&!orbitalMode&&body.density<.45)ds*=.64;
+    if(!fastRefl&&body.density<.45)ds*=.64;
     float cavity;
-    float d=cloudDetail(p,ecefHere,altKm,body,fp,cachedOw,cavity);
+    float d=cloudDetail(p,ecefHere,altKm,body,fp,cavity);
     if(d>.002){
       float h=body.h;
       float under=1.-smoothstep(0.,.28,h);
-      float farFade=orbitalMode?1.:(1.-smoothstep(CLOUD_FAR_KM*.38,CLOUD_FAR_KM*.78,t));
-      float hazeMask=orbitalMode?1.:smoothstep(CLOUD_HAZED_OUT,.50,seen);
+      float farFade=(1.-smoothstep(CLOUD_FAR_KM*.38,CLOUD_FAR_KM*.78,t));
+      float hazeMask=smoothstep(CLOUD_HAZED_OUT,.50,seen);
       float dark=body.darkness;
-      float extScale=mix(1.,.26,orbitFactor);
-      float sigma=d*CLOUD_EXTINCTION*body.extScale*extScale*hazeMask*farFade*(1.+.28*dark*under);
+      float sigma=d*CLOUD_EXTINCTION*body.extScale*hazeMask*farFade*(1.+.28*dark*under);
 
       if(!fastRefl&&(cloudAc.x>.004||cloudAs.x>.004)&&t<95.&&(t-cachedMidT>max(16.,t*.20))){
         cachedMidShadow=midLayerShadow(p);
         cachedMidT=t;
       }
 
-      float tau=transmittance>.24?sunOpticalDepth(p,fract(lightJitter+float(i)*.618),t,sunSteps,cachedOw)*.70:lastTau;
+      float tau=transmittance>.24?sunOpticalDepth(p,fract(lightJitter+float(i)*.618),t,sunSteps)*.70:lastTau;
       lastTau=tau;
       // Include extinction inside this step, before the first light sample.
       tau+=min(sigma*.05,2.);
@@ -819,7 +790,7 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
       float liningPhase=hg(mu,.88)*(.008+.025*lowSun);
 
       float open=sat(h*1.18);
-      float powder=mix(1.,sat(1.-exp(-d*4.8)),.68*(1.-.48*backlit)*(1.-.65*orbitFactor)*(.35+.65*body.rough));
+      float powder=mix(1.,sat(1.-exp(-d*4.8)),.68*(1.-.48*backlit)*(.35+.65*body.rough));
       float single=phase0*exp(-tau)*powder;
       float multiple=phase1*exp(-tau*.38)+phase2*exp(-tau*.13)+phase3*exp(-tau*.038);
 
@@ -827,25 +798,21 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
       vec3 multipleColour=mix(localSun,multiNeutral*mix(vec3(.88,.94,1.08),vec3(.94,.98,1.08),body.iceTop),.46);
       float baseShade=1.-under*(.54+.34*dark);
 
-      float dayFactor=smoothstep(-.10,.18,sunElev);
-      vec3 localSky=mix(skyLight*vec3(.88,.96,1.14),mix(vec3(.004,.008,.018),skyLight*.44,dayFactor),orbitFactor);
+      vec3 localSky=skyLight*vec3(.88,.96,1.14);
       float skyOcc=exp(-d*(1.-h)*1.05)*(.58+.42*cavity);
-      vec3 fill=localSky*(.05+.12*h+(.18+.42*h)*open)*skyOcc+groundLight*(.15+.18*(1.-h))*(1.-orbitFactor*.75);
+      vec3 fill=localSky*(.05+.12*h+(.18+.42*h)*open)*skyOcc+groundLight*(.15+.18*(1.-h));
       float shoulder=mix(.94,.48+.24*open,backlit);
 
       float billowKeep=1.-smoothstep(CLOUD_BILLOW_FADE_NEAR,CLOUD_BILLOW_FADE_FAR,fp);
       float cavityContrast=sat((cavity-.5)*1.45+.5);
       float lobe=mix(1.,.66+.68*cavityContrast,body.rough*billowKeep);
 
-      vec3 coolFill=slate*under*(.13+.15*dark)*(1.-orbitFactor*.7);
+      vec3 coolFill=slate*under*(.13+.15*dark);
       float rim=smoothstep(.02,.24,d)*(1.-smoothstep(.24,.74,d));
-      vec3 lining=liningColour*liningPhase*rim*exp(-tau*.55)*(1.-orbitFactor*.65)*smoothstep(.35,.85,body.rough);
+      vec3 lining=liningColour*liningPhase*rim*exp(-tau*.55)*smoothstep(.35,.85,body.rough);
 
       float selfShade=mix(.52,1.,smoothstep(.0,.68,h))*(1.-.24*under);
-      vec3 atmoRad=((topSun*single+multipleColour*multiple*baseShade)*selfShade+fill+coolFill)*shoulder*lobe+lining;
-      float orbitNdl=max(dot(u,sunDir),0.);
-      vec3 orbitRad=vec3(.93,.95,.98)*(localSun*orbitNdl*(.30+.50*exp(-tau*.42))+localSky*.58);
-      vec3 radiance=mix(atmoRad,orbitRad,orbitFactor*.74);
+      vec3 radiance=((topSun*single+multipleColour*multiple*baseShade)*selfShade+fill+coolFill)*shoulder*lobe+lining;
 
       float stepT=exp(-sigma*ds);
       float absorbed=transmittance*(1.-stepT);
@@ -866,18 +833,18 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
  */
 vec4 evaluateAllClouds(
   vec3 ro,vec3 rd,float tEnd,vec3 air,float jitter,float stepScale,float cone,
-  bool applyHaze,bool orbitalMode,out float sunSeen
+  out float sunSeen
 ){
   sunSeen=1.;
   if(cloudGlobalCover<=.004)return vec4(0,0,0,1);
 
   bool belowLow=pointAltitudeKm(ro)<cloudBase;
   float tLow=tEnd;
-  vec4 lowCol=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,orbitalMode,tLow);
+  vec4 lowCol=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,tLow);
   float tMid=-1.;
-  vec4 midCol=(belowLow&&lowCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,cone,orbitalMode,tMid);
+  vec4 midCol=(belowLow&&lowCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,cone,tMid);
   float tHigh=-1.,highSun=1.;
-  vec4 highCol=(belowLow&&lowCol.a*midCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,cone,orbitalMode,tHigh,highSun);
+  vec4 highCol=(belowLow&&lowCol.a*midCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,cone,tHigh,highSun);
 
   float totalTrans=lowCol.a*midCol.a*highCol.a;
   sunSeen=lowCol.a*midCol.a*highSun;
@@ -903,19 +870,19 @@ vec4 evaluateAllClouds(
   if(d2>0.&&c2.a<.999)light=light*c2.a+c2.rgb;
 
   vec4 combined=vec4(light,totalTrans);
-  if(!applyHaze||wSum<=1e-4)return combined;
+  if(wSum<=1e-4)return combined;
   return vec4(hazedVolume(combined,ro,rd,wDepth/wSum,air),totalTrans);
 }
 
 /** Reflections use a wider footprint for the upper layers, with separate extinction for the solar disc. */
 vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth,out float sunSeen){
   float tLow=tEnd;
-  vec4 low=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,false,tLow);
+  vec4 low=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,tLow);
   float reflCone=max(cone*2.5,.012);
   float tMid=-1.;
-  vec4 mid=low.a<=.08?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,reflCone,false,tMid);
+  vec4 mid=low.a<=.08?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,reflCone,tMid);
   float tHigh=-1.,highSun=1.;
-  vec4 high=low.a*mid.a<=.08?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,reflCone,false,tHigh,highSun);
+  vec4 high=low.a*mid.a<=.08?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,reflCone,tHigh,highSun);
   sunSeen=low.a*mid.a*highSun;
   vec3 rgb=low.rgb+low.a*(mid.rgb+mid.a*high.rgb);
   float a=low.a*mid.a*high.a;
