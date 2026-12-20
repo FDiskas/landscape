@@ -85,8 +85,21 @@ vec3 cloudSunAt(float altitudeKm){
   return cloudSunAtElev(altitudeKm,sunDir.y);
 }
 
-/** Pure clear-sky Rayleigh/Mie gradient, stars and solar disc. Multi-layer clouds composite cleanly in clouds.ts. */
-vec3 skyRadiance(vec3 rd,float mu,float coneAngle,out vec3 air){
+// Near the sun, the chord between unit vectors resolves the angle more precisely than acos(dot).
+const float SUN_RADIUS=radians(.266);
+
+/** The cloud march leaves residual transmission when it stops. Only a thinning veil reveals the disc. */
+vec3 solarDisc(vec3 rd,float sunSeen){
+  float radius=length(rd-sunDir);
+  float edge=.5*pixelAngle;
+  float coverage=1.-smoothstep(SUN_RADIUS-edge,SUN_RADIUS+edge,radius);
+  float beam=sunSeen*smoothstep(CLOUD_OPAQUE,.25,sunSeen);
+  return orbitalSunColor()*(40.*coverage*beam);
+}
+
+/** Diffuse sky and stars. The direct beam is added only after testing terrain and clouds. */
+vec3 skyRadiance(vec3 rd,float coneAngle,out vec3 air){
+  float mu=dot(rd,sunDir);
   float y=rd.y+.035;
   float fall=sqrt(.0009+y*y);
   // At grazing sun angles the warm aerosol layer reaches higher into the sky.
@@ -101,9 +114,7 @@ vec3 skyRadiance(vec3 rd,float mu,float coneAngle,out vec3 air){
   color+=glow*(.028*exp(-4.9*a)+.152*exp(-30.*a));
   air=color;
   if(stars>0.&&rd.y>0.)color+=starField(rd,mu,color,coneAngle);
-  float disk=smoothstep(.99996,.999985,mu);
-  vec3 sun=glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a))+sunColor*40.*disk*sunClear;
-  return color+sun;
+  return color+glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a));
 }
 
 /** Air mass along the ray (km at ground density) for a density that falls off with height. */
@@ -226,17 +237,6 @@ vec3 aerialPerspective(vec3 color,vec3 ro,vec3 rd,float t,vec3 air){
 vec3 hazedVolume(vec4 volume,vec3 ro,vec3 rd,float depth,vec3 air){
   AirLayer a=airBetween(ro,rd,depth,air);
   return volume.rgb*a.transmit+a.glow*(1.-volume.a);
-}
-
-/**
- * What shows through cloud of this transmittance. The march stops at 1 % and that residue times the sun's 40x
- * disc would still glow through a dense deck, so the disc itself is taken out of the sky first, fully where the
- * cloud is dense and only gradually where it thins.
- */
-vec3 veiledBySky(vec3 sky,vec3 rd,float a){
-  float disk=smoothstep(.99996,.999985,dot(rd,sunDir));
-  vec3 beam=sunColor*40.*disk*(1.-smoothstep(.01,.25,a));
-  return max(sky-beam,vec3(0))*a;
 }
 
 /** How wet the air is (0..1): high Haze and Fog lower and soften the condensation level and thicken the aerosol glow. */

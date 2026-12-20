@@ -4,7 +4,7 @@
 
 Before the first TypeScript code edit in a session, read `.agents/skills/typescript-clean-code/SKILL.md`. Read the relevant clean skills for examples when needed.
 
-Use `.agents/skills/nextjs-developer/SKILL.md` for Next.js work. Use grilling and domain modeling when requested. Use grill-with-docs only on explicit request.
+Use grilling and domain modeling when requested. Use grill-with-docs only on explicit request.
 
 ## Project memory
 

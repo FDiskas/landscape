@@ -18,7 +18,7 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
 
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec3 air;
-  vec3 color=skyRadiance(rd,dot(rd,sunDir),pixelAngle,air);
+  vec3 color=skyRadiance(rd,pixelAngle,air);
   // When viewing strictly from above clouds that sit cleanly above every mountain peak, trace clouds first so
   // opaque cloud pixels skip terrain, water, globe, and valley-fog marching completely (one call site per heavy function).
   bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudTop,maxHeight)+.4&&cloudBase>maxHeight+.15&&cloudGlobalCover>.005;
@@ -111,7 +111,8 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     }
   }
 
-  color=veiledBySky(color,rd,cloud.a)+cloud.rgb;
+  color=color*cloud.a+cloud.rgb;
+  if(open>0.)color+=solarDisc(rd,cloudSunSeen);
   if(open>0.&&sunDir.y>-.02){
     float aSun=max(0.,1.-dot(rd,sunDir));
     float tau=-log(max(cloud.a,.001));

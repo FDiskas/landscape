@@ -151,7 +151,7 @@ vec3 shadeGlobeWater(vec3 uLocal,vec3 rd,float depthKm,float cloudVis,vec3 sunLi
   vec3 reflDir=reflect(rd,uLocal);
   reflDir=normalize(vec3(reflDir.x,abs(reflDir.y)+.004,reflDir.z));
   vec3 dummyAir;
-  vec3 localSkyRefl=skyRadiance(reflDir,dot(reflDir,sunDir),max(pixelAngle,.004),dummyAir);
+  vec3 localSkyRefl=skyRadiance(reflDir,max(pixelAngle,.004),dummyAir)+solarDisc(reflDir,cloudVis);
   vec3 spaceSkyRefl=skyLight*(.24+.35*smoothstep(-.12,.22,dot(uLocal,sunDir)));
   vec3 reflected=mix(localSkyRefl,spaceSkyRefl,orbitalShare);
 
@@ -313,13 +313,10 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
 /** Full orbital / space rendering of the spherical Earth, unified multi-layer clouds, starry sky, sun, and glowing atmosphere limb. */
 vec4 renderOrbitalView(vec3 ro,vec3 rd,float jitter){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
-  float muSun=dot(rd,sunDir);
-  float aSun=max(0.,1.-muSun);
-  float disk=smoothstep(.99992,.99998,muSun);
-  vec3 baseSun=orbitalSunColor();
-  vec3 spaceColor=spaceStars(rd,aSun)+baseSun*(.18*exp(-120.*aSun)+1.5*exp(-2200.*aSun)+35.*disk);
+  float aSun=max(0.,1.-dot(rd,sunDir));
+  vec3 spaceColor=spaceStars(rd,aSun)+orbitalSunColor()*(.18*exp(-120.*aSun)+1.5*exp(-2200.*aSun));
   vec2 atmoHit=sphereHit(ro,rd,center,EARTH_RADIUS+GLOBE_ATMO_KM);
-  if(atmoHit.y<=0.)return vec4(spaceColor,1.);
+  if(atmoHit.y<=0.)return vec4(spaceColor+solarDisc(rd,1.),1.);
 
   float tStart=max(0.,atmoHit.x);
   float tGlobe=intersectGlobe(ro,rd,0.);
@@ -334,10 +331,10 @@ vec4 renderOrbitalView(vec3 ro,vec3 rd,float jitter){
   vec4 clouds=evaluateAllClouds(ro,rd,tCloudEnd,vec3(0),jitter,stepScale,pixelAngle,false,true,cloudSunSeen);
   if(hitsPlanet){
     vec3 surface=clouds.a<=CLOUD_OPAQUE?vec3(0):shadeGlobeHit(ro+rd*tGlobe,rd,tGlobe);
-    vec3 combined=veiledBySky(surface,rd,clouds.a)+clouds.rgb;
+    vec3 combined=surface*clouds.a+clouds.rgb;
     return vec4(combined*atmoTransmit+atmoScatter,0.);
   }
-  vec3 limbWithClouds=veiledBySky(spaceColor,rd,clouds.a)+clouds.rgb;
+  vec3 limbWithClouds=spaceColor*clouds.a+clouds.rgb+solarDisc(rd,cloudSunSeen);
   return vec4(limbWithClouds*atmoTransmit+atmoScatter,clouds.a);
 }
 `;

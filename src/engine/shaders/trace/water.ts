@@ -127,7 +127,7 @@ vec3 waterNormal(vec2 xz,float t,float stretch,out float sigma,out float lostSlo
 
 vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
   vec3 air;
-  vec3 color=skyRadiance(r,dot(r,sunDir),cone,air);
+  vec3 color=skyRadiance(r,cone,air);
   PlantProbe plants;
   // The visible waterline is where the detailed ground (outcrops and ledges, mostly below the bilinear heightfield)
   // meets the water, so beside a bank the water lies under the heightfield the reflection is traced against. Started
@@ -142,9 +142,11 @@ vec3 traceReflection(vec3 p,vec3 r,float travelled,float cone,float jitter){
     color=aerialPerspective(shadeTerrain(reflFlat,r,(travelled+tHit)*cone/pixelAngle,false,plants),start,r,tHit,air);
     tEnd=tHit;
   }
-  float depth;
-  vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,cone,depth);
-  return veiledBySky(color,r,cloud.a)+hazedVolume(cloud,p,r,depth,air);
+  float depth,sunSeen;
+  vec4 cloud=traceClouds(p,r,tEnd,jitter,quality==2?2.5:5.,cone,depth,sunSeen);
+  color=color*cloud.a+hazedVolume(cloud,p,r,depth,air);
+  if(tHit<=0.)color+=solarDisc(r,sunSeen);
+  return color;
 }
 
 float schlickWater(float cosTheta){return .02+.98*pow(1.-cosTheta,5.);}

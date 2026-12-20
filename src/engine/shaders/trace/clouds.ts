@@ -907,11 +907,8 @@ vec4 evaluateAllClouds(
   return vec4(hazedVolume(combined,ro,rd,wDepth/wSum,air),totalTrans);
 }
 
-/**
- * Water-reflection cloud helper preserving traceClouds signature so water.ts stays untouched
- * while still reflecting all three cloud bands accurately.
- */
-vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth){
+/** Reflections use a wider footprint for the upper layers, with separate extinction for the solar disc. */
+vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth,out float sunSeen){
   float tLow=tEnd;
   vec4 low=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,false,tLow);
   float reflCone=max(cone*2.5,.012);
@@ -919,6 +916,7 @@ vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float c
   vec4 mid=low.a<=.08?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,reflCone,false,tMid);
   float tHigh=-1.,highSun=1.;
   vec4 high=low.a*mid.a<=.08?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,reflCone,false,tHigh,highSun);
+  sunSeen=low.a*mid.a*highSun;
   vec3 rgb=low.rgb+low.a*(mid.rgb+mid.a*high.rgb);
   float a=low.a*mid.a*high.a;
   float wLow=1.-low.a,wMid=low.a*(1.-mid.a),wHigh=low.a*mid.a*(1.-high.a);
