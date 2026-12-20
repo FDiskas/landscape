@@ -1,3 +1,4 @@
+import { ORBITAL_SKIP_BAKE_KM } from "../engine/bakeLayout";
 import {
   clampAltitude,
   clampPitch,
@@ -75,7 +76,6 @@ const STILL_SMALLEST_EDGE = 640;
 const TARGET_FRAME_MS = 50;
 const SLOW_REFINEMENT_FRAME_MS = 40;
 const THUMBNAIL_IDLE_GAP_MS = 24;
-const ORBITAL_SKIP_BAKE_KM = 28;
 const STAR_MAP_ACTIVE_ALTITUDE_KM = 8;
 const STAR_MAP_MIN_STRENGTH = 0.001;
 const SUN_DRAG_BEARING = 0.25;
@@ -428,11 +428,8 @@ export class ViewportController {
   setPlaying(playing: boolean): void {
     if (this.playing === playing) return;
     this.playing = playing;
-    if (playing) {
-      this.scheduleTick();
-      return;
-    }
-    // Pausing resumes idle refinement cleanly without restarting from motion mode.
+    // A paused frame needs a fresh history before classifying stable pixels.
+    if (!playing && this.target) this.target.samples = 0;
     this.scheduleTick();
   }
 
@@ -606,8 +603,8 @@ export class ViewportController {
         }
         const started = performance.now();
         const end = Math.min(tiles.length, index + perFrame);
-        for (; index < end; index++) this.renderer.accumulate(target, frame, quality, tiles[index]);
-        done += perFrame;
+        done += end - index;
+        for (; index < end; index++) this.renderer.accumulate(target, frame, { quality, region: tiles[index] });
         request.onProgress?.(Math.min(1, done / total));
         if (yieldToMain) await yieldToUi(0);
         await nextFrame();
@@ -746,7 +743,10 @@ export class ViewportController {
     // Playing, the image is a running average of the last few frames, so drifting clouds stay smooth.
     // Stepping back by two keeps the ping-pong texture each sample writes.
     if (animating && target.samples >= PLAY_HISTORY + 2) target.samples -= 2;
-    this.renderer.accumulate(target, frame, moving ? QUALITY.motion : QUALITY.preview);
+    this.renderer.accumulate(target, frame, {
+      quality: moving ? QUALITY.motion : QUALITY.preview,
+      adaptive: !moving && !animating,
+    });
     this.liveTerrainStale = false;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
     this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });

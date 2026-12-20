@@ -21,7 +21,7 @@ export const GALLERY: readonly GalleryItem[] = [
     "alpine-golden",
     "Swiss Alps, golden hour",
     "Snow-capped Bernese Oberland peaks over a glacial lake at golden hour",
-    "#landscape=alpine&seed=10202&crowns=solid&relief=1.2&erosion=1&water=0&snow=1.18&greenery=1&forest=0.95&flowers=0.6&ripples=0.14&haze=0.78&fogHeight=0.14&cloudMode=auto&cloudStorminess=0.1&cloudHeight=2000&contrast=0.08&saturation=1.02&warmth=0.04&bloom=0.55&grain=0.14&vignette=0.25&lighting=golden&bearing=34&elevation=11&clouds=0.34&fog=0.08&exposure=-0.04&c.x=1.299&c.z=0.75&c.altitude=0.34&c.yaw=-2.3562&c.pitch=-0.015&c.fov=56&c.lat=46.58&c.lon=7.96",
+    "#landscape=alpine&seed=10202&crowns=solid&relief=1.2&erosion=1&water=0&snow=1.84&greenery=1&forest=1.04&flowers=0.6&ripples=0.026&haze=1.45&fogHeight=0.117&cloudMode=auto&cloudStorminess=0.1&cloudHeight=2000&contrast=0.08&saturation=0.89&warmth=0.04&bloom=0.55&grain=0.14&vignette=0.25&lighting=golden&bearing=-60&elevation=9&clouds=0.192&fog=0.009&exposure=-0.125&c.x=1.299&c.z=0.75&c.altitude=0.093&c.yaw=-2.21&c.pitch=0.089&c.fov=56&c.lat=46.58&c.lon=7.96",
   ),
   item(
     "fjord-golden",
@@ -33,7 +33,7 @@ export const GALLERY: readonly GalleryItem[] = [
     "dolomites-sunset",
     "Dolomites, sunset",
     "Warm afterglow on pale Dolomite towers above a misty alpine tarn",
-    "#landscape=dolomites&seed=29681&crowns=solid&relief=1.25&erosion=1&water=0&snow=1&greenery=0.9&forest=0.85&flowers=0.4&ripples=0.12&haze=0.82&fogHeight=0.18&cloudMode=auto&cloudStorminess=0.12&cloudHeight=2200&contrast=0.08&saturation=0.9&warmth=-0.03&bloom=0.45&grain=0.14&vignette=0.28&lighting=sunset&bearing=-32&elevation=4&clouds=0.24&fog=0.22&exposure=0&c.x=0&c.z=-1.5&c.altitude=0.2&c.yaw=-0.7854&c.pitch=0.01&c.fov=50&c.lat=46.54&c.lon=12.14",
+    "#landscape=dolomites&seed=29681&crowns=solid&relief=1.25&erosion=1&water=0.068&snow=1.85&greenery=0.9&forest=0.99&flowers=0.4&ripples=0.075&haze=1.04&fogHeight=0.163&cloudMode=auto&cloudStorminess=0.12&cloudHeight=2200&contrast=0.108&saturation=1.06&warmth=-0.09&bloom=0.45&grain=0.14&vignette=0.28&lighting=sunset&bearing=-39&elevation=8&clouds=0.115&fog=0.026&exposure=-0.25&c.x=0&c.z=-1.5&c.altitude=0.172&c.yaw=-0.87&c.pitch=0.082&c.fov=48&c.lat=46.54&c.lon=12.14",
   ),
   item(
     "highlands-storm",

@@ -1,7 +1,7 @@
 import { COMMON, CUBIC_SAMPLE } from "./common";
 
 /**
- * Builds the local 48 km heightfield anchored to the real Earth DEM before
+ * Builds the local heightfield anchored to the real Earth DEM before
  * stream-power erosion: height (km) in R, drainage area of one cell in G.
  * Every procedural feature (ridges, gullies, dunes, fjords, canyons, climate)
  * is evaluated in world-fixed 3D ECEF coordinates so flying and recentering
@@ -191,6 +191,27 @@ vec4 gullies3D(ivec3 baseTile,vec3 fracTile,int cells,vec3 dir3,uint salt){
   return sum;
 }
 
+// Faults run through the whole face, including the walls cut by glacial basins.
+// Break the long crests into progressively smaller ribs down to the height grid.
+float fracturedRelief(ivec3 tile,vec3 position){
+  vec3 bend=vec3(
+    sampleGrad3(tile,position,31,vec3(3,8,2),seed+401u).x,
+    sampleGrad3(tile,position,37,vec3(9,4,7),seed+403u).x,
+    sampleGrad3(tile,position,43,vec3(5,1,6),seed+409u).x
+  );
+  vec3 q=position+bend*.009;
+  float ribs=0.;
+  float width=.52;
+  int cells=19;
+  for(int i=0;i<5;i++){
+    float v=sampleGrad3(tile,q,cells,vec3(9,13,7),seed+421u+uint(i)*19u).x;
+    ribs+=(.145-abs(v))*width;
+    width*=.586;
+    cells*=2;
+  }
+  return ribs;
+}
+
 float duneField3D(ivec3 baseTile,vec3 fracTile){
   vec3 w=vec3(
     sampleGrad3(baseTile,fracTile,6,vec3(4,9,2),seed+17u).x,
@@ -325,7 +346,7 @@ void main(){
   float sharpMid=mix(.32,.20,smoothstep(1.2,1.7,sharpness));
   float spireBoost=pow(sat(h*1.42),1.40)*.64*smoothstep(.25,.60,texelTerrace);
   float alpineSignal=(h-sharpMid)+spireBoost+carved*1.35+clamp(prominence*.42,-.2,.34);
-  float duneSignal=(duneField3D(baseTile,fracPos)-.42);
+  float duneSignal=texelDune>0.?duneField3D(baseTile,fracPos)-.42:0.;
   float duneAmpKm=.34*reliefScale;
   float detailKm=mix(alpineSignal*alpineAmpKm,duneSignal*duneAmpKm,texelDune)*land*dry;
 
@@ -352,6 +373,9 @@ void main(){
   float riverThalweg=riverMask*.022*land;
   float landHeightKm=demElevKm+detailKm-riverThalweg;
 
+  float mountain=mountainShare*land*dry*(1.-texelAridity)*(1.-isArchipelago)*smoothstep(.75,1.65,reliefKm);
+  float ribs=mountain>.001?fracturedRelief(baseTile,fracPos):0.;
+
   // World-fixed glacial valley lake / loch basins in moist mountain ranges (Alps, Highlands, Dolomites)
   // when no mapped Natural Earth lake covers the local patch.
   if(hasValleyLake>.5&&dry>.01&&texelFjord<.1&&texelCanyon<.1&&isArchipelago<.5){
@@ -362,8 +386,12 @@ void main(){
     )*.14;
     vec3 bPos=fracPos+bWarp;
     float bField=sampleGrad3(baseTile,bPos,4,vec3(9,17,23),seed+251u).x;
-    float basinMask=1.-smoothstep(-.22,-.01,bField);
-    float basinU=basinMask*basinMask*(3.-2.*basinMask)*presetBasinStrength;
+    // Tributary ravines carry the rock structure down to the shore. Keep the
+    // talus fan gentle at the water, then expose a steeper headwall above it.
+    float valley=bField+mountain*(ribs*.18+(h-.32)*.095);
+    float basinMask=1.-smoothstep(-.24,-.005,valley);
+    float basinU=basinMask*basinMask*(3.-2.*basinMask);
+    basinU=mix(basinU,1.-pow(1.-basinMask,1.5),mountain)*presetBasinStrength;
     float cirqueRim=smoothstep(-.04,.22,bField)*(1.-smoothstep(.44,.76,bField))*presetBasinStrength;
     float rimLift=cirqueRim*(.16+1.18*h)*reliefScale*max(.68,mountainShare);
     float valleyBed=baseWaterLevelKm-.018-.085*basinU;
@@ -389,7 +417,7 @@ void main(){
     vec3 fPos=fracPos+fWarp;
     float fMain=abs(sampleGrad3(baseTile,fPos,4,vec3(5,13,17),seed+167u).x);
     float fBranch=abs(sampleGrad3(baseTile,fPos,8,vec3(23,3,31),seed+179u).x);
-    float fjordDist=min(fMain,fBranch*1.18+.06);
+    float fjordDist=min(fMain,fBranch*1.18+.06)+ribs*.18*mountain;
     float channelInlet=1.-smoothstep(.13,.29,fjordDist);
     float fjordU=channelInlet*channelInlet*(3.-2.*channelInlet);
     float wallBand=smoothstep(.23,.43,fjordDist)*(1.-smoothstep(.56,.86,fjordDist));
@@ -418,6 +446,14 @@ void main(){
     float canyonProfile=mix(canyonWall,steppedWall,.6);
     float canyonLandMask=smoothstep(.35,.85,realElevKm);
     landHeightKm-=texelCanyon*dry*canyonProfile*1.15*reliefScale*canyonLandMask;
+  }
+
+  // Keep the valley floor and mapped shore intact. Exposed alpine rock fractures
+  // more deeply than the lower, soil-covered shoulders and talus fans.
+  float riseKm=landHeightKm-baseWaterLevelKm;
+  if(mountain>.001&&riseKm>-.05){
+    float exposure=smoothstep(-.05,.32,riseKm)*(.2+.8*smoothstep(.18,1.25,riseKm));
+    landHeightKm+=ribs*mountain*exposure*reliefScale*(1.45+texelTerrace*2.);
   }
 
   // Mapped lake basins slope gently from shallow littoral shelves (1-6 m) down to ~26 m in the lake interior.

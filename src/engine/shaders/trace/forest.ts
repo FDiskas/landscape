@@ -8,7 +8,7 @@ export const FOREST = /* glsl */ `
 vec3 standTint(vec2 xz){
   vec4 n=detailNoise(xz,.38,.45,0.);
   float warm=smoothstep(.54,.76,n.g);
-  float cool=smoothstep(.44,.26,n.b)*(1.-warm);
+  float cool=(1.-smoothstep(.26,.44,n.b))*(1.-warm);
   vec3 tint=mix(vec3(1.),vec3(1.32,1.22,.74),warm*.65);
   return tint*mix(vec3(1.),vec3(.88,.94,.96),cool*.55)*mix(1.,.94,warm);
 }
@@ -31,7 +31,8 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   vec4 midW=planarNoise(wr+(macroW.rg-.5)*.45,.58,.61,0.);
   float glade=smoothstep(.64,.86,midW.b)*.20;
   float woodsField=macroW.g*.56+midW.r*.28+midW.g*.16-glade;
-  float threshold=.80-min(forest,1.45)*.20-slack*6.;
+  float foothill=valleyForest*(1.-smoothstep(.26,.85,ground-waterLevel));
+  float threshold=.80-min(forest,1.45)*(.20+.18*foothill)-slack*6.;
   // Coherent irregular woodland blocks with feathered ecotone edges and clearings (never dark strips or lone lollipops).
   float broad=smoothstep(threshold-.07,threshold+.11,woodsField)*level;
   // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
@@ -41,7 +42,7 @@ float forestCover(vec2 xz,float ground,float upness,float slack){
   if(flank>0.){
     float stands=detailNoise(w,.9,.35,0.).g*.65+detailNoise(w,.3,.52,0.).b*.35;
     // The steeper the face, the sparser the stand: on 40 degrees and more only a few trees hold on.
-    float standEdge=.64-forest*.2-slack*8.+FLANK_SPARSE*(1.-smoothstep(.72,.84,steepness));
+    float standEdge=.64-forest*(.2+.11*foothill)-slack*8.+FLANK_SPARSE*(1.-smoothstep(.72,.84,steepness));
     broad=max(broad,flank*smoothstep(standEdge-.07,standEdge+.09,stands));
   }
   // Lowland hedgerows, roadside avenues, and riparian tree lines reuse macroW/midW with zero extra noise fetches.
@@ -88,9 +89,10 @@ bool drawnAsModel(vec3 foot,vec3 traits){
 
 const float SPRUCE=0., BROADLEAF=1., LARCH=2.;
 
-/** Broadleaf share of the woods: valley floors and lowlands are deciduous, high slopes are conifer. */
+/** Spruce reaches the shore in high alpine basins. Lowland water favours broadleaf trees. */
 float broadleafShare(float ground){
-  return .74*(1.-smoothstep(waterLevel+.08,waterLevel+.55,ground));
+  float alpine=valleyForest*smoothstep(.45,1.15,ground);
+  return mix(.74,.08,alpine)*(1.-smoothstep(waterLevel+.08,waterLevel+.55,ground));
 }
 
 /**
@@ -181,9 +183,9 @@ vec3 treeCanopy(vec3 site,float density){
     if(deadSnag(species,traits)||clearedForCamera(trunk,traits)||drawnAsModel(vec3(trunk.x,site.y,trunk.y),traits))continue;
     // Conifer outline: branch tips reach out unevenly around the trunk, with gaps between whorls.
     float ang=atan(d.y,d.x);
-    float tips=sin(ang*7.+r.x*40.)*q*.16;
-    float whorls=(.5+.5*sin(q*24.+r.y*9.))*q*.05;
-    float conifer=max(pow(1.-q,1.15)*(1.+tips)-whorls,0.)*.82;
+    float tips=sin(ang*7.+r.x*40.+q*14.)*q*.28;
+    float whorls=(.5+.5*sin(q*36.+r.y*9.+tips*8.))*q*.12;
+    float conifer=max(pow(1.-q,1.22)*(1.+tips)-whorls,0.)*.89;
     // Broadleaf outline: broad rounded multi-lobed crown profile (no steep vertical skirt or flat top).
     float bLobes=.92+.14*sin(ang*3.+r.x*31.)+.09*sin(ang*5.+r.y*23.);
     float qb=sat(q/bLobes);

@@ -31,7 +31,7 @@ const GALLERY_HEIGHT = 180;
 const GALLERY_SAMPLES = 6;
 const THUMB_LANDSCAPE: LandscapeId = "alpine";
 const THUMB_LIGHTING: LightingId = "golden";
-const THUMB_CACHE_KEY = "landscape-lab-thumbs-v3";
+const THUMB_CACHE_KEY = "landscape-lab-thumbs-v4";
 
 function loadCachedThumbnails(): Thumbnails {
   try {

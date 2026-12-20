@@ -87,10 +87,13 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin,bool needSoil){
   SceneGaps gaps=SceneGaps(p.y-ground,noPlantSample(1e3),1e3);
 #endif
   if(detailFade(t)<=0.)return gaps;
+  // High above the terrain neither outcrops nor crowns can reach this sample.
+  // Leave clearance for uphill trees before skipping density and detail noise.
+  if(needSoil&&gaps.soil>.11)return gaps;
   vec3 normal=bakedNormal(surfaceAt(p.xz));
   bool nearModels=amongPlantModels(t);
   float mWoods=nearModels?modelledWoods(p,ground,normal.y):0.;
-  bool needCanopy=needSoil&&canopyFade(t)>0.;
+  bool needCanopy=needSoil&&canopyFade(t)>0.&&gaps.soil<=.044;
   float cover=(!needCanopy&&(!nearModels||mWoods<=0.))?0.:forestDensity(p.xz,ground,normal.y);
   Plot plot=Plot(ground,normal,mWoods,cover);
   if(needSoil){

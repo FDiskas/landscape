@@ -1,0 +1,47 @@
+{
+  ".tmp/tree-upgrade/base-solid.glsl": {
+    "runs": [
+      587.9,
+      575.1,
+      591.3
+    ],
+    "medianMs": 587.9,
+    "mslBytes": 651855
+  },
+  ".tmp/tree-upgrade/new-solid.glsl": {
+    "runs": [
+      593.1,
+      564.5,
+      596.7
+    ],
+    "medianMs": 593.1,
+    "mslBytes": 655169
+  },
+  ".tmp/tree-upgrade/base-volume.glsl": {
+    "runs": [
+      625.4,
+      586.6,
+      626.2
+    ],
+    "medianMs": 625.4,
+    "mslBytes": 668179
+  },
+  ".tmp/tree-upgrade/new-volume.glsl": {
+    "runs": [
+      599.6,
+      639.4,
+      612.6
+    ],
+    "medianMs": 612.6,
+    "mslBytes": 673166
+  },
+  ".tmp/tree-upgrade/bake-tree.glsl": {
+    "runs": [
+      87.6,
+      81.7,
+      84.4
+    ],
+    "medianMs": 84.4,
+    "mslBytes": 63677
+  }
+}

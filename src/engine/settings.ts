@@ -614,6 +614,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       greenery: effectiveGreenery,
       greenerySetting: settings.greenery,
       forest: effectiveForest,
+      valleyForest: hasValleyLake ? smoothstep(0.75, 1.65, reliefKm) : 0,
       flowers: land.flowers * settings.flowers * Math.max(biome.greeneryScale, Math.max(0, settings.flowers - 1) * 0.5),
       ripples: settings.ripples,
       reliefScale: settings.relief,

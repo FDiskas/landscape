@@ -6,6 +6,7 @@ import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./catalog";
 import { singleGenusLayers } from "./cloudLayers";
 import {
   areSettingsEqual,
+  DEFAULT_EARTH_LOCATION,
   DEFAULT_SEED,
   defaultSettings,
   isGradeOnlyChange,
@@ -191,6 +192,23 @@ describe("settings change classification", () => {
     expect(isGradeOnlyChange(base, { ...base })).toBe(false);
     expect(isGradeOnlyChange(base, { ...base, haze: base.haze + 0.2 })).toBe(false);
     expect(isGradeOnlyChange(base, { ...base, exposure: base.exposure + 0.2, fog: 1 })).toBe(false);
+  });
+});
+
+describe("valley forest cover", () => {
+  test("mountain lake presets favour woods on the lower slopes", () => {
+    const alps = resolveScene(defaultSettings("alpine"));
+    expect(alps.shading.valleyForest).toBeGreaterThan(0);
+  });
+
+  test("the same location stays open in the meadow preset", () => {
+    const meadow = resolveScene(defaultSettings("meadows"));
+    expect(meadow.shading.valleyForest).toBe(0);
+  });
+
+  test("a flat patch cannot acquire valley woods from the preset alone", () => {
+    const plain = { ...DEFAULT_EARTH_LOCATION, localReliefKm: 0 };
+    expect(resolveScene(defaultSettings("alpine"), plain).shading.valleyForest).toBe(0);
   });
 });
 

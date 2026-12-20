@@ -183,7 +183,7 @@ vec3 evalConifer(vec3 p,int tile){
 
   // Slender feathered spire leader at the top 16% so conifers finish in a crisp organic needle tip.
   float leaderU=sat((q.y-.84)/.155);
-  float leaderR=.016*(1.-leaderU)*(1.+.24*sin(atan(q.z,q.x)*5.+q.y*52.));
+  float leaderR=.024*(1.-leaderU)*(1.+.18*sin(atan(q.z,q.x)*5.+q.y*52.));
   float leader=max(radial-leaderR,max(q.y-.995,.82-q.y));
   best.x=smin(best.x,leader,.010);
   // Conical top envelope ensures crown never forms a flat cap and stays well inside Y_MAX.
@@ -197,6 +197,9 @@ vec3 evalConifer(vec3 p,int tile){
   float thinTip=smoothstep(.48,.90,best.z);
   float holeCut=(n2-mix(.62,.52,spec.airy))*.032*thinTip*smoothstep(-.032,-.004,best.x);
   best.x=max(best.x,holeCut);
+  // Keep the terminal shoot connected after the spray erosion. The atlas
+  // otherwise loses the narrow tip between neighbouring voxels.
+  best.x=smin(best.x,leader,.006);
   best.x*=.95;
 
   // Strict box-edge margin so clamping never smears negative SDF onto atlas boundaries.

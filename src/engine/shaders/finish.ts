@@ -10,7 +10,7 @@ import { ACCUMULATION_CODEC, COMMON } from "./common";
 export const FINISH = /* glsl */ `
 ${COMMON}
 ${ACCUMULATION_CODEC}
-uniform sampler2D image;
+uniform sampler2D image, blueNoiseTex;
 uniform vec2 resolution;
 uniform float sourceHeight;
 uniform float exposure, contrast, saturation, warmth, grain, vignette, bloom;
@@ -31,6 +31,15 @@ vec3 aces(vec3 x){
 }
 vec3 encodeSrgb(vec3 c){
   return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));
+}
+// A bounded, luminance-only local contrast adjustment using the bloom pyramid.
+// Suppress the gain on extreme edges so bright skies don't outline dark ridges.
+vec3 localContrast(vec3 hdr,vec3 neighbourhood){
+  const vec3 luma=vec3(.2126,.7152,.0722);
+  float y=dot(hdr,luma);
+  float mean=dot(neighbourhood,luma);
+  float detail=(y-mean)/(.045+y+mean);
+  return hdr*(1.+.78*detail*(1.-smoothstep(.24,.78,abs(detail))));
 }
 float dither(vec2 p){
   return fract(52.982*fract(dot(p,vec2(.06711056,.00583715))));
@@ -60,20 +69,28 @@ void main(){
   vec3 hdr=accumulated(source.rgb);
   // Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
   // luminance so that it keeps the colour of the light instead of shifting it.
-  vec3 glow=accumulated(textureLod(image,uv,lodBase+2.).rgb)*.3
-           +accumulated(textureLod(image,uv,lodBase+4.).rgb)*.28
+  vec3 nearGlow=accumulated(textureLod(image,uv,lodBase+2.).rgb);
+  vec3 midGlow=accumulated(textureLod(image,uv,lodBase+4.).rgb);
+  hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
+  vec3 glow=nearGlow*.3+midGlow*.28
            +accumulated(textureLod(image,uv,lodBase+6.).rgb)*.24
            +accumulated(textureLod(image,uv,lodBase+8.).rgb)*.18;
   float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
   hdr+=(glow*max(glowLuma-1.2,0.)/max(glowLuma,1e-4)*.14+glow*.02)*bloom;
-  float noise=dither(gl_FragCoord.xy);
+  float noise=texelFetch(blueNoiseTex,ivec2(gl_FragCoord.xy)&127,0).r;
   hdr+=lightShafts(uv,noise,lodBase);
   hdr*=vec3(1.+warmth*.09,1.,1.-warmth*.11);
-  vec3 c=encodeSrgb(aces(hdr*exp2(exposure)*1.58));
+  vec3 exposed=hdr*exp2(exposure)*1.58;
+  // Open the toe without lifting black. Ease into the shoulder to retain
+  // texture in glowing clouds and sunlit snow.
+  float brightness=dot(exposed,vec3(.2126,.7152,.0722));
+  float gain=.76+.54/(1.+brightness*6.);
+  vec3 c=encodeSrgb(aces(exposed*gain));
   c=mix(c,c*c*(3.-2.*c),contrast);
   float luma=dot(c,vec3(.2126,.7152,.0722));
   // Split toning: the preset's colour in the shadows and in the highlights.
-  c*=mix(shadowTint,highlightTint,smoothstep(.08,.75,luma));
+  vec3 tint=mix(shadowTint,highlightTint,smoothstep(.08,.75,luma));
+  c*=mix(tint,vec3(1.),smoothstep(.8,1.,luma));
   luma=dot(c,vec3(.2126,.7152,.0722));
   c=max(mix(vec3(luma),c,saturation),0.);
   vec2 edge=uv-.5;

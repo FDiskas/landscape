@@ -66,8 +66,9 @@ FogColumn fogColumn(vec2 xz,float base,float footprint){
   // The valley's sides, a few km wide: how high they stand tells the shelter, and their slope the upslope flow.
   float sides=textureLod(heightTex,uv,FOG_TERRAIN_MIP).r;
   c.shelter=smoothstep(0.,FOG_SHELTER_KM,sides-base);
-  vec4 bank=planarNoise(q,FOG_BANK_KM,.63,footprint);
-  c.lumps=fogContrast(bank.g*.6+bank.b*.4);
+  // Keep the banks at kilometre scale even on long, grazing rays.
+  vec4 bank=detailNoise(q,FOG_BANK_KM,.63,footprint);
+  c.lumps=smoothstep(.22,.74,bank.g*.72+bank.b*.28);
   float rise=mix(FOG_TOP_LOW,FOG_TOP_HIGH,c.lumps)*mix(.8,FOG_SHELTER_GAIN,c.shelter);
   rise*=1.-burn*(.2+.3*c.land);
   rise*=1.-.25*wind*(1.-c.shelter);
@@ -100,13 +101,16 @@ vec3 fogDensity(vec3 p,float footprint){
   float below=c.top-y;
   float d=0.;
   if(below>-soft){
-    // Billows in all three directions make the top soft and uneven, and keep the inside from being one even cream.
-    vec4 billow=ditheredNoise(vec3(q.x,y,q.y),FOG_BILLOW_KM,footprint);
-    below+=(billow.g-.5)*soft*FOG_BILLOW_LIFT*2.;
+    // Thin folds follow the inversion. Shear them downwind with altitude
+    // so the wisps do not stack in vertical columns.
+    vec2 flow=q+fogWind*(y*2.7+c.lumps*.21);
+    vec4 billow=ditheredNoise(vec3(flow.x,y*5.,flow.y),FOG_BILLOW_KM,footprint);
+    float folds=fogContrast(billow.g*.58+billow.b*.22+c.lumps*.20);
+    below+=(folds*2.-1.)*soft*FOG_BILLOW_LIFT;
     d=smoothstep(0.,soft,below);
     // Densest near the surface and thinner above it, on a fixed scale: Fog top moves the top, not the density.
     d*=mix(FOG_DECAY_FLOOR,1.,exp(-above/FOG_DECAY_KM));
-    d*=mix(.7,1.15,billow.r);
+    d*=mix(.26,1.28,smoothstep(.22,.80,folds));
   }
   if(d>0.){
     float wind=fogWeather.y;
@@ -114,9 +118,9 @@ vec3 fogDensity(vec3 p,float footprint){
     // and the sun opens it over the land first.
     vec2 across=vec2(-fogWind.y,fogWind.x);
     vec2 streak=vec2(dot(q,fogWind)*mix(1.,FOG_STREAK_STRETCH,wind),dot(q,across));
-    float field=fogContrast(planarNoise(streak,FOG_GAP_KM,.27,footprint).g*.7+c.lumps*.3);
+    float field=fogContrast(planarNoise(streak,FOG_GAP_KM,.27,footprint).g*.62+c.lumps*.38);
     float cover=FOG_COVER+.3*fogWeather.w+.15*c.shelter-.45*wind-.35*fogWeather.x*c.land;
-    d*=smoothstep(-.25,.25,field-(1.-cover));
+    d*=smoothstep(-.13,.37,field-(1.-cover));
     d*=1.-FOG_LAND_BURN*fogWeather.x*c.land;
   }
   // Steam: where cold air lies over warmer water, wisps rise off the surface in thin columns.
@@ -166,13 +170,11 @@ vec3 fogHorizonAir(vec3 rd){
  */
 vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   float mu=dot(rd,sunDir);
-  vec3 beam=sunColor*sunVis*(.1+.15*hg(mu,.7)+.04*hg(mu,-.25));
+  vec3 beam=sunColor*sunVis*(.068+.074*hg(mu,.61)+.036*hg(mu,-.25));
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
   vec3 ambient=mix(grey,air,.55)*.5+skyLight*.25+bounce*.25;
   return (beam+ambient*(.55+.45*u))*FOG_LIGHT_SCALE;
 }
-
-float cloudShadow(vec3 p);
 
 /** Extinction (per km) at density 1: the Fog setting is how thick the fog is, which is how far one sees in it. */
 float fogExtinction(){return FOG_EXTINCTION*fog*(FOG_LINEAR_SHARE+(1.-FOG_LINEAR_SHARE)*fog);}
@@ -213,7 +215,7 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
     tBefore=t;gapBefore=gap;
   }
   if(inside<=0.)return vec4(0,0,0,1);
-  float start=fract(lightJitter*7.13+.29);
+  float start=fract(voxelDither.y+.5-blueSequence.y+sequence);
   float extinction=fogExtinction();
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);

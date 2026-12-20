@@ -1,0 +1,10 @@
+{
+  "aerial-check-solid": {
+    "refineMs": 1013,
+    "file": ".tmp/tree-upgrade/base-renders/aerial-check-solid.png"
+  },
+  "aerial-check-volume": {
+    "refineMs": 1189,
+    "file": ".tmp/tree-upgrade/base-renders/aerial-check-volume.png"
+  }
+}

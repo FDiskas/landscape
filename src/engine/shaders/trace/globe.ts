@@ -194,8 +194,8 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit){
   vec3 orbitalAmbient=mix(vec3(.004,.008,.018),skyLight*.26,daylight);
   vec3 ambient=mix(localAmbient,orbitalAmbient,orbitalShare);
 
-  // Unified multi-layer cloud shadow on oceans, continents, and distant terrain.
-  float cloudVis=cloudShadow(p);
+  // Globe hits can be outside the local shadow map.
+  float cloudVis=cloudTransmittance(p,4);
 
   // Treat below-sea-level mapped lakes or open ocean cleanly using global seaLevel.
   bool isSea=elevKm<=seaLevel&&inlandWater<.45;

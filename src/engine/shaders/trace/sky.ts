@@ -89,7 +89,10 @@ vec3 cloudSunAt(float altitudeKm){
 vec3 skyRadiance(vec3 rd,float mu,float coneAngle,out vec3 air){
   float y=rd.y+.035;
   float fall=sqrt(.0009+y*y);
-  vec3 high=mix(zenith,horizon,exp(-9.1*fall));
+  // At grazing sun angles the warm aerosol layer reaches higher into the sky.
+  float twilight=(1.-smoothstep(.02,.38,sunDir.y))*smoothstep(-.15,.04,sunDir.y)*(1.-stars);
+  vec3 high=mix(zenith,horizon,exp(-(9.1-3.1*twilight)*fall));
+  high=mix(high,vec3(dot(high,vec3(.2126,.7152,.0722))),.095*twilight);
   vec3 low=mix(below,horizon,exp(-6.5*fall));
   vec3 color=mix(low,high,smoothstep(-.09,.06,y));
   float a=max(0.,1.-mu);
@@ -187,11 +190,14 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   float baseFloor=max(waterLevel,0.);
   float startY=max(pointAltitudeKm(ro)-baseFloor,0.);
   float endY=max(pointAltitudeKm(ro+rd*t)-baseFloor,0.);
-  float lowLayer=exp(-min(startY,endY)*2.0)*exp(-max(endY-startY,0.)*1.4);
+  // Integrate an exponential layer along the segment. An angle mask alone
+  // leaves a bright stripe across a lake even where the shore is close.
+  float heightSpan=abs(endY-startY)*5.;
+  float lowLayer=exp(-min(startY,endY)*5.)*
+    (heightSpan<.001?1.:(1.-exp(-heightSpan))/heightSpan);
   float nearGroundCam=1.-smoothstep(2.,8.,cameraAltitudeKm);
-  float grazing=(1.-smoothstep(.003,.055,abs(rd.y)))*smoothstep(4.,23.,t)*lowLayer*nearGroundCam;
-  float horizonRim=(1.-smoothstep(.001,.020,abs(rd.y)))*smoothstep(10.,27.,t)*lowLayer*nearGroundCam;
-  float blTau=(grazing*3.8+horizonRim*3.2)*(.65+.35*sat(haze));
+  float grazing=lowLayer*nearGroundCam*(1.-exp(-t*.042));
+  float blTau=grazing*.42*min(haze,2.);
   tauR+=RAYLEIGH*blTau*3.6;
   tauM+=blTau;
   vec3 transmit=exp(-tauR-tauM);
@@ -205,8 +211,8 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
     +sunColor*(hg(dot(rd,sunDir),.76)*SUN_HAZE_GLOW+.005)*sunUp*share*sunClear;
   vec3 scatter=(air*shade*tauR+aerosol*tauM)/max(tauR+tauM,vec3(1e-6));
   // Match the pale misty horizon sky right at the geometric horizon so land dissolves into air with zero dark rim.
-  vec3 horizonAir=mix(air,horizon*(1.-cloudAmbientCut*.36),sat(grazing*.65+horizonRim*.35));
-  float horizonMerge=sat(max(smoothstep(15.,60.,t),max(grazing*.92,horizonRim)));
+  vec3 horizonAir=mix(air,horizon*(1.-cloudAmbientCut*.36),grazing);
+  float horizonMerge=max(smoothstep(15.,60.,t),grazing*.52);
   scatter=mix(scatter,horizonAir,horizonMerge);
   return AirLayer(transmit,scatter*(1.-transmit));
 }

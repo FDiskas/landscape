@@ -89,6 +89,6 @@ describe("treeAtlas dimensions and conservative bounds", () => {
     expect(TREE_Y_SPAN).toBeCloseTo(TREE_Y_MAX - TREE_Y_MIN, 12);
     expect(BROADLEAF_BOX_RADIUS).toBeLessThan(PLANT_BOUNDS_BROADLEAF_REACH);
     expect(CONIFER_BOX_RADIUS).toBeLessThan(BROADLEAF_BOX_RADIUS);
-    expect(TREE_TILE.snag).toBe(TREE_ATLAS_TILES - 1);
+    expect<number>(TREE_TILE.snag).toBe(TREE_ATLAS_TILES - 1);
   });
 });

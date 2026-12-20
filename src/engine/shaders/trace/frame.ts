@@ -1,3 +1,6 @@
+import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
+import { BLOCK_SIZE } from "../refinement";
+
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
 // ---------------------------------------------------------------- frame
@@ -134,9 +137,9 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
 }
 
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
-  if(cameraAltitudeKm>=28.)return renderOrbitalView(ro,rd,jitter);
+  if(cameraAltitudeKm>=${ORBITAL_SKIP_BAKE_KM}.)return renderOrbitalView(ro,rd,jitter);
   vec4 local=renderLocalView(ro,rd,jitter);
-  float globeBlend=smoothstep(12.,28.,cameraAltitudeKm);
+  float globeBlend=smoothstep(12.,${ORBITAL_SKIP_BAKE_KM}.,cameraAltitudeKm);
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
 }
@@ -158,7 +161,14 @@ float blueNoise(ivec2 pixel,ivec2 shift){
   return (texelFetch(blueNoiseTex,q,0).r*255.+.5)/256.;
 }
 
+uniform sampler2D refinementTex;
+uniform bool adaptive;
 void main(){
+  ivec2 pixel=ivec2(gl_FragCoord.xy);
+  if(adaptive&&texelFetch(refinementTex,pixel/${BLOCK_SIZE},0).r<.5){
+    frag=texelFetch(history,pixel,0);
+    return;
+  }
   // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
   pixelAngle=2.*tanHalfFov/resolution.y;
   vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
@@ -166,12 +176,11 @@ void main(){
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);
-  ivec2 pixel=ivec2(gl_FragCoord.xy);
   voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
   lightJitter=fract(noise.x*13.7+noise.y);
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
-  vec4 previous=texelFetch(history,ivec2(gl_FragCoord.xy),0);
+  vec4 previous=texelFetch(history,pixel,0);
   previous.rgb=accumulated(previous.rgb);
   vec4 average=mix(result,previous,blend);
   if(accumQuantized>0.){

@@ -19,15 +19,18 @@ vec2 rockBeds(vec2 xz,float ground,float fp){
 
 vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
   vec4 coarse=solidNoise(p,.6,fp);
-  vec4 fine=solidNoise(p,.07,fp);
+  vec4 fine=solidNoise(p,.052,fp*.45);
   vec4 grain=solidNoise(p,.006,fp);
   // Water stains run down the faces: noise squashed along the vertical.
-  float stain=solidNoise(p*vec3(1,.2,1),.09,fp).g;
-  float tone=coarse.r*.45+fine.g*.35+grain.b*.2;
-  vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.3,.85,tone))*rockTint;
-  rock*=mix(.7,1.25,beds.y);
+  vec3 jointCoord=p*vec3(1,.18,1)+vec3(p.y*.08,0.,p.y*.05);
+  vec4 joints=solidNoise(jointCoord,.16,fp*.55);
+  float seam=abs(joints.g-.46+(fine.b-.47)*.22);
+  float fracture=(1.-smoothstep(.006,.041,seam))*(1.-smoothstep(.003,.016,fp));
+  float tone=coarse.g*.26+joints.b*.26+fine.g*.36+grain.b*.12;
+  vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.28,.65,tone))*rockTint;
+  rock*=mix(.76,1.18,beds.y);
   rock=mix(rock,rock*vec3(1.12,1.,.84),smoothstep(.55,.8,coarse.b)*.6);
-  rock*=1.-.4*smoothstep(.55,.8,stain);
+  rock*=1.-.44*smoothstep(.47,.71,joints.g)-.36*fracture;
   // Crusts of lichen on the lower, damper rock.
   float lichen=smoothstep(.6,.8,fine.a)*(1.-smoothstep(treeLine,treeLine+.4,p.y));
   rock=mix(rock,vec3(.16,.15,.085),lichen*.45);
@@ -88,8 +91,38 @@ vec4 noiseBump(vec3 p,vec3 n,float fp,float tile,float amp){
   return vec4(normalize(n-slope),cavity);
 }
 
-// Joints in rock run mostly vertical, so the relief is stretched along the fall line.
-vec4 rockBump(vec3 p,vec3 n,float fp){return noiseBump(p*vec3(1,.4,1),n,fp,.25,.13);}
+// A pair of tilted fracture planes. Fold the distance to the joint to leave a
+// sharp, shaded crack between slabs instead of rounded bumps on a steep face.
+float slabHeight(vec3 q,float lod){
+  vec4 v=textureLod(noiseTex,q,lod);
+  return abs(v.g-.46+.22*(v.b-.48));
+}
+vec4 rockBump(vec3 p,vec3 n,float fp){
+  vec3 across=n.y>.9999?vec3(1,0,0):normalize(vec3(-n.z,0.,n.x));
+  vec3 along=cross(across,n);
+  vec3 gradient=vec3(0);
+  float cavity=0.;
+  float tile=.173;
+  float amplitude=.126;
+  for(int i=0;i<4;i++){
+    float keep=1.-smoothstep(.045,.15,fp/tile);
+    if(keep<.01)break;
+    float tilt=i%2==0?.23:-.42;
+    mat3 fault=mat3(1.,.04,0.,tilt,.32,-tilt*.57,0.,.09,1.);
+    vec3 q=fault*p/tile;
+    q+=.34*sin(q.zxy*.8+float(i));
+    float stepSize=max(1./VOLUME_TEXELS,fp*.52/tile);
+    float lod=log2(stepSize*VOLUME_TEXELS);
+    float h=slabHeight(q,lod);
+    float da=slabHeight(q+fault*across*stepSize,lod)-h;
+    float db=slabHeight(q+fault*along*stepSize,lod)-h;
+    gradient+=(da*across+db*along)*keep*amplitude/stepSize;
+    cavity+=clamp((h-.12)*1.4,-.14,.095)*keep;
+    tile*=.31;
+    amplitude*=.76;
+  }
+  return vec4(normalize(n-gradient),cavity);
+}
 
 // Foliage clumps a few metres across, deep enough to self-shade.
 vec4 foliageBump(vec3 p,vec3 n,float fp){return noiseBump(p,n,fp,.022,.35);}

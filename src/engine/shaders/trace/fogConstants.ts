@@ -19,7 +19,7 @@ const float FOG_SOFT_KM=.06, FOG_SOFT_BURNT_GAIN=2., FOG_SOFT_MAX_SHARE=.6;
 // Density falls with height above the surface over this scale (km) to this share of its value at the surface.
 const float FOG_DECAY_KM=.2, FOG_DECAY_FLOOR=.5;
 // Noise scales (km): the lumps of the top, the billows that make it soft and uneven, the gaps.
-const float FOG_BANK_KM=3.1, FOG_BILLOW_KM=.55, FOG_GAP_KM=2.2;
+const float FOG_BANK_KM=10.4, FOG_BILLOW_KM=2.35, FOG_GAP_KM=6.5;
 // How far (share of the soft top's depth) a billow lifts or sinks the top.
 const float FOG_BILLOW_LIFT=.7;
 // Share of the plan the fog covers in still, mild weather; how much a strong wind draws its gaps out along itself.
@@ -38,7 +38,7 @@ const float FOG_BREATH=.12;
 const int FOG_SCOUTS=6, FOG_STEPS=20, FOG_STEPS_MOTION=14;
 const float FOG_SCOUT_PAD=.15;
 // Share of a step's length that the fog's noise is filtered over.
-const float FOG_STEP_FILTER=.5;
+const float FOG_STEP_FILTER=.24;
 const float FOG_FAR=40.;
 // The sun's path down through the fog to a point: the lowest sun slope it is taken at, its longest length (km),
 // and the share of the point's own density the fog above it has on average.

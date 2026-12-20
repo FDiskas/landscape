@@ -20,13 +20,20 @@ import { WEATHER } from "./trace/weather";
 import { SKY } from "./trace/sky";
 import { CLOUDS } from "./trace/clouds";
 import { FOG } from "./trace/fog";
-import { CLOUD_SHADE } from "./trace/cloudShade";
+import { BAKE_CLOUD_SHADOW, CLOUD_SHADE, LOCAL_CLOUD_SHADOW } from "./trace/cloudShade";
 import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
+
+const SHARED = [
+  COMMON, ACCUMULATION_CODEC, CUBIC_SAMPLE, UNIFORMS, LAND_CONSTANTS,
+  AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, GROUND,
+].join("");
+const ATMOSPHERE = [WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
+export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
 
 /**
  * Camera pass. Marches the baked heightfield (with near-field rock ledges,
@@ -40,16 +47,7 @@ import { FRAME } from "./trace/frame";
  * GLSL needs a name declared before its use, so the chunks stay in this order.
  */
 const TRACE = [
-  COMMON,
-  ACCUMULATION_CODEC,
-  CUBIC_SAMPLE,
-  UNIFORMS,
-  LAND_CONSTANTS,
-  AIR_CONSTANTS,
-  FOG_CONSTANTS,
-  CLOUD_CONSTANTS,
-  NOISE,
-  GROUND,
+  SHARED,
   LAND_COVER,
   FOREST,
   GROUND_DETAIL,
@@ -59,11 +57,9 @@ const TRACE = [
   FOLIAGE_VIEW,
   PLANT_PROBE,
   MARCH,
-  WEATHER,
-  SKY,
-  CLOUDS,
+  ATMOSPHERE,
+  LOCAL_CLOUD_SHADOW,
   FOG,
-  CLOUD_SHADE,
   SURFACE_SHADING,
   MEADOW,
   TERRAIN_SHADING,

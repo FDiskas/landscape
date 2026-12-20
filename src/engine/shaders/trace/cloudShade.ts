@@ -25,24 +25,15 @@ float sunShadow(float shadow){return mix(shadow,1.,cloudSunDiffusion);}
 float cloudShadowDensity(vec3 p,float altKm,float fp,OrbitalWeather ow){
   vec3 ecefHere=pointEcef(p);
   LowBodySample body=cloudBody(p,ecefHere,altKm,fp,ow);
-  if(body.density<=0.)return 0.;
-  float billowKeep=1.-smoothstep(CLOUD_BILLOW_FADE_NEAR,CLOUD_BILLOW_FADE_FAR,fp);
-  float eroded=body.density;
-  if(billowKeep>.02&&body.rough>.12){
-    float scl=body.detailScale;
-    vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(normalize(ecefHere+ow.swirlOffset),altKm-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl);
-    vec4 b=textureLod(noiseTex,bCoord,log2(max(fp*VOLUME_TEXELS/(CLOUD_BILLOW_KM*scl),1.)));
-    float billow=b.g*.625+b.b*.25+b.a*.125;
-    float edge=1.-smoothstep(0.,.6,body.density);
-    eroded-=CLOUD_EDGE_ERODE*edge*sat((.62-billow)*2.4)*body.rough*billowKeep;
-  }
-  return sat(remap(eroded,.12,.88,0.,1.))*body.extScale;
+  // The shadow footprint exceeds the billow fade distance. Only the
+  // filtered body contributes at this scale.
+  return sat(remap(body.density,.12,.88,0.,1.))*body.extScale;
 }
 
 /**
  * Share of the sun's beam the three cloud bands let through to world point p (1 = sunlit, ~0.06 = deep storm shade).
  */
-float cloudShadow(vec3 p){
+float cloudTransmittance(vec3 p,int samples){
   if(cloudGlobalCover<=.004)return 1.;
   vec3 u=normalize(p-EARTH_CENTER);
   float sunElev=mix(sunDir.y,dot(u,sunDir),smoothstep(18.,80.,cameraAltitudeKm));
@@ -54,18 +45,43 @@ float cloudShadow(vec3 p){
   if(pAlt>=cloudTop)return vis;
 
   float thick=max(cloudTop-cloudBase,.25);
-  float tRef=max(cloudBase+thick*.35-pAlt,0.)/max(sunElev,.14);
+  float startAlt=max(pAlt,cloudBase);
+  float remaining=max(cloudTop-startAlt,0.);
+  float slope=max(sunElev,.01);
+  // Solve the spherical altitude increment without subtracting nearly equal roots.
+  float reach=2.*remaining/(slope+sqrt(slope*slope+2.*remaining/EARTH_RADIUS));
+  float tRef=reach*.35+max(cloudBase-pAlt,0.)/slope;
   OrbitalWeather ow=sampleOrbitalWeather(pointEcef(p+sunDir*tRef));
 
   float fp=max(CLOUD_SHADOW_FOOTPRINT_KM,cameraAltitudeKm*.012);
   bool fastOrbit=cameraAltitudeKm>25.;
   float d=0.;
-  for(int i=0;i<2;i++){
-    float frac=i==0?.24:.64;
-    float targetAlt=cloudBase+thick*frac;
-    float t=(targetAlt-pAlt)/max(sunElev,.12);
-    if(t>0.)d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp,ow);
+  // Integrate the remaining column continuously as a slope enters the cloud.
+  for(int i=0;i<samples;i++){
+    float targetAlt=startAlt+remaining*(float(i)+.5)/float(samples);
+    float delta=max(targetAlt-pAlt,0.);
+    float t=2.*delta/(slope+sqrt(slope*slope+2.*delta/EARTH_RADIUS));
+    d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp,ow);
   }
+  d*=remaining/thick*(2./float(samples));
   return vis*mix(fastOrbit?.28:.06,1.,exp(-d*3.4));
+}
+`;
+
+/** Project weather onto the actual heightfield, including raised water levels. */
+export const BAKE_CLOUD_SHADOW = /* glsl */ `
+void main(){
+  vec2 xz=(gl_FragCoord.xy/resolution-.5)*tileSize;
+  float y=max(baseHeight(xz),waterLevel)-earthDrop(length(xz));
+  float transmission=cloudTransmittance(vec3(xz.x,y,xz.y),16);
+  frag=vec4(transmission,0.,0.,1.);
+}
+`;
+
+export const LOCAL_CLOUD_SHADOW = /* glsl */ `
+uniform sampler2D cloudShadowTex;
+float cloudShadow(vec3 p){
+  if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
+  return textureLod(cloudShadowTex,p.xz/tileSize+.5,0.).r;
 }
 `;

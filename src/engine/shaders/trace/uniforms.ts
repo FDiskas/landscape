@@ -27,7 +27,7 @@ uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
 uniform vec3 waterAbsorb, waterScatter, rockTint, desertSand;
-uniform float aridity, duneStrength, wetland, glacier;
+uniform float aridity, duneStrength, wetland, glacier, valleyForest;
 // Unified 10-layer cloud system uniforms:
 // Aggregate bounds & global sky darkening.
 uniform float cloudGlobalCover, cloudBase, cloudTop;

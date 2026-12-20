@@ -6,6 +6,7 @@ import {
   GpuAllocationError,
   type RenderTexture,
 } from "./gl";
+import { BLOCK_SIZE } from "./shaders/refinement";
 
 export interface AccumulationTarget {
   readonly width: number;
@@ -14,6 +15,7 @@ export interface AccumulationTarget {
   readonly framebuffers: readonly [WebGLFramebuffer, WebGLFramebuffer];
   /** Reserved up front by `createStill`, so a long render cannot fail at its last step. */
   readonly readback?: RenderTexture;
+  readonly refinement?: RenderTexture;
   samples: number;
 }
 
@@ -24,7 +26,24 @@ export class AccumulationTargets {
     private readonly capabilities: GpuCapabilities,
   ) {}
 
-  create(width: number, height: number): AccumulationTarget {
+  createPreview(width: number, height: number): AccumulationTarget {
+    const target = this.create(width, height);
+    if (this.capabilities.accumulation === "rgba8") return target;
+    try {
+      const texture = createTexture2D(this.gl, {
+        internalFormat: this.gl.R8,
+        width: Math.ceil(width / BLOCK_SIZE),
+        height: Math.ceil(height / BLOCK_SIZE),
+      });
+      return { ...target, refinement: { texture, framebuffer: this.framebufferOrDispose(texture) } };
+    } catch (problem) {
+      if (problem instanceof GpuAllocationError) return target;
+      this.dispose(target);
+      throw problem;
+    }
+  }
+
+  private create(width: number, height: number): AccumulationTarget {
     const gl = this.gl;
     const textures: WebGLTexture[] = [];
     try {
@@ -71,6 +90,7 @@ export class AccumulationTargets {
     for (const texture of target.textures) this.gl.deleteTexture(texture);
     for (const framebuffer of target.framebuffers) this.gl.deleteFramebuffer(framebuffer);
     if (target.readback) deleteRenderTexture(this.gl, target.readback);
+    if (target.refinement) deleteRenderTexture(this.gl, target.refinement);
   }
 
   private framebufferOrDispose(texture: WebGLTexture): WebGLFramebuffer {
