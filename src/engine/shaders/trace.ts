@@ -20,8 +20,9 @@ import { MARCH } from "./trace/march";
 import { WEATHER } from "./trace/weather";
 import { SKY } from "./trace/sky";
 import { CLOUDS } from "./trace/clouds";
+import { PRECIPITATION } from "./trace/precipitation";
 import { FOG } from "./trace/fog";
-import { BAKE_CLOUD_SHADOW, CLOUD_SHADE, LOCAL_CLOUD_SHADOW } from "./trace/cloudShade";
+import { BAKE_CLOUD_SHADOW, CLOUD_SHADE } from "./trace/cloudShade";
 import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
@@ -63,7 +64,7 @@ const TRACE = [
   WAVES, WATER_GEOMETRY,
   MARCH,
   ATMOSPHERE,
-  LOCAL_CLOUD_SHADOW,
+  PRECIPITATION,
   FOG,
   SURFACE_SHADING,
   MEADOW,

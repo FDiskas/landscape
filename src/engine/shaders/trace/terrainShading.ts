@@ -23,7 +23,7 @@ struct Hillside{float lush;float rock;float cavity;vec2 slope;};
  * patches. Each scale fades with the pixel footprint to its mean, so nothing shimmers or repeats.
  */
 Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool relief,vec2 fall){
-  vec4 broadPatch=planarNoise(xz,.55,.47,fp);
+  vec4 broadPatch=detailNoise(xz,.55,.47,fp);
   vec4 pocket=detailNoise(xz,.11,.65,fp);
   float resolvedPockets=resolvedAt(fp,.11);
   float hollow=sat(drainage*1.5-convex*.8);
@@ -37,10 +37,10 @@ Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool
   h.cavity=(pocket.g-.47)*resolvedPockets*(.25+.75*hilly);
   h.slope=vec2(0);
   if(relief){
-    h.slope=(reliefSlope(xz,.45,.53,fp,.09)+reliefSlope(xz,.11,.59,fp,.065)+reliefSlope(xz,.028,.69,fp,.045))*(.34+.66*hilly);
+    h.slope=(reliefSlope(xz,.45,.53,fp,.09)+reliefSlope(xz,.11,.59,fp,.065)+reliefSlope(xz,.028,.69,fp,.045))*(.28+.46*hilly);
     // Ribs follow the fall line. Project the gradient, since rotating world
     // coordinates by a varying normal would stretch the texture around bends.
-    h.slope-=fall*dot(h.slope,fall)*.72*hilly;
+    h.slope-=fall*dot(h.slope,fall)*.51*hilly;
   }
   return h;
 }
@@ -67,7 +67,8 @@ vec3 forestFloor(vec2 xz,float fp,vec4 fine,float woods){
 }
 
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
-vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants){
+vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants,out Reflection ray){
+  ray=noReflection();
   if(plants.struck)return shadeVegetation(p,rd,plotAt(p.xz,footprintDistance),plants);
   float plantShade=plants.shade;
   vec2 xz=p.xz;
@@ -158,7 +159,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec2 beds=rockBeds(xz,ground,fp);
   vec3 rock=rockAlbedo(p,fp,drainage,beds)*clamp(1.+bump.w*.95,.52,1.15);
   // The riser of each bed is shaded by the overhang of the one above.
-  rock*=mix(.91,1.,smoothstep(0.,.25,beds.x));
+  rock*=mix(.97,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
   // Arid deserts warm exposed strata and mantle gentle slopes with wind-rippled desert sand.
@@ -166,7 +167,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     float ripple=detailNoise(xz*vec2(1.,3.5),.018,.53,fp).g;
     vec3 duneCol=desertSand*(.86+.26*fine.g+.10*(ripple-.5));
     // Sedimentary red-rock banding in canyons (Grand Canyon) contrasts warm ochre and terracotta layers.
-    float bandTone=.82+.34*sin(ground*48.+beds.y*4.);
+    float bandTone=.97+.55*(beds.y-.5)+.22*(fine.g-.48);
     vec3 canyonRock=mix(rock,desertSand*bandTone*.92,aridity*.72);
     rock=mix(canyonRock,duneCol,sandMantle);
   }
@@ -267,10 +268,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     beach=mix(beach,vec3(.232,.211,.167)*(.39+.92*shoal.g+.46*shoal.a),bar);
     // The strand line: dark wrack along a contour of the tide, and now and then a bleached log.
     float tide=exp(-pow(abs(shoreRel-.0015-shoreWide*.004)/.00045,2.));
-    float wrack=tide*(1.-smoothstep(0.,.03,abs(planarNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
+    float wrack=tide*(1.-smoothstep(0.,.03,abs(detailNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
     beach=mix(beach,vec3(.11,.09,.065),wrack*.5);
-    float driftwood=tide*(1.-smoothstep(0.,.012,abs(planarNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
-      *smoothstep(.55,.66,planarNoise(xz,.14,.87,fp).b);
+    float driftwood=tide*(1.-smoothstep(0.,.012,abs(detailNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
+      *smoothstep(.55,.66,detailNoise(xz,.14,.87,fp).b);
     beach=mix(beach,vec3(.26,.23,.19)*(.8+.4*grain.g),driftwood);
     // Wet sand is dark and slick.
     beach*=mix(vec3(.66,.62,.56),vec3(.88,.76,.61),isOcean);
@@ -292,8 +293,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 needles=foliageColour(SPRUCE,fine.g);
   // Where tree crowns cover only a few pixels, retain the understory
   // and shadowed canopy texture between individual trees.
-  float groveFloor=smoothstep(.00063,.0024,fp)*smoothstep(.1,.75,woods);
-  float distantWoods=woods*(1.-cFade*(1.-.77*groveFloor));
+  float groveFloor=smoothstep(.00016,.00106,fp)*smoothstep(.1,.71,woods);
+  float distantWoods=woods*(1.-cFade*(1.-.89*groveFloor));
   vec3 woodsColour=needles;
   float woodsAo=.82;
   if(distantWoods>.01){
@@ -338,15 +339,15 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     float edgeRim=smoothstep(.04,.35,distantWoods)*(1.-smoothstep(.35,.78,distantWoods));
     woodsColour=mix(woodsColour,vec3(.062,.082,.034),edgeRim*.42);
     float openings=smoothstep(.27,.64,broad.b*.35+fine.g*.65);
-    woodsColour*=(.45+1.01*clump)*(1.+sunRelief*.67)*standTint(xz)*mix(.72,1.32,openings);
+    woodsColour*=(.54+.83*clump)*(1.+sunRelief*.49)*standTint(xz)*mix(.72,1.32,openings);
     vec3 canopyTint=mix(vec3(.91,.97,.86),vec3(1.41,1.32,.82),openings);
-    woodsColour*=mix(vec3(1.),canopyTint,altitude);
+    woodsColour*=mix(vec3(1.),canopyTint,.52*altitude);
     woodsAo*=mix(.90,.74+.42*clump+sunRelief*.16,crownResolve);
   }
   albedo=mix(albedo,woodsColour,distantWoods);
   ao*=mix(1.,woodsAo,distantWoods);
   // Light pools between the trunks: the floor under the crowns is darker, and cooler, since only the sky's blue reaches it.
-  float floorShade=understorey*(1.-distantWoods);
+  float floorShade=understorey*(1.-distantWoods)*(1.+.14*cFade);
   float occlusion=ao*mix(1.,FLOOR_SHADE,floorShade);
   // Snow thins to a dirty edge; permanent glaciers keep a crisp pale-blue firn tint above snow line.
   float thin=1.-smoothstep(.35,.95,snowCover);
@@ -355,14 +356,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   snowColour*=clamp(1.+hill.cavity*.37+convex*.06,.84,1.08);
   albedo=mix(albedo,snowColour,snowCover*(1.-distantWoods*.7));
 
-  float cover=canopySun(p);
+  float cover=cloudShadow(p);
   float sunVis=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover;
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
   // A low cloud deck spreads the horizon light over the exposed floodplain.
   float skyView=cloudSunDiffusion*smoothstep(.62,1.,nBase.y)*sat(ao);
   sky+=horizon*(.38*skyView)*(1.-.7*floorShade);
-  float marineFill=isOcean*(1.-smoothstep(.015,.096,rel))*(1.-smoothstep(21.,38.,windSpeed));
-  sky+=sunColor*max(.0,sunDir.y)*(1.-cover)*marineFill*.31;
+
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
   sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);
@@ -384,6 +384,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
     +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
+  // Diffuse light scattered from the upper canopy into the lower leaves.
+  light+=sunColor*max(.0,sunDir.y)*cover*groveFloor*.085*(1.-plantShade);
   vec3 color=albedo*light+albedo*sunColor*backlit*grassCover*.35*(1.-snowCover);
   // Light that enters snow and scatters out: red is absorbed first, so it comes back blue-white,
   // and it fills the shade side of drifts and the rims of sunlit peaks.
@@ -394,6 +396,19 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Glitter: the specular lobe breaks into crystals that catch the sun one by one.
   float glint=smoothstep(.55,.9,solidNoise(p,.0035,fp).g);
   color+=sunColor*sunVis*snowCover*pow(max(dot(n,hv),0.),48.)*.18*(.45+1.4*glint);
+  // Bare rock and sand darken as pores fill. Smooth films in hollows
+  // also carry a reflected view of the opposite shore and the sky.
+  float rain=rainAt(xz)*smoothstep(.18,.67,fine.g+.32*(fine.a-.48));
+  float wet=max(rain,max(splash*.82,shoreWet))*sat(1.-grassCover*.89)*(1.-snowCover)*(1.-woods);
+  if(wet>.01){
+    float facing=sat(dot(n,-rd));
+    float specular=wet*(.024+.83*pow(1.-facing,5.));
+    float rough=mix(.19,.035,wet*smoothstep(.71,.99,n.y));
+    float gloss=2./(rough*rough);
+    float flash=pow(sat(dot(n,hv)),gloss)*(gloss+2.)*.022;
+    color=color*(1.-.23*wet-specular*.65)+sunColor*sunVis*specular*flash;
+    ray=Reflection(reflect(rd,n),vec3(specular),rough);
+  }
   return color;
 }
 `;

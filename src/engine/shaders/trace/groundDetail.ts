@@ -119,11 +119,11 @@ float boulderHeight(vec2 xz,float ground,float upness,float fp){
 
 /** Position within the rock bed (fract) for the ground height: beds are tilted and warped. */
 float bedCoordinate(vec2 xz,float ground){
-  float warp=planarNoise(xz,.8,.9,0.).r;
+  float warp=detailNoise(xz,.53,.9,0.).g;
   // Beds follow the height smoothed over several texels (the heightmap's second mip, cubic): the raw height holds
   // texel-scale ripple that an 11 m sawtooth turns into regular bricks with a joint at every texel.
   float bed=cubicSampleLod(heightTex,xz/tileSize,BED_MIP).r;
-  return (bed+dot(xz,vec2(.11,-.06))+(warp-.5)*.05)/STRATA_KM;
+  return (bed+dot(xz,vec2(.11,-.06))+(warp-.48)*.092)/STRATA_KM;
 }
 
 /**
@@ -146,7 +146,7 @@ float rockLedges(vec2 xz,float ground,float upness){
   if(steep<=0.)return 0.;
   float s=bedCoordinate(xz,ground);
   float f=fract(s);
-  return (smoothstep(.78,1.,f)-f)*STRATA_KM*.21*steep*bedResistance(xz,floor(s));
+  return (smoothstep(.78,1.,f)-f)*STRATA_KM*.11*steep*bedResistance(xz,floor(s));
 }
 
 /** Relief of bare ground below the heightfield texel: outcrops, ledges, hummocks and boulders. */

@@ -13,7 +13,7 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
   // follow the curved lip and fall into the first trough.
   float age=sat((arc.x+.62)/3.72);
   float flight=1.06+age*(2.34-3.53*age);
-  float spread=.12+.48*age;
+  float spread=.20+.58*age;
   float fan=exp(-abs(arc.y-flight)/spread)*smoothstep(.0,.14,age)*(1.-smoothstep(.22,1.,age));
   float sheet=exp(-abs(length(arc)-1.12)*8.)*smoothstep(-.75,.28,arc.x)*smoothstep(-.98,.12,arc.y);
   float mist=(1.18*fan+.59*sheet)*smoothstep(.16,1.06,radius)*sat(windSpeed*.041);
@@ -25,7 +25,7 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
   vec4 wind=solidNoise(axis,.021,fp);
   float billow=solidNoise(axis+.0014*wind.gba,.0048,fp).b;
   float torn=smoothstep(.22,.71,.46*wind.g+.54*billow);
-  float tau=mist*(.069+.71*torn)*min(1.1,stepKm*1000./radius);
+  float tau=mist*(.068+.86*torn)*min(1.1,stepKm*1000./radius);
   float opacity=(1.-spray)*(1.-exp(-tau));
   spray+=opacity;
   sprayPoint=mix(sprayPoint,p,opacity/max(spray,.00001));
@@ -40,7 +40,7 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
  * sampled at one place only: the same loop marches, bisects a bracketed hit,
  * then probes the plants.
  */
-float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
+float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
   plants=noPlants();
   wet=false;spray=0.;sprayPoint=vec3(0);
   float top=maxHeight+TREE_HEIGHT*1.6+.03;
@@ -101,7 +101,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,out PlantProbe plants
       continue;
     }
     float gap=min(gaps.soil,plantSurface(gaps));
-    float surface=pFlat.y-gaps.level;
+    float surface=secondary?1e9:pFlat.y-gaps.level;
     bool displaced=cameraAltitudeKm<.48&&s<WAVE_LIMIT_KM&&surface<.055&&surface<gaps.soil+.002;
     if(displaced){
       vec4 section=breakerAt(p.xz);
@@ -123,7 +123,16 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,out PlantProbe plants
     if(bisections>0){
       if(gap<0.)hi=s;else lo=s;
       if(--bisections>0)continue;
-      if(wet)return hi;
+      if(wet){
+        // A bank can cast across the channel. Start the same sun probe
+        // used on land, skipping only the plant normal taps.
+        if(!amongPlantModels(hi)||sunDir.y<=0.||maxHeight<=waterLevel)return hi;
+        probe=NORMAL_TAPS+1;
+#ifdef FOLIAGE_VOLUME
+        plants.sunFrom=ro+rd*hi;
+#endif
+        continue;
+      }
 #ifndef FOLIAGE_VOLUME
       if(!amongPlantModels(hi))return hi;
       probe=0;

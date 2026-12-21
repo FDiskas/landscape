@@ -97,30 +97,35 @@ vec3 solarDisc(vec3 rd,float sunSeen){
   return orbitalSunColor()*(40.*coverage*beam);
 }
 
-// The ragged lower edge of a rain squall is closer than the cloud base.
-// Project falling rain through the same moving layer for the sky, distant
-// haze and rough reflections. Low-angle light leaks through thinner veils.
+uniform sampler2D cloudShadowTex;
+
+// Horizontal displacement per kilometre of fall, shared by the rain
+// source at cloud base and the slant of the shaft below it.
+vec2 rainDrift(){
+  vec2 wind=cloudNsGeom.yz*cloudNs.x+cloudCbGeom.yz*cloudCb.x;
+  return wind*(.19+.016*min(windSpeed,28.))/max(.001,cloudNs.x+cloudCb.x);
+}
+float rainAt(vec2 xz){
+  if(max(cloudNs.x,cloudCb.x)<=.004)return 0.;
+  return textureLod(cloudShadowTex,xz/tileSize+.5,0.).g;
+}
+float cloudShadow(vec3 p){
+  if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
+  return textureLod(cloudShadowTex,p.xz/tileSize+.5,0.).r;
+}
+// Follow the light down to its footprint before looking up the shadow.
+float cloudBeam(vec3 p){
+  if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
+  float height=pointAltitudeKm(p);
+  float floorKm=max(waterAt(p.xz),baseHeight(p.xz));
+  vec3 foot=p-sunDir*(max(0.,height-floorKm)/sunDir.y);
+  float visibility=cloudShadow(foot);
+  float top=max(cloudTop,cloudBase+.5);
+  return mix(visibility,1.,smoothstep(top,top+1.,height));
+}
 float squallStrength(){
   return isOcean*smoothstep(16.,36.,windSpeed)*smoothstep(.42,.85,cloudGlobalCover)
     *(1.-smoothstep(.06,.68,cameraAltitudeKm));
-}
-vec3 squallLight(vec3 rd,float footprint){
-  vec3 direction=normalize(vec3(rd.x,rd.y*1.19,rd.z));
-  vec3 q=direction*1.9+vec3(eye.x,0.,eye.z)*.18-vec3(cloudShift.x,.0,cloudShift.y)*.18;
-  vec3 roll=solidNoise(q,4.7,footprint).gba-.48;
-  q+=roll*.14;
-  float column=.72*solidNoise(q,4.1,footprint).g+.22*solidNoise(q,1.84,footprint).g
-              +.06*solidNoise(q,.44,footprint).b;
-  float rain=smoothstep(.12,.74,column-.42*rd.y+.06*roll.x);
-  float veil=smoothstep(.12,.81,column+1.32*rd.y+.25*roll.y);
-  float opening=pow(sat(dot(rd,sunDir)*.5+.5),7.)*(1.-.73*rain)*(1.-.91*veil);
-  float scud=smoothstep(.31,.69,solidNoise(q+roll*.23,.78,footprint).g);
-  vec3 wisps=q*vec3(1.,1.4,1.)+roll*.037;
-  float silver=solidNoise(wisps,.28,footprint).g*.67+solidNoise(wisps,.087,footprint).b*.33;
-  scud=sat(scud+.43*(silver-.48));
-  opening*=.41+.19*scud;
-  vec3 slate=mix(horizon*vec3(.69,.75,.81),zenith*1.4,sat(veil*.9+rain*.37));
-  return slate*(.66+.21*scud)+sunColor*vec3(1.,.83,.66)*(.51*opening+.032*rain*opening);
 }
 
 /** Diffuse sky and stars. The direct beam is added only after testing terrain and clouds. */
@@ -191,7 +196,7 @@ float airSunShare(vec3 ro,vec3 rd,float t){
   if(sunRise()<=0.)return 1.;
   // When even the lowest point along the ray clears maxHeight along the shortest sun tap, the whole ray is sunlit.
   float minEndY=min(ro.y,ro.y+rd.y*t);
-  if(minEndY+sunDir.y*.3>maxHeight+.15)return 1.;
+  if(cloudGlobalCover<=.004&&minEndY+sunDir.y*.3>maxHeight+.15)return 1.;
   float lit=0.,total=0.;
   for(int i=0;i<AIR_STEPS;i++){
     float f=(float(i)+fract(lightJitter+float(i)*.618))/float(AIR_STEPS);
@@ -209,7 +214,7 @@ float airSunShare(vec3 ro,vec3 rd,float t){
       }
       vis*=farRidgeVisibility(p);
     }
-    lit+=weight*vis;total+=weight;
+    lit+=weight*vis*cloudBeam(p);total+=weight;
   }
   return total>1e-5?lit/total:1.;
 }
@@ -234,7 +239,7 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
     (heightSpan<.001?1.:(1.-exp(-heightSpan))/heightSpan);
   float nearGroundCam=1.-smoothstep(2.,8.,cameraAltitudeKm);
   float grazing=lowLayer*nearGroundCam*(1.-exp(-t*.042));
-  float blTau=grazing*.42*min(haze,2.);
+  float blTau=grazing*.86*min(haze,2.);
   tauR+=RAYLEIGH*blTau*3.6;
   tauM+=blTau;
   vec3 transmit=exp(-tauR-tauM);

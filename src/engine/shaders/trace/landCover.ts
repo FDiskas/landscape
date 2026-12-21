@@ -28,7 +28,6 @@ struct ParcelGrid{
   vec3 blockH;
   vec3 rowH;
   vec3 cellH;
-  vec2 local;
   float colScale;
   float colIdx;
   float rowIdx;
@@ -56,7 +55,6 @@ ParcelGrid evaluateParcelGrid(vec2 w,vec4 macroW,vec4 midW){
   // Within each district, rotate fields cleanly to 0, 90, or +/-28 deg (transitions sit cleanly on district roads).
   float mode=g.blockH.z;
   vec2 local=mode<.34?base:(mode<.67?vec2(base.y,-base.x):mat2(.883,-.469,.469,.883)*base);
-  g.local=local;
 
   g.rowIdx=floor(local.y/PARCEL_ROW_KM);
   g.rowH=hashCell(ivec3(int(g.rowIdx)+(1<<19),int(g.blockH.x*4096.),23),431u);
@@ -80,7 +78,6 @@ struct FieldParcel{
   float roadKm;
   float hedge;
   float riparian;
-  float furrowCoord;
 };
 
 FieldParcel sampleFieldParcel(vec2 xz,float ground,float upness,float drainage,float fp){
@@ -92,13 +89,12 @@ FieldParcel sampleFieldParcel(vec2 xz,float ground,float upness,float drainage,f
   p.roadKm=1.;
   p.hedge=0.;
   p.riparian=0.;
-  p.furrowCoord=0.;
   if(p.suitability<=.005)return p;
 
   vec2 w=landWorldKm(xz);
   vec2 wr=mat2(.838,-.545,.545,.838)*w;
-  vec4 macroW=planarNoise(wr,2.6,.27,fp);
-  vec4 midW=planarNoise(wr+(macroW.rg-.5)*.45,.58,.61,fp);
+  vec4 macroW=detailNoise(wr,2.6,.27,fp);
+  vec4 midW=detailNoise(wr+(macroW.rg-.5)*.45,.58,.61,fp);
   ParcelGrid g=evaluateParcelGrid(w,macroW,midW);
   p.districtMix=g.blockH.x;
   p.roadKm=g.roadKm;
@@ -116,7 +112,6 @@ FieldParcel sampleFieldParcel(vec2 xz,float ground,float upness,float drainage,f
   float subEdgeY=min(g.rowY,1.-g.rowY)*PARCEL_ROW_KM;
   p.edgeKm=min(subEdgeX,subEdgeY);
   p.id=hashCell(ivec3(int(g.colIdx)+(1<<19),int(g.rowIdx)+(1<<19),int(subId*17.+g.blockH.y*256.)),461u);
-  p.furrowCoord=p.id.z>.5?g.local.x:g.local.y;
 
   // Riparian drainage corridors: wet draws and stream channels where plowing gives way to damp sedge & alder lines.
   float wetDrain=smoothstep(.34,.66,drainage);

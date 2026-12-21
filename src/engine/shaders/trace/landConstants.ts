@@ -29,7 +29,7 @@ float waterDistance(vec3 ro,vec3 rd){
 }
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
 // Fade 3D trees into filtered forest relief within the cached tree grid.
-const vec2 CANOPY_RANGE=vec2(1.58,${CANOPY_LIMIT_KM});
+const vec2 CANOPY_RANGE=vec2(1.21,${CANOPY_LIMIT_KM});
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
 const vec2 CUBIC_RANGE=vec2(2.4,4.5);
 const float TREE_CELL=${TREE_CELL_KM}, TREE_HEIGHT=.021, TALLEST_TREE=${TALLEST_TREE_KM};
@@ -75,11 +75,11 @@ float shrubSize(float r){return SHRUB_SIZE*(.35+1.1*r*r);}
 const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6., MAT_BARK_BROAD=7.;
 bool isWoodMaterial(float m){return m==MAT_BARK||m==MAT_BARK_BROAD||m==MAT_DEADWOOD;}
 #ifndef FOLIAGE_VOLUME
-const int MODEL_SHADOW_STEPS=10;
+const int MODEL_SHADOW_STEPS=28;
 #else
 const int MODEL_SHADOW_STEPS=24;
 #endif
-const float MODEL_SHADOW_REACH=.06, MODEL_SHADOW_SHARPNESS=10.;
+const float MODEL_SHADOW_REACH=.12, MODEL_SHADOW_SHARPNESS=17.;
 #ifdef FOLIAGE_VOLUME
 // Foliage of modelled trees is a volume, like cloud. Extinction per metre: spruce, larch, broadleaf.
 const vec3 FOLIAGE_EXTINCTION=vec3(15.,3.5,6.);

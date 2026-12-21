@@ -80,7 +80,7 @@ export const CLOUD_GENERA: Readonly<Record<CloudGenusId, CloudGenusDefinition>> 
     defaultScale: 1,
     defaultWindDeg: 265,
     baseOpticalDepth: 0.14,
-    castsShadow: false,
+    castsShadow: true,
     diffusesSun: 0.04,
     ambientCutMax: 0.02,
   },
@@ -99,7 +99,7 @@ export const CLOUD_GENERA: Readonly<Record<CloudGenusId, CloudGenusDefinition>> 
     defaultScale: 1,
     defaultWindDeg: 255,
     baseOpticalDepth: 0.18,
-    castsShadow: false,
+    castsShadow: true,
     diffusesSun: 0.06,
     ambientCutMax: 0.03,
   },
@@ -609,7 +609,9 @@ export function cloudSystemUniforms(system: ResolvedCloudSystem): Record<string,
   const { layers } = system;
   const packShell = (id: CloudGenusId): readonly [number, number, number, number] => {
     const l = layers[id];
-    return [l.effectiveCoverage, l.effectiveBaseKm, l.density, l.scale];
+    // A shell represents the optical depth of the full column.
+    const relativeDepth = l.thicknessMeters / CLOUD_GENERA[id].defaultThicknessMeters;
+    return [l.effectiveCoverage, l.effectiveBaseKm + l.effectiveThicknessKm / 2, l.density * relativeDepth, l.scale];
   };
   const packVol = (id: CloudGenusId): readonly [number, number, number, number] => {
     const l = layers[id];

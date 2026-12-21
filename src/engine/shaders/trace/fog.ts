@@ -118,7 +118,7 @@ vec3 fogDensity(vec3 p,float footprint){
     // and the sun opens it over the land first.
     vec2 across=vec2(-fogWind.y,fogWind.x);
     vec2 streak=vec2(dot(q,fogWind)*mix(1.,FOG_STREAK_STRETCH,wind),dot(q,across));
-    float field=fogContrast(planarNoise(streak,FOG_GAP_KM,.27,footprint).g*.62+c.lumps*.38);
+    float field=fogContrast(detailNoise(streak,FOG_GAP_KM,.27,footprint).g*.62+c.lumps*.38);
     float cover=FOG_COVER+.3*fogWeather.w+.15*c.shelter-.45*wind-.35*fogWeather.x*c.land;
     d*=smoothstep(-.13,.37,field-(1.-cover));
     d*=1.-FOG_LAND_BURN*fogWeather.x*c.land;
@@ -177,7 +177,11 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
 }
 
 /** Extinction (per km) at density 1: the Fog setting is how thick the fog is, which is how far one sees in it. */
-float fogExtinction(){return FOG_EXTINCTION*fog*(FOG_LINEAR_SHARE+(1.-FOG_LINEAR_SHARE)*fog);}
+float fogExtinction(){
+  // Give the low end room for visible mist without changing dense fog.
+  float mist=fog+1.6*sqrt(fog)*max(0.,1.-fog)/(1.+fog*6.);
+  return FOG_EXTINCTION*mist*(FOG_LINEAR_SHARE+(1.-FOG_LINEAR_SHARE)*mist);
+}
 
 /**
  * Fog in front of the eye up to tEnd: light (premultiplied) and transmittance, and its mean depth (km).
@@ -220,7 +224,6 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
   float transmittance=1.,weight=0.,weightedT=0.;
   vec3 gathered=vec3(0);
   vec3 fogAir=mix(air,fogHorizonAir(rd),.7);
-  float cloudShade=-1.;
   int span=0;
   float spanEnd=spanLength[0];
   // Fewer steps while the camera moves: the picture is rough anyway, and the fog is a costly layer.
@@ -243,8 +246,7 @@ vec4 traceFog(vec3 ro,vec3 rd,float tEnd,vec3 air,out float depth){
     float absorbed=transmittance*(1.-stepT);
     float beam=0.;
     if(d>.02){
-      // Cloud shade varies over kilometres, so it is read once per ray, at the first lit point of the fog.
-      if(cloudShade<0.)cloudShade=mix(FOG_CLOUD_SHADE,1.,cloudShadow(p));
+      float cloudShade=mix(FOG_CLOUD_SHADE,1.,cloudBeam(p));
       // The sun reaches the point through the fog above it: the fog is bright at its top and dim deep down.
       float sunPath=min(fogHere.z/max(sunDir.y,FOG_SUN_SLANT_MIN),FOG_SUN_PATH_MAX_KM);
       beam=fogSunlight(vec3(p.x,fogAltitude(p),p.z))*exp(-sunPath*sigma*FOG_SELF_SHADE)*cloudShade;

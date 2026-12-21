@@ -49,7 +49,7 @@ float hitCloudShell(vec3 ro,vec3 rd,float altKm,float tEnd){
  */
 float cloudCoverMask(float field,float cover,float feather){
   if(cover<=.004)return 0.;
-  float edge=mix(.88,.14,pow(cover,.96));
+  float edge=mix(.96,.10,pow(cover,.97));
   float mask=smoothstep(edge-feather,edge+feather,field);
   float onset=smoothstep(.004,.07,cover);
   return mix(mask*onset,1.,smoothstep(.93,1.,cover));
@@ -57,7 +57,7 @@ float cloudCoverMask(float field,float cover,float feather){
 
 // The red channel is Perlin remapped above the Worley floor (mean ~.76).
 // Centre it before combining with the much darker cellular channels.
-float cloudStructure(float r){return sat((r-.55)*2.4);}
+float cloudStructure(float r){return sat((r-.574)*2.4);}
 
 /** Organize cellular clouds into broad banks, retaining continuous overcast. */
 float bankedCloudCover(float cover,float bank){
@@ -258,13 +258,21 @@ float evalAltostratusTau(vec3 ecef,float altKm,float fp,vec4 cfg,vec2 windDir){
 
 /** Sun transmittance through the high ice shells above world point p. */
 float highLayerShadow(vec3 p){
-  if(cloudCs.x<=.004)return 1.;
+  if(max(cloudCi.x,max(cloudCc.x,cloudCs.x))<=.004)return 1.;
   vec3 u=normalize(p-EARTH_CENTER);
   float sunElev=dot(u,sunDir);
   if(sunElev<=.01)return 1.;
   float alt=pointAltitudeKm(p);
   float slant=1./(.38+.62*sunElev);
   float vis=1.;
+  if(cloudCi.x>.004&&alt<cloudCi.y){
+    float t=hitCloudShell(p,sunDir,cloudCi.y,1e6);
+    if(t>0.)vis*=exp(-evalCirrusTau(pointEcef(p+sunDir*t),cloudCi.y,.12,cloudCi,cloudCiWind)*slant);
+  }
+  if(cloudCc.x>.004&&alt<cloudCc.y){
+    float t=hitCloudShell(p,sunDir,cloudCc.y,1e6);
+    if(t>0.)vis*=exp(-evalCirrocumulusTau(pointEcef(p+sunDir*t),cloudCc.y,.12,cloudCc,cloudCcWind)*slant);
+  }
   if(cloudCs.x>.004&&alt<cloudCs.y-.05){
     float tHit=hitCloudShell(p,sunDir,cloudCs.y,1e6);
     if(tHit>0.){
@@ -388,6 +396,7 @@ struct LowBodySample{
   float h;
   float rough;
   float darkness;
+  float precipitation;
   float extScale;
   float iceTop;
   float detailScale;
@@ -400,6 +409,7 @@ struct LowBodySample{
  */
 LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
   LowBodySample s;
+  s.precipitation=0.;
   s.density=0.;s.h=0.;s.rough=1.;s.darkness=.25;s.extScale=1.;s.iceTop=0.;s.detailScale=1.;s.macroWarp=vec3(0);
   if(altKm<cloudBase-.25||altKm>cloudTop+.05)return s;
 
@@ -494,7 +504,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
       vec2 wDir=cloudStGeom.yz;
       vec3 cS=windAlignedCoord(ecef,altKm,26.*scl,wDir,driftBase*.85)+s.macroWarp*.12;
       float lodS=log2(max(footprint*VOLUME_TEXELS/(26.*scl),1.));
-      float swell=sat((textureLod(noiseTex,cS,lodS).r-.39)/.50)*.70+macroBody*.30;
+      float swell=cloudStructure(textureLod(noiseTex,cS,lodS).r)*.70+macroBody*.30;
       float mask=cloudCoverMask(swell,cov,.16);
       float d=sat(mask*(.55+.35*swell))*grad*.82;
       if(d>.002){
@@ -512,7 +522,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
     vec2 wDir=cloudNsGeom.yz;
     vec3 cN=windAlignedCoord(ecef,altKm,22.*scl,wDir,driftBase)+s.macroWarp*.14;
     float lodN=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
-    float deck=sat((textureLod(noiseTex,cN,lodN).r-.39)/.50)*.65+macroBody*.35;
+    float deck=cloudStructure(textureLod(noiseTex,cN,lodN).r)*.64+macroBody*.36;
     float virga=0.;
     if(h<.14&&footprint<.06){
       float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
@@ -522,10 +532,11 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
     float lower=max(.04-virga*.10,-.07);
     float grad=smoothstep(lower,lower+.16+.10*virga,h)*(1.-smoothstep(.60,.97,h))*wall;
     if(grad>.002){
-      float mask=cloudCoverMask(deck,cov,.16);
+      float mask=cloudCoverMask(deck,cov,.105);
       float d=sat(mask*(.60+.40*deck))*grad;
       if(d>.002){
         bestD=max(bestD,d);
+        s.precipitation=sat(d*cloudNs.w);
         sumD+=d;sumH+=d*sat(h);sumRough+=d*.22;sumDark+=d*.88;sumExt+=d*cloudNs.w*1.05;sumScale+=d*scl;
       }
     }
@@ -541,7 +552,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
     vec3 cCore=windAlignedCoord(ecef,altKm*.35+cloudEvolve,15.*scl,wDir,driftBase+towerShear)+s.macroWarp*.22;
     float lodC=log2(max(footprint*VOLUME_TEXELS/(15.*scl),1.));
     vec4 sC=textureLod(noiseTex,cCore,lodC);
-    float coreField=sat(normWorley(sC.g*.625+sC.b*.25+sC.a*.125)*.55+sat((sC.r-.42)/.54)*.45);
+    float coreField=sat(normWorley(sC.g*.625+sC.b*.25+sC.a*.125)*.55+cloudStructure(sC.r)*.45);
     float virga=0.;
     if(h<.10&&footprint<.06){
       float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
@@ -549,7 +560,7 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
     }
     float lower=max(.03-virga*.06,-.03);
     float towerGrad=smoothstep(lower,lower+.08+.04*virga,h)*(1.-smoothstep(.74,.92,h))*wall;
-    float towerMask=cloudCoverMask(coreField,cov,.19);
+    float towerMask=cloudCoverMask(coreField,cov,.135);
     float towerD=sat(towerMask*(.62+.46*coreField))*towerGrad;
 
     float anvilD=0.;
@@ -559,15 +570,16 @@ LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
       float anvilShear=towerShear+max(h-CLOUD_ANVIL_FROM+.06,0.)*CLOUD_ANVIL_SHEAR_KM;
       vec3 cAnv=windAlignedCoord(ecef,altKm*.25,22.*scl,wDir,driftBase+anvilShear)*vec3(.48,1.15,1.)+s.macroWarp*.12;
       float lodAnv=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
-      float anvNoise=sat((textureLod(noiseTex,cAnv,lodAnv).r-.32)/.52)*.62+coreField*.38;
-      float anvilCover=sat(cov*1.45+.14*smoothstep(.05,.25,cov));
-      float anvMask=cloudCoverMask(anvNoise,anvilCover,.16);
+      float anvNoise=cloudStructure(textureLod(noiseTex,cAnv,lodAnv).r)*.39+coreField*.61;
+      float anvilCover=sat(cov*1.15+.09*smoothstep(.22,.62,cov));
+      float anvMask=cloudCoverMask(anvNoise,anvilCover,.11);
       anvilD=anvilSlab*anvMask*(.60+.40*anvNoise)*.92;
       icePart=smoothstep(CLOUD_ANVIL_FROM,CLOUD_ANVIL_FROM+.10,h);
     }
 
     float d=max(towerD,anvilD);
     if(d>.002){
+      s.precipitation=max(s.precipitation,sat(towerD*cloudCb.w));
       float cbRough=mix(.68,.18,icePart);
       bestD=max(bestD,d);
       sumD+=d;sumH+=d*sat(h);sumRough+=d*cbRough;sumDark+=d*mix(.90,.20,icePart);
@@ -664,7 +676,7 @@ float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps){
     float qAlt=pointAltitudeKm(q);
     if(qAlt>cloudTop+.05)break;
     vec3 qEcef=pointEcef(q);
-    float sampleFp=i==0?len*.66:len*1.25;
+    float sampleFp=min(.24,len*.4);
     LowBodySample body=cloudBody(q,qEcef,qAlt,sampleFp);
     if(body.density>0.){
       float carve=.18*body.rough;
@@ -678,7 +690,7 @@ float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps){
       depth+=pow(sat(remap(body.density,carve,1.,0.,1.)),1.12)*len*ext*(i==0?1.45:1.95);
       if(depth>CLOUD_SUN_DEPTH_CAP)break;
     }
-    len*=2.75;
+    len*=2.1;
   }
   return depth;
 }
@@ -796,7 +808,10 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
 
       vec3 multiNeutral=vec3(dot(localSun,vec3(.2126,.7152,.0722)));
       vec3 multipleColour=mix(localSun,multiNeutral*mix(vec3(.88,.94,1.08),vec3(.94,.98,1.08),body.iceTop),.46);
-      float baseShade=1.-under*(.54+.34*dark);
+      // Diffuse skylight entering through the cloud top attenuates
+      // along the vertical column, independent of the solar chord.
+      float roof=exp(-body.extScale*(1.-h)*(.62+1.85*dark)*(.59+.64*d));
+      float baseShade=mix(.18,1.,roof)*(1.-under*(.23+.46*dark));
 
       vec3 localSky=skyLight*vec3(.88,.96,1.14);
       float skyOcc=exp(-d*(1.-h)*1.05)*(.58+.42*cavity);
@@ -872,23 +887,5 @@ vec4 evaluateAllClouds(
   vec4 combined=vec4(light,totalTrans);
   if(wSum<=1e-4)return combined;
   return vec4(hazedVolume(combined,ro,rd,wDepth/wSum,air),totalTrans);
-}
-
-/** Reflections use a wider footprint for the upper layers, with separate extinction for the solar disc. */
-vec4 traceClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth,out float sunSeen){
-  float tLow=tEnd;
-  vec4 low=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,tLow);
-  float reflCone=max(cone*2.5,.012);
-  float tMid=-1.;
-  vec4 mid=low.a<=.08?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,reflCone,tMid);
-  float tHigh=-1.,highSun=1.;
-  vec4 high=low.a*mid.a<=.08?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,reflCone,tHigh,highSun);
-  sunSeen=low.a*mid.a*highSun;
-  vec3 rgb=low.rgb+low.a*(mid.rgb+mid.a*high.rgb);
-  float a=low.a*mid.a*high.a;
-  float wLow=1.-low.a,wMid=low.a*(1.-mid.a),wHigh=low.a*mid.a*(1.-high.a);
-  float wSum=wLow+wMid+wHigh;
-  depth=wSum>1e-4?(wLow*tLow+wMid*max(tMid,0.)+wHigh*max(tHigh,0.))/wSum:tEnd;
-  return vec4(rgb,a);
 }
 `;

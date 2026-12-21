@@ -15,15 +15,15 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
   return (-b+sqrt(max(b*b-a*c,0.)))/a;
 }
 
-vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
+vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,out float tEnd){
+  bool secondary=cone>0.;
+  ray=noReflection();
   vec3 air;
   vec3 color=skyRadiance(rd,pixelAngle,air);
   // When viewing strictly from above clouds that sit cleanly above every mountain peak, trace clouds first so
   // opaque cloud pixels skip terrain, water, globe, and valley-fog marching completely (one call site per heavy function).
   bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudTop,maxHeight)+.4&&cloudBase>maxHeight+.15&&cloudGlobalCover>.005;
-  float gale=squallStrength();
-  if(gale>.001)air=mix(air,squallLight(rd,pixelAngle),gale);
-  float tEnd=MAX_DIST;
+  tEnd=MAX_DIST;
   float tCloudEnd=1e9;
   float spray=0.;
   vec3 sprayPoint=vec3(0);
@@ -32,7 +32,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
   vec4 cloud=vec4(0,0,0,1);
   float cloudSunSeen=1.;
   bool fine=quality!=0&&waterDetail>.7;
-  float stepScale=quality==0?2.4:fine?.75:1.3;
+  float stepScale=quality==0?2.4:secondary&&cone>.014?1.55:fine?.75:1.3;
 #ifdef FOLIAGE_VOLUME
   bool hidden=false;
   FoliageView leaves;
@@ -46,13 +46,13 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       if(!hidden)
 #endif
       {
-        cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,pixelAngle,cloudSunSeen);
+        cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,max(cone,pixelAngle),cloudSunSeen);
       }
       if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
         return vec4(cloud.rgb,0.);
       }
     }else{
-      float tWater=waterDistance(ro,rd);
+      float tWater=secondary?1e9:waterDistance(ro,rd);
       float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
       float tLocalMax=min(MAX_DIST,tExit>0.?tExit+.05:MAX_DIST);
       tLocalMax=min(tLocalMax,max(WAVE_LIMIT_KM,tWater+.002));
@@ -60,7 +60,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       PlantProbe plants;
       bool wet;
 
-      float tHit=traceTerrain(ro,rd,tLocalMax,steps,plants,wet,spray,sprayPoint);
+      float tHit=traceTerrain(ro,rd,tLocalMax,steps,secondary,plants,wet,spray,sprayPoint);
       if(tHit>0.&&wet){tWater=tHit;tHit=-1.;}
       float hitRadius=0.;
       if(tHit>0.){
@@ -82,9 +82,10 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       if(tHit>0.){
         vec3 hitPos=ro+rd*tHit;
         vec3 hitFlat=vec3(hitPos.x,hitPos.y+earthDrop(length(hitPos.xz)),hitPos.z);
-        color=shadeTerrain(hitFlat,rd,tHit,true,plants);
+        color=shadeTerrain(hitFlat,rd,tHit,true,plants,ray);
         float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,hitRadius);
         if(edgeBlend>.01){
+          ray.weight*=1.-edgeBlend;
           color=mix(color,shadeLocalGlobeHit(hitPos,rd,tHit),edgeBlend);
         }
         tEnd=tHit;
@@ -92,13 +93,14 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
       }else if(tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=LOCAL_PATCH_LIMIT_KM){
         vec3 waterPos=ro+rd*tWater;
         float waterRadius=length(waterPos.xz);
-        color=shadeWater(waterPos,rd,tWater,jitter);
+        color=shadeWater(waterPos,rd,tWater,plants.shade,ray);
         float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,waterRadius);
         if(edgeBlend>.01){
           vec3 uWater=normalize(waterPos-vec3(0.,-EARTH_RADIUS,0.));
           float orbitalShare=smoothstep(8.,32.,cameraAltitudeKm);
           vec3 ambient=mix(skyLight*.75+bounce*.35,skyLight*.26,orbitalShare);
           vec3 farColor=distantWater(uWater,rd,max(waterAt(waterPos.xz)-baseHeight(waterPos.xz),.02),1.,orbitalSunColor(),ambient,orbitalShare,1.-isOcean);
+          ray.weight*=1.-edgeBlend;
           color=mix(color,farColor,edgeBlend);
         }
         tEnd=tWater;
@@ -115,12 +117,17 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
           tCloudEnd=1e9;
         }
       }
-      if(veil>0.)color=mix(color,aerialPerspective(color,ro,rd,tEnd,air),veil);
+      if(veil>0.){
+        AirLayer path=airBetween(ro,rd,tEnd,air);
+        color=color*path.transmit+path.glow;
+        ray.weight*=path.transmit;
+      }
     }
   }
 
   color=color*cloud.a+cloud.rgb;
-  if(open>0.)color+=solarDisc(rd,cloudSunSeen);
+  ray.weight*=cloud.a;
+  if(open>0.&&!secondary)color+=solarDisc(rd,cloudSunSeen);
   if(open>0.&&sunDir.y>-.02){
     float aSun=max(0.,1.-dot(rd,sunDir));
     float tau=-log(max(cloud.a,.001));
@@ -128,10 +135,10 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
     color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
   }
-  if(gale>.001&&open>0.){
-    float rainPath=1.-.56*smoothstep(.05,.43,rd.y);
-    color=mix(color,air,gale*rainPath);
-  }
+  vec4 rain=rainVolume(ro,rd,tEnd,max(cone,pixelAngle),jitter);
+  color=color*rain.a+rain.rgb;
+  ray.weight*=rain.a;
+  open*=rain.a;
   if(spray>.001){
     vec3 q=sprayPoint-vec3(swell.x,.19,swell.y)*cloudTime*windSpeed*.00049;
     float fp=pixelAngle*distance(sprayPoint,ro);
@@ -144,32 +151,58 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter){
     float forward=pow(sat(dot(rd,sunDir)),9.);
     float density=smoothstep(.16,.88,spray);
     float sunlit=smoothstep(.18,.95,sheet*.48+fine*.14+.51*forward);
-    vec3 lit=overcastSky(cover)*(1.77-.92*density)+sunColor*(.043+1.38*forward*sunlit)*vec3(1.,.88,.7);
+    vec3 lit=overcastSky(cover)*(1.77-.92*density)+sunColor*(.029+1.26*forward*sunlit)*(.47+.53*cover)*sunRise()*vec3(1.,.88,.7);
     float glitter=smoothstep(.39,.75,sprayNoise*.68+fine*.32);
     lit*=.82+.28*droplets+.14*glitter;
-    color=mix(color,lit,sat(spray*(.87+.16*droplets)));
+    float opacity=sat(spray*(.74+.34*droplets));
+    color=mix(color,lit,opacity);
+    ray.weight*=1.-opacity;
   }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
   float fogDepthKm;
-#ifndef FOLIAGE_VOLUME
-  vec4 mist=traceFog(ro,rd,min(tEnd,MAX_DIST),air,fogDepthKm);
-  color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
-  float clear=open*cloudSunSeen*mist.a;
-  return vec4(color,clear);
-#else
-  float fogEnd=foliageSeen(leaves)?min(min(tEnd,MAX_DIST),foliageDistance(leaves)):min(tEnd,MAX_DIST);
-  vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
-  vec3 behind=color*leaves.transmittance*mist.a;
-  vec3 veiled=(foliage*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air));
-  float clear=open*cloudSunSeen*mist.a;
-  return vec4(veiled+behind,clear*leaves.transmittance);
+  float fogEnd=min(tEnd,MAX_DIST);
+#ifdef FOLIAGE_VOLUME
+  if(foliageSeen(leaves))fogEnd=min(fogEnd,foliageDistance(leaves));
+  color=foliage+color*leaves.transmittance;
+  ray.weight*=leaves.transmittance;
+  open*=leaves.transmittance;
 #endif
+  vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
+  color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
+  ray.weight*=mist.a;
+  return vec4(color,open*cloudSunSeen*mist.a);
 }
 
+// One reflection bounce shares the camera's terrain, crown, sky and
+// atmosphere integrators. The direct solar lobe is integrated analytically.
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
   float globeBlend=orbitalBlend();
   vec4 local=vec4(0);
-  if(globeBlend<1.)local=renderLocalView(ro,rd,jitter);
+  vec3 origin=ro,direction=rd,weight=vec3(1);
+  float cone=0.;
+  if(globeBlend<1.)for(int bounceIndex=0;bounceIndex<2;bounceIndex++){
+    Reflection ray;
+    float t;
+    vec4 lit=renderLocalView(origin,direction,jitter,cone,ray,t);
+    local.rgb+=weight*lit.rgb;
+    if(bounceIndex>0)break;
+    local.a=lit.a;
+    if(max(ray.weight.r,max(ray.weight.g,ray.weight.b))<.001)break;
+    origin=ro+rd*t+vec3(0.,max(.00008,pixelAngle*t*.28),0.);
+    cone=ray.cone;
+    weight=ray.weight;
+    direction=ray.direction;
+    // A rough surface sees a cone of directions. Stratify its solid
+    // angle over the paused samples so sky gaps do not sparkle.
+    float phi=TAU*fract(voxelDither.y+.5);
+    float spread=cone*sqrt(-log(max(.001,.5+voxelDither.z)));
+    vec3 side=normalize(cross(direction,abs(direction.y)<.9?vec3(0,1,0):vec3(1,0,0)));
+    vec3 tangent=cross(direction,side);
+    direction=normalize(direction+spread*(cos(phi)*side+sin(phi)*tangent));
+    // The part of a near-horizontal lobe facing back into the water
+    // sees another facet. Fold it above the mean plane at the horizon.
+    if(ray.direction.y>=0.)direction.y=abs(direction.y);
+  }
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd),globeBlend);
 }
@@ -203,7 +236,7 @@ void main(){
   pixelAngle=2.*tanHalfFov/resolution.y;
   vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
   vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
-  float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+sequence);
+  float jitter=fract(blueNoise(pixel,ivec2(0))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);
   voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;

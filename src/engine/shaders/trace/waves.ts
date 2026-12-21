@@ -170,7 +170,7 @@ vec4 waveSection(vec2 xz){
   float shortWaves=energy*windSea(m+waveOffset*1000.,gust);
   // The long wave sets the radius. Cross seas modulate the plunge, but
   // only centimetre-scale disturbances ride on the free end of the sheet.
-  float turbulence=energy*(.46*flank+.18*torn+.64*gust);
+  float turbulence=energy*(.69*flank+.36*torn+.78*gust);
   vec2 axis=vec2(dot(q,swell.xy),dot(q,vec2(-swell.y,swell.x)));
   float tear=detailNoise(axis*vec2(.24,1.),.24,.39,waveSpacing).b-.48;
   float surge=smoothstep(-.11,2.1,b.height+.05*b.amplitude+1.56*gust+1.9*tear);
@@ -182,7 +182,7 @@ vec4 waveSection(vec2 xz){
   float shear=detailNoise(axis*vec2(.26,1.),.084,.07,waveSpacing).b-.48;
   float lift=plunge*a.amplitude*(.61+.62*shear+.24*flank)*exp(-2.4*a.phase*a.phase);
   float base=rapidHeight(xz,flow,bed)+lift+b.height*(1.-plunge*.19)
-            +(shortWaves+turbulence)*(1.-.77*plunge);
+            +(shortWaves+turbulence)*(1.-.43*plunge);
   float centre=base+a.amplitude*1.14-radius*(.12+.32*turn+.88*shear-.36*tear);
   float along=a.phase*swell.z/TAU-radius*(1.04+.26*turn+.24*shear)+energy*(.38*flank+.62*tear);
   float freeEdge=smoothstep(-.42,.84,along/max(radius,.05))*plunge;

@@ -624,6 +624,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       skyLight: rig.sky,
       bounce: rig.bounce,
       halo: rig.halo,
+      stormLight: settings.lighting === "storm" ? 1 : 0,
       stars: rig.stars,
       waterLevel,
       seaLevel,

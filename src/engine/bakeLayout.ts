@@ -13,5 +13,5 @@ export const ORBITAL_SKIP_BAKE_KM = 28;
 /** World-space wavelength reference (km) for procedural terrain noise lattices. */
 export const NOISE_TILE_KM = 48;
 export const HEIGHTMAP_SIZE = 2048;
-/** One texel per 187.5 m, smaller than the cloud shadow filter footprint. */
-export const CLOUD_SHADOW_SIZE = 512;
+/** One texel per 93.75 m for the solar transmission and precipitation fields. */
+export const CLOUD_SHADOW_SIZE = 1024;

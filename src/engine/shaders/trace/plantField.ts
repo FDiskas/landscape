@@ -63,7 +63,10 @@ void addTrees(vec3 p,float exactWithin,inout PlantSample plants){
     ivec2 cell=origin+ivec2(x,y);
     vec4 stem=treeAt(cell);
     if(stem.w==0.)continue;
-    float hKm=fract(stem.w)*TREE_HEIGHT_SCALE*scale;
+    // Thin the population across the transition. Shrinking every tree
+    // left a ring of tiny dark marks between the forest and its texture.
+    if(scale<1.&&hashCell(ivec3(cell,22),367u).x>scale)continue;
+    float hKm=fract(stem.w)*TREE_HEIGHT_SCALE;
     float tile=floor(stem.w);
     float species=speciesOfTile(tile);
     bool isSnag=tile==TREE_TILE_SNAG;

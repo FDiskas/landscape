@@ -111,10 +111,7 @@ vec4 lowlandLandCover(FieldParcel parcel,Sward sw,vec2 xz,float fp,float ground,
   float interior=detailNoise(xz,.18,.31,fp).g*.6+fine.g*.4;
   float greenScale=sat(greenery*.62);
 
-  // Fine-scale plow/crop row grain (~2.2 m spacing) strictly at close range so grass slopes never show contour moire.
-  float rowResolve=1.-smoothstep(.000018,.00011,fp);
-  float swath=sin(parcel.furrowCoord*TAU*420.+interior*.4)*.5+.5;
-  float rowMod=mix(1.,.88+.24*swath,rowResolve*.75);
+  float cropGrowth=.85+.32*detailNoise(xz,.027,parcel.id.z,fp).b;
 
   // Choose land-use class per parcel (rich countryside mosaic modulated by district character and Greenery slider).
   float role=fract(parcel.id.x+parcel.districtMix*.25);
@@ -131,14 +128,14 @@ vec4 lowlandLandCover(FieldParcel parcel,Sward sw,vec2 xz,float fp,float ground,
     // Plowed / fallow loam soil: warm earthy brown-ochre (stays rich brown even under cool blue cloud shadows).
     vec3 dryLoam=vec3(.168,.120,.068);
     vec3 dampLoam=vec3(.088,.064,.038);
-    fieldCol=mix(dryLoam,dampLoam,sat(wet*.85+parcel.id.y*.28))*(.84+.32*interior)*rowMod;
+    fieldCol=mix(dryLoam,dampLoam,sat(wet*.85+parcel.id.y*.28))*(.84+.32*interior)*cropGrowth;
     blades=0.;
     flowerBoost=0.;
   }else if(role<grainCut){
     // Ripening cereal / harvested wheat & hay stubble: warm golden-ochre and dry straw contrasting with green pastures.
     vec3 ripeWheat=vec3(.232,.186,.082);
     vec3 paleStubble=vec3(.174,.156,.074);
-    fieldCol=mix(paleStubble,ripeWheat,sat(parcel.id.y*.85+dryRise*.35-.20*greenScale))*(.88+.24*interior)*rowMod;
+    fieldCol=mix(paleStubble,ripeWheat,sat(parcel.id.y*.85+dryRise*.35-.20*greenScale))*(.88+.24*interior)*cropGrowth;
     blades=.72;
     flowerBoost=.12;
   }else if(role<hayCut){
@@ -150,7 +147,7 @@ vec4 lowlandLandCover(FieldParcel parcel,Sward sw,vec2 xz,float fp,float ground,
   }else if(role<cropCut){
     // Young green crop (winter wheat / rye / clover): deeper muted blue-olive green.
     vec3 youngCrop=mix(vec3(.044,.072,.034),vec3(.062,.088,.040),parcel.id.y);
-    fieldCol=mix(youngCrop,vec3(.084,.094,.048),dryRise*.45)*(.88+.24*interior)*rowMod;
+    fieldCol=mix(youngCrop,vec3(.084,.094,.048),dryRise*.45)*(.88+.24*interior)*cropGrowth;
     blades=.9;
     flowerBoost=.18;
   }else{
@@ -190,8 +187,10 @@ vec4 lowlandLandCover(FieldParcel parcel,Sward sw,vec2 xz,float fp,float ground,
   vec3 hedgeBase=vec3(.036,.050,.024)*(.8+.4*fine.g);
   fieldCol=mix(fieldCol,hedgeBase,parcel.hedge*.55*sat(forest*1.2));
 
-  vec3 blended=mix(wildGrass,fieldCol,parcel.suitability);
-  float blendedBlades=mix(1.,blades,parcel.suitability);
+  float cultivated=parcel.suitability*(1.-.85*woods)*(.29+.48*interior);
+  cultivated*=smoothstep(.002,.021,parcel.edgeKm)*(1.-.62*parcel.riparian);
+  vec3 blended=mix(wildGrass,fieldCol,cultivated);
+  float blendedBlades=mix(1.,blades,cultivated);
   return vec4(blended,blendedBlades);
 }
 

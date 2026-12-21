@@ -13,7 +13,7 @@ uniform vec3 cloudOriginFrac, cloudSeed;
 uniform vec3 celestialEast, celestialUp, celestialNorth;
 uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
-uniform float halo, stars, starMapFaceSize, starMapEncoded;
+uniform float stormLight, halo, stars, starMapFaceSize, starMapEncoded;
 uniform float tileSize, maxHeight, waterLevel, seaLevel, isOcean, snowLine, treeLine;
 uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, ripples, reliefScale, haze;
 // Fog: its density, and how high (km) its top lies above the water, or above the valley floor where no water lies below.

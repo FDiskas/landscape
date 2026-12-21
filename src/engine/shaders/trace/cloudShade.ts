@@ -1,8 +1,7 @@
 /** Overcast skylight and unified multi-layer shadows cast by clouds onto terrain, water, and fog. */
 export const CLOUD_SHADE = /* glsl */ `
 /**
- * Skylight on a surface: under thick overcast decks the sky desaturates and dims realistically
- * (never brightening the terrain above clear sky).
+ * Diffuse skylight desaturates and dims under a thick deck.
  */
 vec3 overcastSky(float cover){
   float overcast=max(cloudSunDiffusion,smoothstep(.55,.95,cloudGlobalCover)*cloudAmbientCut*1.4);
@@ -10,13 +9,17 @@ vec3 overcastSky(float cover){
   vec3 lit=mix(skyLight,skyLight*.55+horizon*.55,veil);
   float lumLit=dot(lit,vec3(.2126,.7152,.0722)),lumSky=dot(skyLight,vec3(.2126,.7152,.0722));
   lit*=min(1.,1.15*lumSky/max(lumLit,1e-4));
-  return mix(lit,vec3(dot(lit,vec3(.2126,.7152,.0722))),.68*veil)*(1.-cloudAmbientCut);
+  vec3 ambient=mix(lit,vec3(dot(lit,vec3(.2126,.7152,.0722))),.68*veil)*(1.-cloudAmbientCut);
+  // A shaded patch under broken cloud still sees the lit sides of
+  // nearby clouds. The diffuse contribution falls off under a full deck.
+  float edges=(1.-cover)*(1.-smoothstep(.56,.94,cloudGlobalCover));
+  return ambient+sunColor*(.13*edges*max(0.,sunDir.y));
 }
 
 /**
- * Direct sun shadow from terrain or trees. Under diffusing sheets (As, St, Ns), shadows lose their crisp edge.
+ * Direct sun shadow from terrain or trees. Cloud transmission is applied separately.
  */
-float sunShadow(float shadow){return mix(shadow,1.,cloudSunDiffusion);}
+float sunShadow(float shadow){return shadow*sunRise();}
 
 /**
  * Density the sun's beam meets at a point inside the low/vertical cloud volume: uses the exact same
@@ -25,13 +28,12 @@ float sunShadow(float shadow){return mix(shadow,1.,cloudSunDiffusion);}
 float cloudShadowDensity(vec3 p,float altKm,float fp){
   vec3 ecefHere=pointEcef(p);
   LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
-  // The shadow footprint exceeds the billow fade distance. Only the
-  // filtered body contributes at this scale.
+  // Integrate the resolved body at the footprint of the weather map.
   return sat(remap(body.density,.12,.88,0.,1.))*body.extScale;
 }
 
 /**
- * Share of the sun's beam the three cloud bands let through to world point p (1 = sunlit, ~0.06 = deep storm shade).
+ * Share of the sun's beam the three cloud bands let through to world point p (1 = sunlit, ~0.025 = deep storm shade).
  */
 float cloudTransmittance(vec3 p,int samples){
   if(cloudGlobalCover<=.004)return 1.;
@@ -44,7 +46,6 @@ float cloudTransmittance(vec3 p,int samples){
   float pAlt=pointAltitudeKm(p);
   if(pAlt>=cloudTop)return vis;
 
-  float thick=max(cloudTop-cloudBase,.25);
   float startAlt=max(pAlt,cloudBase);
   float remaining=max(cloudTop-startAlt,0.);
   float slope=max(sunElev,.01);
@@ -57,34 +58,35 @@ float cloudTransmittance(vec3 p,int samples){
     float t=2.*delta/(slope+sqrt(slope*slope+2.*delta/EARTH_RADIUS));
     d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp);
   }
-  d*=remaining/thick*(2./float(samples));
-  return vis*mix(.06,1.,exp(-d*3.4));
+  d*=remaining/float(samples);
+  float column=d*3.1/max(.27,slope);
+  return vis*mix(.025,1.,exp(-column));
 }
 `;
 
-/** Project weather onto the actual heightfield, including raised water levels. */
+/** Red stores direct sun transmission. Green stores the rain reaching the surface. */
 export const BAKE_CLOUD_SHADOW = /* glsl */ `
+float rainColumn(vec2 xz,float floorKm){
+  if(max(cloudNs.x,cloudCb.x)<=.004)return 0.;
+  float peak=0.;
+  for(int i=0;i<4;i++){
+    vec4 layer=i<2?cloudNs:cloudCb;
+    if(layer.x<=.004)continue;
+    float height=layer.y+layer.z*(i%2==0?.18:.36);
+    if(height<=floorKm)continue;
+    vec2 above=xz-rainDrift()*(height-floorKm);
+    vec3 p=vec3(above.x,height-earthDrop(length(above)),above.y);
+    LowBodySample body=cloudBody(p,pointEcef(p),height,CLOUD_SHADOW_FOOTPRINT_KM);
+    peak=max(peak,body.precipitation);
+  }
+  return smoothstep(.13,.96,peak)*(1.-.6*aridity);
+}
+
 void main(){
   vec2 xz=(gl_FragCoord.xy/resolution-.5)*tileSize;
-  float y=max(baseHeight(xz),waterAt(xz))-earthDrop(length(xz));
-  float transmission=cloudTransmittance(vec3(xz.x,y,xz.y),16);
-  frag=vec4(transmission,0.,0.,1.);
-}
-`;
-
-export const LOCAL_CLOUD_SHADOW = /* glsl */ `
-uniform sampler2D cloudShadowTex;
-float cloudShadow(vec3 p){
-  if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
-  return textureLod(cloudShadowTex,p.xz/tileSize+.5,0.).r;
-}
-
-// A sunlit bank of broken clouds is a broad secondary source, sharing
-// the direction of the sun but illuminating the shaded sides of crowns.
-float canopySun(vec3 p){
-  float cover=cloudShadow(p);
-  float broken=4.*cloudGlobalCover*(1.-cloudGlobalCover)*(1.-cloudSunDiffusion);
-  float scatter=broken*isOcean*(1.-smoothstep(20.,36.,windSpeed))*smoothstep(.05,.4,sunDir.y);
-  return mix(cover,1.,.52*scatter);
+  float floorKm=max(baseHeight(xz),waterAt(xz));
+  float y=floorKm-earthDrop(length(xz));
+  float transmission=cloudTransmittance(vec3(xz.x,y,xz.y),32);
+  frag=vec4(transmission,rainColumn(xz,floorKm),0.,1.);
 }
 `;

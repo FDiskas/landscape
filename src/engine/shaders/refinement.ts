@@ -1,7 +1,7 @@
 import { COMMON } from "./common";
 
 export const BLOCK_SIZE = 4;
-export const WARMUP_SAMPLES = 8;
+export const WARMUP_SAMPLES = 20;
 
 /** Classify a whole block together so adjacent fragments can skip the ray march together. */
 export const REFINEMENT = /* glsl */ `
@@ -26,6 +26,6 @@ void main(){
     peak=max(peak,error);
   }
   float meanSquare=sum/float(blockSize*blockSize);
-  frag=vec4(peak>.15||meanSquare>.055*.055?1.:0.);
+  frag=vec4(peak>.042||meanSquare>.013*.013?1.:0.);
 }
 `;

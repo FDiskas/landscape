@@ -1,6 +1,14 @@
 /** Albedo and light of rock and plants. */
 export const SURFACE_SHADING = /* glsl */ `
-// ---------------------------------------------------------------- shading
+// The surface supplies the secondary ray. The camera path attenuates
+// its throughput as it crosses air, spray, foliage, clouds and fog.
+struct Reflection {
+  vec3 direction;
+  vec3 weight;
+  float cone;
+};
+Reflection noReflection(){return Reflection(vec3(0,1,0),vec3(0),0.);}
+
 // Rock is textured in world space (3D noise), so cliffs do not stretch a ground projection.
 const vec3 ROCK_DARK=vec3(.068,.065,.060), ROCK_LIGHT=vec3(.22,.21,.192);
 const vec3 SCREE=vec3(.2,.195,.185);
@@ -28,7 +36,7 @@ vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
   float fracture=(1.-smoothstep(.006,.041,seam))*(1.-smoothstep(.003,.016,fp));
   float tone=coarse.g*.26+joints.b*.26+fine.g*.36+grain.b*.12;
   vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.28,.65,tone))*rockTint;
-  rock*=mix(.76,1.18,beds.y);
+  rock*=mix(.91,1.09,beds.y);
   rock=mix(rock,rock*vec3(1.12,1.,.84),smoothstep(.55,.8,coarse.b)*.6);
   rock*=1.-.44*smoothstep(.47,.71,joints.g)-.36*fracture;
   // Crusts of lichen on the lower, damper rock.
@@ -128,7 +136,7 @@ vec3 plantAlbedo(vec4 hit,vec3 p,vec4 microNoise,float fp,float heightAboveGroun
   if(isWoodMaterial(material))return barkAlbedo(material,microNoise,fp,heightAboveGround,woods);
   // Sprays of needles and leaves a hand or two across (reuses the single microNoise tap).
   float sprayNoise=smoothstep(.30,.64,dot(microNoise.ba,vec2(.42,.58)));
-  float spray=.39+1.25*sprayNoise;
+  float spray=.56+.85*sprayNoise;
   if(material==MAT_SHRUB){
     // Hawthorn, willow-olive, grey juniper, russet heather; sunlit sprays blend naturally with meadow and forest edge.
     vec3 bush=tone<.35?vec3(.032,.048,.024):tone<.6?vec3(.048,.064,.028):tone<.82?vec3(.042,.054,.034):vec3(.062,.048,.034);
@@ -137,7 +145,9 @@ vec3 plantAlbedo(vec4 hit,vec3 p,vec4 microNoise,float fp,float heightAboveGroun
 #ifndef FOLIAGE_VOLUME
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
   float tips=sat(smoothstep(.3,.75,sprayNoise)+.4*(1.-hit.z))*(1.-.7*hit.z);
-  return crownColour(species,tone,tips)*spray*standTint(p.xz);
+  vec3 crown=crownColour(species,tone,tips)*spray;
+  float canopy=smoothstep(.00024,.0018,fp);
+  return mix(crown,foliageColour(species,tone),.66*canopy)*standTint(p.xz);
 #else
   return barkAlbedo(material,microNoise,fp,heightAboveGround,woods);
 #endif
@@ -168,17 +178,27 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     vec3 tuftPerturb=(microNoise.rgb-.5)*(1.48*leafFade);
     n=normalize(n+tuftPerturb-n*dot(tuftPerturb,n));
   }
-  float cover=canopySun(p);
+  float cover=cloudShadow(p);
   float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat(heightAboveGround/TREE_HEIGHT);
   sunVis*=1.-woods*lowness*lowness*.68;
-  float occlusion=surfaceAt(p.xz).z*mix(1.,.3,hit.z)*mix(1.,.5,woods*lowness);
-  float wrap=wood?0.:.32;
+  float occlusion=surfaceAt(p.xz).z*mix(1.,.48,hit.z)*mix(1.,.64,woods*lowness);
+  float wrap=wood?0.:.46;
   float ndl=sat((dot(n,sunDir)+wrap)/(1.+wrap));
-  if(!wood)ndl=mix(ndl,.42,.26)*(1.-.42*hit.z);
+  if(!wood){
+    // As the footprint grows from needles to boughs, average toward
+    // the irradiance of the crown, retaining neighbouring tree shadows.
+    float cluster=smoothstep(.00013,.0014,fp);
+    ndl=mix(ndl,.32+.33*max(sunDir.y,0.),.24+.52*cluster)*(1.-.48*hit.z);
+    occlusion*=.83+.56*smoothstep(.004,.023,heightAboveGround);
+    // Light scattered from neighbouring leaves fills gaps in a stand.
+    float tucked=woods*(.46+.54*lowness);
+    sky+=sunColor*cover*(.045+.085*tucked)*max(sunDir.y,0.);
+    ndl*=1.-.09*cluster;
+  }
   vec3 light=sunColor*ndl*sunVis
-    +sky*occlusion*(.62+.6*n.y)
+    +sky*occlusion*(.93+.49*n.y+.37*cloudSunDiffusion)
     +bounce*occlusion*(.6-.4*n.y);
   vec3 color=albedo*light;
   if(!wood){
@@ -189,7 +209,7 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     float specGain=mix(.065,.048,isNeedles);
     float fresnel=pow(1.-max(dot(n,-rd),0.),4.);
     float cuticle=(pow(max(dot(n,hv),0.),specExp)*specGain+fresnel*.026*ndl)*(1.-hit.z);
-    color+=sunColor*sunVis*cuticle;
+    color+=sunColor*sunVis*cuticle*(1.-smoothstep(.00023,.0012,fp));
 #ifndef FOLIAGE_VOLUME
     float through=hit.y==MAT_NEEDLES?.45:hit.y==MAT_SHRUB?.25:.62;
     color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*through*(1.-.5*hit.z);
@@ -214,7 +234,7 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
   float ground=groundHeight(p.xz,d);
   // Same sky as the solid crowns and the ground: under cloud the whole overcast dome is the light, not the
   // clear zenith's skylight alone, which left volume crowns near-black against the lit slopes behind them.
-  float cover=canopySun(p);
+  float cover=cloudShadow(p);
   float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);

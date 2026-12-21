@@ -63,7 +63,7 @@ export interface StillRequest {
   readonly decorate?: (context: OffscreenCanvasRenderingContext2D, view: BirdView) => void;
 }
 
-const PREVIEW_SAMPLES = 24;
+const PREVIEW_SAMPLES = 40;
 const IDLE_PIXEL_BUDGET = 2_400_000;
 const MOTION_PIXEL_BUDGET = 920_000;
 /** Pixels drawn per frame while the animation plays. */

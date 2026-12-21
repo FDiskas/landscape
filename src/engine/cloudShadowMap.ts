@@ -17,7 +17,7 @@ export class CloudShadowMap {
   private previous?: Frame;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly program: ShaderProgram) {
-    const texture = createTexture2D(gl, { internalFormat: gl.R8, width: CLOUD_SHADOW_SIZE, height: CLOUD_SHADOW_SIZE });
+    const texture = createTexture2D(gl, { internalFormat: gl.RG8, width: CLOUD_SHADOW_SIZE, height: CLOUD_SHADOW_SIZE });
     this.target = { texture, framebuffer: createFramebuffer(gl, texture) };
   }
 
@@ -25,7 +25,7 @@ export class CloudShadowMap {
     const gl = this.gl;
     bindTexture(gl, UNIT.cloudShadow, gl.TEXTURE_2D, this.target.texture);
     if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) return;
-    if (frame.scene.cloudSystem.overallCover <= 0.004 || frame.scene.sunDir[1] <= 0.01) return;
+    if (frame.scene.cloudSystem.overallCover <= 0.004) return;
     const last = this.previous;
     if (last && last.scene === frame.scene && last.time === frame.time &&
         last.camera.offsetX === frame.camera.offsetX && last.camera.offsetZ === frame.camera.offsetZ &&

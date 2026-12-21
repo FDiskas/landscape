@@ -7,7 +7,7 @@ export const CLOUD_CONSTANTS = /* glsl */ `
 // Physical water-cloud extinction (1/km): balanced for rich contrast without per-pixel speckling in dark rain decks.
 const float CLOUD_EXTINCTION=44.;
 const float CLOUD_SUN_DEPTH_CAP=18.;
-const int CLOUD_SUN_STEPS=2;
+const int CLOUD_SUN_STEPS=4;
 // Far cloud trace reach (km) in atmospheric views; aerial haze early-outs before this near ground, while high views reach the curved horizon.
 const float CLOUD_FAR_KM=420.;
 // Low/vertical cloud macro, billow, wisp and micro scales (km) in world-fixed spherical coordinates.
@@ -26,11 +26,11 @@ const float CLOUD_VIRGA_KM=.85;
 const float CLOUD_RIDGE_REACH_KM=.85, CLOUD_RIDGE_LIFT=.32;
 const float CLOUD_WALL_CLEARANCE_KM=.38, CLOUD_WALL_REACH_KM=.25, CLOUD_WALL_FOOTPRINT_KM=.04;
 // Footprint (km) of a shadow sample.
-const float CLOUD_SHADOW_FOOTPRINT_KM=.32;
+const float CLOUD_SHADOW_FOOTPRINT_KM=.105;
 // Cloud march step budget tuned for desktop and mobile frame budgets.
-const int CLOUD_MAX_STEPS=48;
+const int CLOUD_MAX_STEPS=88;
 const float CLOUD_OPAQUE=.06, CLOUD_HAZED_OUT=.04;
-const float CLOUD_MIN_STEP=.056, CLOUD_STEP_GROWTH=.036, CLOUD_EMPTY_STRIDE=3.4;
+const float CLOUD_MIN_STEP=.037, CLOUD_STEP_GROWTH=.018, CLOUD_EMPTY_STRIDE=3.4;
 const float VOLUME_TEXELS=128.;
 // Anvil vertical band inside a Cumulonimbus layer (fraction of Cb thickness).
 const float CLOUD_ANVIL_FROM=.66, CLOUD_ANVIL_TO=.98;

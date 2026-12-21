@@ -21,17 +21,17 @@ float forestDensity(vec2 xz,float ground,float upness){
   float under=1.-smoothstep(treeLine-.14,treeLine,ground);
   if(above*under<=0.)return 0.;
   float level=smoothstep(.78,.92,upness);
-  // Multi-scale rotated & warped woodland blocks with natural bays, peninsulas and internal glades (zero sin/cos overhead).
+  // Multi-scale rotated & warped woodland blocks with natural bays, peninsulas and internal glades.
   vec2 w=landWorldKm(xz);
   vec2 wr=mat2(.838,-.545,.545,.838)*w;
-  vec4 macroW=planarNoise(wr,2.6,.27,0.);
-  vec4 midW=planarNoise(wr+(macroW.rg-.5)*.45,.58,.61,0.);
+  vec4 macroW=detailNoise(wr,2.6,.27,0.);
+  vec4 midW=detailNoise(wr+(macroW.rg-.5)*.45,.58,.61,0.);
   float glade=smoothstep(.64,.86,midW.b)*.20;
   float woodsField=macroW.g*.56+midW.r*.28+midW.g*.16-glade;
   float foothill=valleyForest*(1.-smoothstep(.26,.85,ground-waterLevel));
   float threshold=.80-min(forest,1.45)*(.20+.18*foothill);
   // Coherent irregular woodland blocks with feathered ecotone edges and clearings (never dark strips or lone lollipops).
-  float broad=smoothstep(threshold-.07,threshold+.11,woodsField)*level;
+  float broad=smoothstep(threshold-.042,threshold+.084,woodsField)*level;
   // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
   // however the broad patches fall; only the lowest few hundred metres above the water, where soil and moisture
   // gather. Higher up the face is rock and scree.

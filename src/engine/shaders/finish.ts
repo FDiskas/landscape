@@ -39,12 +39,8 @@ vec3 localContrast(vec3 hdr,vec3 neighbourhood){
   float y=dot(hdr,luma);
   float mean=dot(neighbourhood,luma);
   float detail=(y-mean)/(.045+y+mean);
-  return hdr*(1.+.78*detail*(1.-smoothstep(.24,.78,abs(detail))));
+  return hdr*(1.+.42*detail*(1.-smoothstep(.24,.78,abs(detail))));
 }
-float dither(vec2 p){
-  return fract(52.982*fract(dot(p,vec2(.06711056,.00583715))));
-}
-
 vec3 lightShafts(vec2 uv,float noise,float lodBase){
   vec2 ray=emitter-uv;
   float r=cropScale.y*length(ray*vec2(resolution.x/resolution.y,1.));
@@ -67,7 +63,14 @@ void main(){
   vec2 uv=gl_FragCoord.xy/resolution;
   float lodBase=log2(max(sourceHeight/1080.,.25));
   vec4 source=textureLod(image,uv,0.);
-  vec3 hdr=accumulated(source.rgb);
+  // A small optical footprint suppresses single-pixel outliers in a
+  // rough reflection while preserving the energy of the glint.
+  vec2 stepUV=vec2(.52)/vec2(textureSize(image,0));
+  vec3 spread=accumulated(textureLod(image,uv+stepUV,0.).rgb)
+             +accumulated(textureLod(image,uv-stepUV,0.).rgb)
+             +accumulated(textureLod(image,uv+stepUV*vec2(1,-1),0.).rgb)
+             +accumulated(textureLod(image,uv+stepUV*vec2(-1,1),0.).rgb);
+  vec3 hdr=mix(accumulated(source.rgb),.25*spread,.46);
   // Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
   // luminance so that it keeps the colour of the light instead of shifting it.
   vec3 nearGlow=accumulated(textureLod(image,uv,lodBase+2.).rgb);
@@ -77,15 +80,17 @@ void main(){
            +accumulated(textureLod(image,uv,lodBase+6.).rgb)*.24
            +accumulated(textureLod(image,uv,lodBase+8.).rgb)*.18;
   float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
-  hdr+=(glow*max(glowLuma-1.2,0.)/max(glowLuma,1e-4)*.14+glow*.02)*bloom;
-  float noise=texelFetch(blueNoiseTex,ivec2(gl_FragCoord.xy)&127,0).r;
+  hdr+=(glow*max(glowLuma-.52,0.)/max(glowLuma,1e-4)*.21+glow*.036)*bloom;
+  ivec2 pixel=ivec2(gl_FragCoord.xy);
+  vec3 random=hashCell(ivec3(pixel,17),503u);
+  float noise=texelFetch(blueNoiseTex,(pixel+ivec2(128.*hashCell(ivec3(pixel>>7,9),9u).xy))&127,0).r;
   hdr+=lightShafts(uv,noise,lodBase);
   hdr*=vec3(1.+warmth*.09,1.,1.-warmth*.11);
-  vec3 exposed=hdr*exp2(exposure)*1.58;
+  vec3 exposed=hdr*exp2(exposure)*1.81;
   // Open the toe without lifting black. Ease into the shoulder to retain
   // texture in glowing clouds and sunlit snow.
   float brightness=dot(exposed,vec3(.2126,.7152,.0722));
-  float gain=.76+.54/(1.+brightness*6.);
+  float gain=.73+.65/(1.+brightness*6.);
   vec3 c=encodeSrgb(aces(exposed*gain));
   c=mix(c,c*c*(3.-2.*c),contrast);
   float luma=dot(c,vec3(.2126,.7152,.0722));
@@ -96,7 +101,7 @@ void main(){
   c=max(mix(vec3(luma),c,saturation),0.);
   vec2 edge=(uv-.5)*cropScale;
   c*=1.-vignette*dot(edge,edge)*1.25;
-  c+=(dither(gl_FragCoord.yx+17.)-.5)*grain*.045+(noise-.5)/255.;
+  c+=dot(random-.5,vec3(.017))*grain+(noise-.5)/255.;
   frag=vec4(c,1);
 }
 `;
