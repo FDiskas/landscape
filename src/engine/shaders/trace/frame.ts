@@ -32,7 +32,8 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   vec4 cloud=vec4(0,0,0,1);
   float cloudSunSeen=1.;
   bool fine=quality!=0&&waterDetail>.7;
-  float stepScale=quality==0?2.4:secondary&&cone>.014?1.55:fine?.75:1.3;
+  // Changing roughness must not switch the sky to a different lighting pass.
+  float stepScale=quality==0?2.4:fine?.75:1.3;
 #ifdef FOLIAGE_VOLUME
   bool hidden=false;
   FoliageView leaves;

@@ -83,6 +83,15 @@ vec3 lightning(vec3 origin,vec3 rd,float reach,vec4 source,float cone){
   return vec3(.73,.81,1.)*source.w*flash;
 }
 
+// A rising fragment under a rain deck. Its leading edge sees the sun
+// only when the upwind, sunward side is clear of the rest of the bank.
+float scudField(vec3 v,float fp){
+  vec4 mass=solidNoise(v,11.,fp);
+  vec4 wisp=solidNoise(v+.46*(mass.gba-.48),2.2,fp);
+  vec4 tuft=solidNoise(v+.18*(wisp.gba-.48),.43,fp);
+  return .54*mass.g+.24*wisp.g+.12*wisp.b+.10*tuft.g;
+}
+
 // Integrate wind-sheared showers below their source. A break in the
 // cloud deck illuminates the suspended drops, even over shaded land.
 vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
@@ -100,7 +109,7 @@ vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
   vec3 scatter=vec3(0);
   float transmit=1.;
   float strength=smoothstep(.04,.69,max(cloudNs.x,cloudCb.x));
-  float scud=smoothstep(.29,.64,max(cloudNs.x,cloudCb.x));
+  float scud=smoothstep(.29,.64,max(cloudNs.x,cloudCb.x))*sat(max(cloudNs.x*cloudNs.w,cloudCb.x*cloudCb.w)*1.6);
   int steps=quality==0?12:scud>.01&&reach>1.?72:24;
   vec2 drift=rainDrift();
   vec3 diffuse=mix(skyLight,vec3(dot(skyLight,vec3(.21,.72,.07))),.68*strength);
@@ -129,21 +138,22 @@ vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
     float density=column*smoothstep(.23,.79,bank.g*.62+bank.b*.15+fibres*.23);
     density*=1.-smoothstep(base,base+.4,y);
     float rain=density*(.036+.19*strength);
-    float salt=blown*(.24+2.65*bank.b);
+    float salt=blown*(.39+3.46*bank.b);
     float rag=0.;
-    float edge=0.;
+    float sunward=0.;
     if(scud>.001&&y>.02&&y<base+.17){
       vec3 v=vec3(p.xz+waveOffset-drift*cloudTime*.041,y*2.7);
-      vec4 mass=solidNoise(v,10.,fp);
-      vec4 wisp=solidNoise(v+.46*(mass.gba-.48),2.2,fp);
-      vec4 tuft=solidNoise(v+.18*(wisp.gba-.48),.43,fp);
-      float billow=.48*mass.g+.26*wisp.g+.14*wisp.b+.12*tuft.g;
       float level=sat(y/max(.12,base));
-      float humidity=column*.11+.147*level;
-      float field=billow+humidity-.644-.154*exp(-y*5.);
-      edge=smoothstep(-.044,.076,field);
+      float threshold=.644+.154*exp(-y*5.)-column*.11-.147*level;
+      float field=scudField(v,fp)-threshold;
       rag=scud*smoothstep(-.039,.056,field)*8.3*smoothstep(.02,.23,y);
       rag*=1.-smoothstep(base*.81,base+.17,y);
+      if(rag>.001){
+        vec3 lightDir=vec3(sunDir.xz,sunDir.y*2.7);
+        float blocker=scudField(v+.28*lightDir,max(fp,.026))-threshold;
+        float shadow=smoothstep(-.061,.12,blocker+.48*field);
+        sunward=(1.-.86*shadow)*(1.-.89*smoothstep(-.032,.105,field));
+      }
     }
     float extinction=rain+rag+salt;
     if(extinction<.0001)continue;
@@ -151,7 +161,7 @@ vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
     float sun=cloudBeam(p)*farRidgeVisibility(p)*sunRise();
     vec3 ambient=diffuse*(.69+.66*bank.g)+.12*horizon;
     vec3 beam=sunColor*sun*(.16+.043*forward+bow);
-    vec3 silver=diffuse*(1.06-.94*edge)+sunColor*(.016+.044*forward)*(1.-.99*edge)*sunRise();
+    vec3 silver=diffuse*(.21+.89*sunward)+sunColor*(.014+.063*forward)*sunward*sunRise();
     vec3 seaHaze=.41*diffuse+.083*horizon+sunColor*(.002+.004*forward)*sunRise();
     vec3 light=(rain*(ambient+beam)+rag*silver+salt*seaHaze)/extinction;
     scatter+=transmit*(1.-dt)*(light+flash*.38);

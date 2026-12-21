@@ -77,14 +77,14 @@ vec4 sampleTreeArchetype(Plant tree,float tile,float bestDistM,inout vec4 shared
   float reach=isBroad?.63:.36;
   if(!isSnag&&abs(foliageM)<reach&&foliageM-reach<bestDistM&&fp<.0005){
     if(!hasSpray){
-      sharedSpray=volumeNoise(tree.world*vec3(1.,1.4,1.),.0031,fp);
+      sharedSpray=solidNoise(tree.world*vec3(1.,1.4,1.),.0031,fp);
       hasSpray=true;
     }
     float fade=1.-smoothstep(.00009,.0005,fp);
     float clump=dot(sharedSpray.gba,vec3(.31,.38,.31));
     float spray=(.495-clump)*(isBroad?1.65:.75);
     if(fp<.00014){
-      vec4 shoot=volumeNoise(tree.world*vec3(1.,1.65,1.),.00093,fp);
+      vec4 shoot=solidNoise(tree.world*vec3(1.,1.65,1.),.00093,fp);
       float gaps=(.505-dot(shoot.ba,vec2(.55,.45)))*1.02;
       spray+=gaps*(1.-smoothstep(.00004,.00014,fp));
     }
@@ -118,7 +118,7 @@ vec4 shrub(Plant bush){
   float shell=length((l-vec3(0,radii.y*.25,0))/radii);
   float d=(shell-1.)*min(radii.y,radii.z*.9);
   if(d<.6){
-    vec4 n=volumeNoise(bush.world,.0024,footprintAt(bush.world));
+    vec4 n=solidNoise(bush.world,.0024,footprintAt(bush.world));
     d+=(.5-(n.g*.6+n.b*.4))*size*.5;
     // Pits between the sprays, where the canopy is open and shows the dark inside.
     d=max(d,(n.b-mix(.64,.5,upright))*size*.4);

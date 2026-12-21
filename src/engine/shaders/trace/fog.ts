@@ -104,7 +104,7 @@ vec3 fogDensity(vec3 p,float footprint){
     // Thin folds follow the inversion. Shear them downwind with altitude
     // so the wisps do not stack in vertical columns.
     vec2 flow=q+fogWind*(y*2.7+c.lumps*.21);
-    vec4 billow=ditheredNoise(vec3(flow.x,y*5.,flow.y),FOG_BILLOW_KM,footprint);
+    vec4 billow=solidNoise(vec3(flow.x,y*5.,flow.y),FOG_BILLOW_KM,footprint);
     float folds=fogContrast(billow.g*.58+billow.b*.22+c.lumps*.20);
     below+=(folds*2.-1.)*soft*FOG_BILLOW_LIFT;
     d=smoothstep(0.,soft,below);
@@ -126,8 +126,21 @@ vec3 fogDensity(vec3 p,float footprint){
   // Steam: where cold air lies over warmer water, wisps rise off the surface in thin columns.
   if(steaming&&c.land<1.){
     float rise=y-waterAt(p.xz);
-    vec4 wisp=ditheredNoise(vec3(q.x,(rise-fogPhase*FOG_STEAM_RISE)*.35,q.y),FOG_STEAM_WISP_KM,footprint);
+    vec4 wisp=solidNoise(vec3(q.x,(rise-fogPhase*FOG_STEAM_RISE)*.35,q.y),FOG_STEAM_WISP_KM,footprint);
     d+=fogWeather.z*(1.-c.land)*exp(-max(rise,0.)/FOG_STEAM_KM)*smoothstep(.45,.75,wisp.g)*FOG_STEAM_DENSITY;
+  }
+  // Turbulent runs feed a shallow, wind-sheared layer of droplets.
+  // As it lifts away from the channel it mixes with the valley fog.
+  if(currentRapids>.01&&above<.076&&below>-soft){
+    vec3 stream=textureLod(flowTex,(p.xz-fogWind*above*.52)/tileSize,0.).xyz;
+    float churn=currentRapids*stream.z*smoothstep(1.7,6.1,length(stream.xy));
+    if(churn>.01){
+      vec2 trail=q-fogWind*above*.91;
+      vec4 eddy=solidNoise(vec3(trail,y*2.1-.002*cloudTime),.47,footprint);
+      float curl=solidNoise(vec3(trail+.057*(eddy.ba-.48),y*1.6-.005*cloudTime),.13,footprint).g;
+      float mist=smoothstep(.34,.66,eddy.g+.27*(eddy.b-.48)+.42*(curl-.48));
+      d+=churn*mist*exp(-above*58.)*smoothstep(-soft,soft,below)*3.3;
+    }
   }
   // Breathing: patches swell and thin in turn over tens of seconds, each at its own phase.
   d*=1.+FOG_BREATH*sin(fogPhase+c.lumps*6.2832);
@@ -172,8 +185,9 @@ vec3 fogLight(vec3 rd,vec3 air,float sunVis,float u){
   float mu=dot(rd,sunDir);
   vec3 beam=sunColor*sunVis*(.068+.074*hg(mu,.61)+.036*hg(mu,-.25));
   vec3 grey=vec3(dot(air,vec3(.2126,.7152,.0722)));
-  vec3 ambient=mix(grey,air,.55)*.5+skyLight*.25+bounce*.25;
-  return (beam+ambient*(.55+.45*u))*FOG_LIGHT_SCALE;
+  vec3 ambient=mix(grey,air,.34)*.56+skyLight*.34+bounce*.14;
+  vec3 scattered=mix(beam,vec3(dot(beam,vec3(.21,.72,.07))),.21);
+  return (scattered+ambient*(.55+.45*u))*FOG_LIGHT_SCALE;
 }
 
 /** Extinction (per km) at density 1: the Fog setting is how thick the fog is, which is how far one sees in it. */

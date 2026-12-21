@@ -236,7 +236,16 @@ float suspendedSediment(vec2 xz,vec2 flow,float fp,inout float fresh){
   float speed=length(flow);
   if(speed<.04)return 0.;
   float mixing=4.*fresh*(1.-fresh);
+  // Shear rolls up an estuary plume on scales larger than the individual
+  // streaks. Bend the entire streamline before sampling the smaller eddies.
   vec2 q=xz+flow*.002;
+  if(mixing>.001){
+    vec2 side=vec2(-flow.y,flow.x)/speed;
+    vec4 billow=carriedNoise(q,flow,2.7,fp,.51);
+    vec4 curl=carriedNoise(q+.24*(billow.ba-.48),flow,.73,fp,.82);
+    float offset=.29*(billow.g-.48)+.09*(curl.g-.48)+.035*(curl.a-.48);
+    q+=mixing*side*offset*smoothstep(.04,.44,speed);
+  }
   vec2 sum=vec2(0.);
   for(int i=0;i<12;i++){
     vec2 v=textureLod(flowTex,q/tileSize,0.).xy;
@@ -244,7 +253,7 @@ float suspendedSediment(vec2 xz,vec2 flow,float fp,inout float fresh){
     float stepKm=.0032+.00038*float(i)+.004*mixing;
     vec4 parcel=carriedNoise(q,v,.19,max(fp,stepKm*.56),.48);
     vec4 fine=carriedNoise(q+(.004*parcel.ba),v,.126,max(fp,stepKm*.48),.29);
-    sum.x+=.56*parcel.g+.44*fine.b-.48;
+    sum.x+=.48*parcel.g+.32*fine.b+.20*fine.g-.48;
     if(mixing>.001){
       // Integrate the turbulent displacement over the recent path of
       // the parcel. The current pulls the load into long folds.
@@ -253,7 +262,7 @@ float suspendedSediment(vec2 xz,vec2 flow,float fp,inout float fresh){
       sum.y+=textureLod(flowTex,displaced/tileSize,0.).z;
     }
     vec2 side=vec2(-direction.y,direction.x);
-    q-=direction*stepKm+side*(parcel.b-.48)*.0046;
+    q-=direction*stepKm+side*(parcel.b-.48)*(.0046+.009*mixing);
   }
   sum/=12.;
   if(mixing>.001)fresh=sat(mix(fresh,sum.y,.78*mixing)+mixing*sum.x*.57);
@@ -345,7 +354,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   vec2 slope=a.slope*resolvedA+b.slope*resolvedB;
 
   float fetch=smoothstep(.04,1.3,windSpeed)*(.32+.68*smoothstep(1.,18.,windSpeed));
-  float lee=1.-.22*stream.z;
+  float lee=1.-.57*stream.z;
   float shortWaves=fetch*lee*smoothstep(.02,1.4,depth)*smoothstep(.0,.17,ripples)*(1.-range*isOcean);
   vec2 shortSlope=vec2(0.);
   if(shortWaves>.001)shortSlope=windSlopes(xz,flow,fp,shortWaves);
@@ -374,18 +383,24 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   vec2 transverse=vec2(-d.y,d.x);
   float shear=0.;
   float riffles=0.;
+  float currentVariance=0.;
   float shallows=1.-smoothstep(.2,5.7,depth);
   if(speed>.08){
     vec2 neighbour=textureLod(flowTex,(xz+transverse*.055)/tileSize,0.).xy;
     shear=sat(length(flow-neighbour)*.84);
-    slope+=riverSlopes(xz,flow,d,fp,shear,shallows,riffles)*(1.-.53*fetch);
+    vec2 current=riverSlopes(xz,flow,d,fp,shear,shallows,riffles)*(1.-.53*fetch);
+    // At altitude one footprint contains many facets of a riffle.
+    // Preserve their energy in the reflection cone as individual slopes fade.
+    float unresolved=smoothstep(.00022,.0024,fp);
+    slope+=current*(1.-.74*unresolved);
+    currentVariance=unresolved*(.003*riffles+.0011*shear);
   }
   float wind=smoothstep(.04,1.3,windSpeed)*(.48+.52*smoothstep(1.,27.,windSpeed));
   float gust=smoothstep(.22,.71,carriedNoise(xz,drift,.061,fp,.27).g);
   float strength=wind*sqrt(ripples)*(1.61-.36*wind)*smoothstep(.06,3.8,windSpeed)*(1.-.52*stream.z);
   strength=(strength+rapid*.56+.32*riffles)*(.76+.64*gust);
   float rough=.0014+.013*strength+rapid*.042+.019*riffles;
-  float variance=0.;
+  float variance=currentVariance;
   if(strength>.001)slope+=windRipples(xz,y,fp,strength,variance);
   float rain=rainAt(xz);
   slope+=rainSlope(xz,rain,fp);
@@ -424,7 +439,8 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
     }
   }
   r=normalize(vec3(r.x,abs(r.y)+.001,r.z));
-  ray=Reflection(r,vec3(1.),max(pixelAngle,sigma));
+  // Rotating the facet normal by one degree turns the reflected ray by two.
+  ray=Reflection(r,vec3(1.),max(pixelAngle,2.*sigma));
   float gale=squallStrength();
   float trough=.5-.5*cos(a.phase)*resolvedA;
   float crestShade=1.-.83*trough*sat(a.amplitude*.43)*(1.-smoothstep(.12,.7,sunDir.y));
@@ -454,7 +470,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   // Turbid water carries a dilute base load. Buoyant sediment near
   // the surface travels farther across the salt wedge than the bed load.
   float solids=muddy*inlandScatter.w;
-  float concentration=sat(.48+5.32*dye+.32*(eddies.a-.48));
+  float concentration=sat(.48+3.45*dye+.48*(eddies.a-.48)+.45*(silt.g-.48));
   float lens=solids*jet*smoothstep(.1,.62,fresh)*(.45+3.45*concentration);
   float bedLoad=solids*fresh*(.86+.14*shoal+.49*concentration);
   float sediment=1.-exp(-1.59*(lens+bedLoad));

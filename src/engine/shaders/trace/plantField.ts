@@ -163,7 +163,7 @@ PlantSample vegetation(vec3 p,Plot plot,float exactWithin){
   PlantSample plants=noPlantSample(1e3);
   addTrees(p,exactWithin,plants);
   if(plants.foliage.x>0.){
-    vec4 clumps=volumeNoise(p,FOLIAGE_CLUMP_KM,footprintAt(p));
+    vec4 clumps=solidNoise(p,FOLIAGE_CLUMP_KM,footprintAt(p));
     plants.foliage.x*=.55+.9*smoothstep(.3,.7,clumps.g);
     plants.foliage.z*=.5+clumps.b;
   }

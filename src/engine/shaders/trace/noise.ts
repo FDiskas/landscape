@@ -33,15 +33,4 @@ vec4 solidNoise(vec3 p,float tileKm,float footprint){
   vec3 q=vec3(cos(a)*p.x+sin(a)*p.z,p.y,-sin(a)*p.x+cos(a)*p.z)/tileKm;
   return irregularNoise(q,footprint/tileKm);
 }
-vec4 volumeNoise(vec3 p,float tileKm,float footprint){
-  return textureLod(noiseTex,p/tileKm,log2(max(footprint*VOLUME_TEXELS/tileKm,1.)));
-}
-/**
- * Volume noise shifted by up to a voxel, differently for every sample: the
- * accumulated average blurs the creases of trilinear filtering, which a flat
- * cloud base seen edge-on would otherwise show as fine ripples.
- */
-vec4 ditheredNoise(vec3 p,float tileKm,float footprint){
-  return volumeNoise(p+voxelDither*(tileKm/VOLUME_TEXELS),tileKm,footprint);
-}
 `;

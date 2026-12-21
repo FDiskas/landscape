@@ -94,8 +94,16 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
     bool shadowStep=probing&&isShadowStep(probe);
     float exactWithin=!probing?PLANT_BOUND_MARGIN:shadowStep?shadowExactWithin(plants):ALWAYS_EXACT;
     if(!probing&&s>WAVE_LIMIT_KM&&maxHeight<=waterLevel)return -1.;
-    SceneGaps gaps=sceneGaps(pFlat,shadowStep?0.:s,exactWithin,!probing||probe==0);
+    // The baked shadow misses boulders and the ledges between height samples.
+    // Check their silhouettes at the same detail level as the visible surface.
+    bool localShadow=shadowStep&&quality!=0&&s>0.&&plants.sunReach<.048;
+    SceneGaps gaps=sceneGaps(pFlat,s,exactWithin,!probing||probe==0||localShadow);
     if(probing){
+      if(localShadow){
+        float bias=.00009+.36*s*pixelAngle;
+        float spread=.00005+plants.sunReach*.011;
+        plants.shade=min(plants.shade,smoothstep(-spread,spread,gaps.soil+bias));
+      }
       if(!addProbeSample(plants,probe,gaps))break;
       probe++;
       continue;
@@ -124,20 +132,19 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
       if(gap<0.)hi=s;else lo=s;
       if(--bisections>0)continue;
       if(wet){
-        // A bank can cast across the channel. Start the same sun probe
-        // used on land, skipping only the plant normal taps.
-        if(!amongPlantModels(hi)||sunDir.y<=0.||maxHeight<=waterLevel)return hi;
-        probe=NORMAL_TAPS+1;
+        // Banks and trees cast across the channel. Skip plant normal taps.
+        if(hi>=DETAIL_FAR||sunDir.y<=0.||maxHeight<=waterLevel)return hi;
+        probe=FIRST_SHADOW_STEP;
 #ifdef FOLIAGE_VOLUME
         plants.sunFrom=ro+rd*hi;
 #endif
         continue;
       }
 #ifndef FOLIAGE_VOLUME
-      if(!amongPlantModels(hi))return hi;
+      if(hi>=DETAIL_FAR)return hi;
       probe=0;
 #else
-      if(!amongPlantModels(hi)&&!foliageSeen(plants.view))return hi;
+      if(hi>=DETAIL_FAR&&!foliageSeen(plants.view))return hi;
       probe=beginProbe(plants,ro,rd,hi);
 #endif
       continue;

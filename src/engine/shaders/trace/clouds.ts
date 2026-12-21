@@ -739,22 +739,22 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
   vec3 light=vec3(0);
   float weight=0.,weightedT=0.;
 
-  bool fastRefl=stepScale>1.35;
+  bool inMotion=quality==0;
   // Limit undersampling of backlit edges. Cover at least a full layer even
   // when the sun is low and the ray crosses the shell at a shallow angle.
-  float stepCap=fastRefl?1e6:max(.115,shellSpan/float(CLOUD_MAX_STEPS));
+  float stepCap=inMotion?1e6:max(.115,shellSpan/float(CLOUD_MAX_STEPS));
   float initStep=min(cloudStep(t0,stepScale),stepCap);
-  float emptyStride=fastRefl?CLOUD_EMPTY_STRIDE:2.1;
+  float emptyStride=inMotion?CLOUD_EMPTY_STRIDE:2.1;
   // Use one full low-discrepancy cycle per pixel, independent of the sub-voxel shift.
-  float startJitter=fastRefl?jitter:fract(voxelDither.x+.5-blueSequence.x+sequence);
+  float startJitter=inMotion?jitter:fract(voxelDither.x+.5-blueSequence.x+sequence);
   float t=t0+initStep*emptyStride*startJitter;
 
   float cachedMidShadow=1.;
   float cachedMidT=-1e9;
   float lastTau=1.5;
 
-  int maxSteps=fastRefl?18:CLOUD_MAX_STEPS;
-  int sunSteps=fastRefl?1:CLOUD_SUN_STEPS;
+  int maxSteps=inMotion?18:CLOUD_MAX_STEPS;
+  int sunSteps=inMotion?1:CLOUD_SUN_STEPS;
 
   for(int i=0;i<CLOUD_MAX_STEPS;i++){
     if(i>=maxSteps||t>=t1)break;
@@ -766,7 +766,7 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
 
     vec3 u=normalize(p-EARTH_CENTER);
     vec3 ecefHere=localDirToEcef(u);
-    float fp=max(t*cone,fastRefl?.045:ds*.043);
+    float fp=max(t*cone,inMotion?.045:ds*.043);
     LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
     if(body.density<=0.){
       t+=ds*emptyStride;
@@ -774,7 +774,7 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
     }
 
     // Sample thin, backlit borders more closely than dense interiors.
-    if(!fastRefl&&body.density<.45)ds*=.64;
+    if(!inMotion&&body.density<.45)ds*=.64;
     float cavity;
     float d=cloudDetail(p,ecefHere,altKm,body,fp,cavity);
     if(d>.002){
@@ -785,7 +785,7 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
       float dark=body.darkness;
       float sigma=d*CLOUD_EXTINCTION*body.extScale*hazeMask*farFade*(1.+.28*dark*under);
 
-      if(!fastRefl&&(cloudAc.x>.004||cloudAs.x>.004)&&t<95.&&(t-cachedMidT>max(16.,t*.20))){
+      if(!inMotion&&(cloudAc.x>.004||cloudAs.x>.004)&&t<95.&&(t-cachedMidT>max(16.,t*.20))){
         cachedMidShadow=midLayerShadow(p);
         cachedMidT=t;
       }

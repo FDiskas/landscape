@@ -16,13 +16,9 @@ struct PlantProbe{bool struck;vec4 hit;vec3 normal;FoliageView view;float shade;
 #endif
 
 const int NORMAL_TAPS=4;
-/** Probe steps after a hit: the hit itself, the normal taps, then the shadow march. */
-#ifndef FOLIAGE_VOLUME
-const int PLANT_PROBES=1+NORMAL_TAPS+MODEL_SHADOW_STEPS;
-#else
 const int FIRST_SHADOW_STEP=1+NORMAL_TAPS;
+/** Probe steps after a hit: the hit itself, the normal taps, then the shadow march. */
 const int PLANT_PROBES=FIRST_SHADOW_STEP+MODEL_SHADOW_STEPS;
-#endif
 
 #ifndef FOLIAGE_VOLUME
 PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),1.,.0006);}
