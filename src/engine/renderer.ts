@@ -26,7 +26,8 @@ import {
 import { BAKE_TREE_VOLUME } from "./shaders/bakeTree";
 import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
-import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, traceShader } from "./shaders/trace";
+import { WavePatch } from "./wavePatch";
+import { WAVE_PASS, CLOUD_SHADOW_PASS, TREE_GRID_PASS, traceShader } from "./shaders/trace";
 import { TerrainBake, type TerrainPrograms } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
 import { bakeTreeVolume, type TreeVolumeAtlas } from "./treeTextures";
@@ -43,6 +44,7 @@ const PREVIEW_DETAIL_PIXEL_ANGLE_RAD = 0.00065;
 const STILL_DETAIL_MIN_EDGE = 3840;
 
 interface Programs extends TerrainPrograms {
+  readonly waves: ShaderProgram;
   readonly cloudShadow: ShaderProgram;
   readonly refinement: ShaderProgram;
   readonly noise: ShaderProgram;
@@ -61,6 +63,7 @@ export class LandscapeRenderer {
   /** Camera pass per crown model, built the first time a scene asks for it. */
   private readonly tracePrograms = new Map<CrownModel, ShaderProgram>();
   private readonly terrain: TerrainBake;
+  private readonly waves: WavePatch;
   private readonly cloudShadow: CloudShadowMap;
   private readonly targets: AccumulationTargets;
   private readonly noiseVolume: WebGLTexture;
@@ -90,6 +93,7 @@ export class LandscapeRenderer {
       erosionResolve: createProgram(gl, EROSION_RESOLVE, "Erosion resolve"),
       surface: createProgram(gl, BAKE_SURFACE, "Surface"),
       shadow: createProgram(gl, BAKE_SHADOW, "Shadow"),
+      waves: createProgram(gl, WAVE_PASS, "Breaking waves"),
       cloudShadow: createProgram(gl, CLOUD_SHADOW_PASS, "Cloud shadow"),
       refinement: createProgram(gl, REFINEMENT, "Preview refinement"),
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
@@ -108,6 +112,7 @@ export class LandscapeRenderer {
       noiseVolume: this.noiseVolume,
     });
     this.treeGrid = new TreeGrid(gl, this.programs.treeGrid);
+    this.waves = new WavePatch(gl, this.programs.waves, this.capabilities.surfaceFormat);
     this.cloudShadow = new CloudShadowMap(gl, this.programs.cloudShadow);
     this.targets = new AccumulationTargets(gl, this.capabilities);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
@@ -131,7 +136,9 @@ export class LandscapeRenderer {
   }
 
   dispose(): void {
+    this.terrain.dispose();
     this.treeGrid.dispose();
+    this.waves.dispose();
     this.cloudShadow.dispose();
     this.starMap.dispose();
   }
@@ -171,10 +178,15 @@ export class LandscapeRenderer {
   }
 
   /** Bakes terrain and sun visibility when the scene needs it. Cheap when nothing changed. */
-  prepare(scene: ResolvedScene): void {
+  hasTerrain(scene: ResolvedScene): boolean {
+    return this.terrain.matches(scene);
+  }
+
+  prepare(scene: ResolvedScene, purpose?: "preview"): boolean {
     bindTexture(this.gl, UNIT.earthDem, this.gl.TEXTURE_2D, this.earthDemTexture);
-    this.terrain.prepare(scene);
+    if (!this.terrain.prepare(scene, purpose)) return false;
     this.hasBakedTerrain = true;
+    return true;
   }
 
   /** Ground height (km) near a point, never below the rendered surface. */
@@ -183,7 +195,7 @@ export class LandscapeRenderer {
   }
 
   surfaceLevel(scene: ResolvedScene, x: number, z: number): number {
-    return Math.max(this.groundHeight(x, z), scene.waterLevel);
+    return Math.max(this.terrain.groundHeight(x, z, true), scene.waterLevel);
   }
 
   surfaceLevelForFrame(frame: Frame): number {
@@ -245,8 +257,8 @@ export class LandscapeRenderer {
   accumulate(target: AccumulationTarget, frame: Frame, options: { quality: Quality; region?: Region; adaptive?: boolean }): void {
     const { quality, region } = options;
     const gl = this.gl;
-    if (!this.hasBakedTerrain || frame.camera.altitude < ORBITAL_SKIP_BAKE_KM) {
-      this.prepare(frame.scene);
+    if (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.prepare(frame.scene)) {
+      throw new Error("Terrain bake is still in progress");
     }
     const write = slot(target.samples);
     const read = slot(target.samples + 1);
@@ -272,6 +284,8 @@ export class LandscapeRenderer {
     const starState = this.starMap.state;
     this.bindBakedTextures();
     const environment = this.environmentUniforms(frame, viewLat, viewLon);
+    const waterDetail = quality === 2 || this.capabilities.deviceClass === "desktop" ? 1 : .55;
+    const waves = this.waves.prepare(frame, environment, waterDetail);
     const trees = this.treeGrid.prepare(frame, environment);
     this.cloudShadow.prepare(frame, environment);
     const adaptive = options.adaptive && target.refinement && sample >= WARMUP_SAMPLES;
@@ -284,6 +298,7 @@ export class LandscapeRenderer {
     this.trace(frame.scene.crowns).use({
       ...environment,
       ...trees,
+      ...waves,
       adaptive: adaptive ? 1 : 0,
       refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
       cloudShadowTex: UNIT.cloudShadow,
@@ -316,6 +331,7 @@ export class LandscapeRenderer {
       camRight: basis.right,
       camUp: basis.up,
       tanHalfFov: basis.tanHalfFov,
+      waterDetail,
       quality,
     });
     drawFullscreenTriangle(gl);
@@ -333,12 +349,13 @@ export class LandscapeRenderer {
       ...frame.scene.shading,
       ...cloudLayerUniforms(frame),
       heightTex: UNIT.height,
+      flowTex: UNIT.flow,
+      coastTex: UNIT.coast,
       noiseTex: UNIT.noise,
       earthDemTex: UNIT.earthDem,
       earthEast: enu.east,
       earthUp: enu.up,
       earthNorth: enu.north,
-      weatherAnchor: frame.scene.weatherAnchor,
       cloudOriginFrac: worldTileOrigin(enu, NOISE_TILE_KM).frac,
       tileSize: TILE_KM,
       maxHeight: this.terrain.peakHeight,
@@ -355,14 +372,18 @@ export class LandscapeRenderer {
     // History reads only level zero. Build bloom mips once per displayed or saved image.
     gl.generateMipmap(gl.TEXTURE_2D);
     bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
+    const aspect = target.width / target.height;
+    const relative = aspect / (frame.viewAspect ?? aspect);
+    const cropScale = [Math.min(1, relative), Math.min(1, 1 / relative)] as const;
     this.programs.finish.use({
+      cropScale,
       ...frame.scene.grade,
-      ...sunShaftUniforms(this.basis(frame), frame.scene, target.width / target.height),
+      ...sunShaftUniforms(this.basis(frame), frame.scene, aspect, cropScale),
       image: UNIT.image,
       blueNoiseTex: UNIT.blueNoise,
       accumQuantized: this.accumQuantized,
       resolution: [output.width, output.height],
-      sourceHeight: target.height,
+      sourceHeight: target.height / cropScale[1],
     });
     drawFullscreenTriangle(gl);
   }

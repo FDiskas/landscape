@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { GALLERY } from "./app/gallery";
+import { GALLERY, galleryCamera } from "./app/gallery";
 import { isShortcutBlocked } from "./app/inputGuards";
 import { useBirds } from "./app/useBirds";
 import { useSavedView } from "./app/useSavedView";
@@ -13,6 +13,7 @@ import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, landscapeCamera, type CameraState } from "./engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
 import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMode } from "./engine/cloudLayers";
+import { seasonDeclination } from "./engine/waterModel";
 import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
 import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import {
@@ -25,6 +26,7 @@ import {
   type AdjustableKey,
   type SceneSettings,
 } from "./engine/settings";
+import type { WaterChange } from "./ui/WaterEditor";
 import { AdjustPanel } from "./ui/AdjustPanel";
 import { CoordinateField } from "./ui/CoordinateField";
 import { ExportPanel } from "./ui/ExportPanel";
@@ -64,7 +66,7 @@ function CropFrame({ aspect }: { aspect: number }) {
 const RefineStatus = memo(function RefineStatus({ store, error }: { readonly store: RefinementStore; readonly error: string | null }) {
   const refinement = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const refining =
-    refinement && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+    refinement?.visible && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
   const refinePercent = refining !== null ? Math.round(refining * 100) : 0;
   return (
     <>
@@ -99,22 +101,23 @@ export function App() {
   const onSunDrag = useCallback((angles: { readonly bearing: number; readonly elevation: number }) => {
     setSettings((current) => ({ ...current, ...angles }));
   }, []);
-  const { controller, earthDem, error, refinementStore, mainRefined } = useViewport(canvasRef, initial, {
+  const { controller, earthDem, error, refinementStore, mainRefined, baking } = useViewport(canvasRef, { settings, camera }, {
     onSunDrag,
     onCameraChange: setCamera,
   });
   const thumbnailCategory: ThumbnailCategory =
     panel === "gallery" || panel === "landscape" || panel === "lighting" ? panel : null;
   const thumbnails = useThumbnails(controller, {
+    canvas: canvasRef,
     mainRefined,
     category: thumbnailCategory,
     activeLandscape: settings.landscape,
     activeLighting: settings.lighting,
   });
-  const savedView = useSavedView(controller, { settings, camera });
-  const drawBirds = useBirds(controller, birdsRef, playing);
-  const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
-  const sharer = useShare(controller, { settings, camera, decorate: drawBirds });
+  const savedView = useSavedView(controller);
+  const drawBirds = useBirds(controller, birdsRef);
+  const exporter = useWallpaperExport(controller, { decorate: drawBirds, overlay: birdsRef });
+  const sharer = useShare(controller, { decorate: drawBirds });
 
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
   useEffect(() => controller?.setMode(mode), [controller, mode]);
@@ -123,6 +126,8 @@ export function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const cameraRef = useRef(camera);
+  const initialHome = useMemo(() => galleryCamera(initial), [initial]);
+  const homeCamera = useRef(initialHome);
   cameraRef.current = camera;
 
   const currentEarthLocation = useMemo(() => {
@@ -145,7 +150,7 @@ export function App() {
   const currentEarthRef = useRef(currentEarthLocation);
   currentEarthRef.current = currentEarthLocation;
 
-  const liveCloudPreview = useMemo(
+  const liveScene = useMemo(
     () => resolveScene(settings, currentEarthLocation),
     [settings, currentEarthLocation],
   );
@@ -161,17 +166,9 @@ export function App() {
   /** Applies a complete view atomically: landscape, lighting, every adjustment, seed, coordinates, and camera. */
   const applyView = useCallback(
     (view: ViewState): void => {
+      homeCamera.current = galleryCamera(view);
       const nextCamera = controller ? controller.setView(view.settings, view.camera) : view.camera;
-      setSettings(view.settings);
-      setCamera(nextCamera);
-    },
-    [controller],
-  );
-
-  /** Applies a newly jumped Real Earth view and refines scenic fjord/lake framing when present. */
-  const applyScenicView = useCallback(
-    (view: ViewState): void => {
-      const nextCamera = controller ? controller.frameScenicView(view.settings, view.camera) : view.camera;
+      setPlaying(false);
       setSettings(view.settings);
       setCamera(nextCamera);
     },
@@ -186,8 +183,8 @@ export function App() {
       const currentCamera = cameraRef.current;
       const location = earthDem ? seedToEarthLocation(earthDem, seed) : null;
       if (location) {
-        const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, location.latDeg);
-        applyScenicView({
+        const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, location.latDeg, seasonDeclination(currentSettings.season, location.latDeg));
+        applyView({
           settings: { ...currentSettings, seed, water: 0, ...nextSolar },
           camera: frameEarthTarget(location, currentCamera.fov),
         });
@@ -199,16 +196,16 @@ export function App() {
         camera: { ...currentCamera, x: framing.x, z: framing.z, yaw: framing.yaw },
       });
     },
-    [applyScenicView, applyView, earthDem],
+    [applyView, earthDem],
   );
 
   const changeLandscape = useCallback(
     (landscape: SceneSettings["landscape"]): void => {
       const nextSettings = withLandscape(settingsRef.current, landscape);
       const nextCamera = landscapeCamera(landscape, nextSettings.seed);
-      applyScenicView({ settings: nextSettings, camera: nextCamera });
+      applyView({ settings: nextSettings, camera: nextCamera });
     },
-    [applyScenicView],
+    [applyView],
   );
 
   const changeLighting = useCallback(
@@ -216,7 +213,7 @@ export function App() {
       const next = withLighting(settingsRef.current, id);
       const rig = LIGHTING[id];
       const coords = currentCoordsRef.current;
-      const solar = coords && rig.stars < 1 ? solarAnglesForLocation(coords.latDeg, rig) : null;
+      const solar = coords && rig.stars < 1 ? solarAnglesForLocation(coords.latDeg, rig, seasonDeclination(next.season, coords.latDeg)) : null;
       const resolved = solar ? { ...next, ...solar } : next;
       controller?.setSettings(resolved);
       setSettings(resolved);
@@ -262,13 +259,31 @@ export function App() {
   const toggleLighting = useCallback(() => togglePanel("lighting"), [togglePanel]);
   const toggleAdjust = useCallback(() => togglePanel("adjust"), [togglePanel]);
   const closePanel = useCallback(() => setPanel(null), []);
-  const togglePlaying = useCallback(() => setPlaying((value) => !value), []);
+  const pause = useCallback(() => {
+    if (!playing || !controller) return;
+    const time = controller.snapshot().settings.time;
+    controller.setPlaying(false);
+    setPlaying(false);
+    setSettings(current => ({ ...current, time }));
+  }, [controller, playing]);
+  const togglePlaying = useCallback(() => playing ? pause() : setPlaying(true), [playing, pause]);
+  const changeWater = useCallback((change: WaterChange) => {
+    setSettings(current => {
+      if (!("layer" in change)) return { ...current, ...change };
+      const model = current.waterModel ?? resolveScene(current, currentEarthRef.current).waterModel;
+      const { layer, type } = change;
+      return { ...current, waterModel: { ...model, [layer]: { ...model[layer], type } } };
+    });
+  }, []);
   const hideUi = useCallback(() => setHidden(true), []);
 
   const sharerRef = useRef(sharer);
   sharerRef.current = sharer;
   const triggerShare = useCallback(() => void sharerRef.current.share(), []);
-  const saveCurrentToGallery = useCallback(() => void savedViewRef.current.saveCurrent(), []);
+  const saveCurrentToGallery = useCallback(() => {
+    pause();
+    void savedViewRef.current.saveCurrent();
+  }, [pause]);
 
   const selectLandscape = useCallback(
     (id: SceneSettings["landscape"]) => {
@@ -328,16 +343,19 @@ export function App() {
     const currentSettings = settingsRef.current;
     const currentLat = currentCamera.lat;
     const currentLon = currentCamera.lon;
+    const home = homeCamera.current;
+    if (home && home.lat === currentLat && home.lon === currentLon) {
+      updateCamera(home);
+      return;
+    }
     if (earthDem && currentLat !== undefined && currentLon !== undefined) {
-      applyScenicView({
-        settings: currentSettings,
-        camera: frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), currentCamera.fov),
-      });
+      const target = frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), currentCamera.fov);
+      updateCamera(controller?.scenicCamera(target) ?? target);
       return;
     }
     const framing = defaultCamera(currentSettings.landscape, currentSettings.seed);
     updateCamera({ ...framing, lat: currentLat, lon: currentLon });
-  }, [applyScenicView, earthDem, updateCamera]);
+  }, [controller, earthDem, updateCamera]);
 
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
@@ -369,19 +387,15 @@ export function App() {
     (coords: EarthCoords): void => {
       const currentSettings = settingsRef.current;
       const currentCamera = cameraRef.current;
-      const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, coords.latDeg);
+      const nextSolar = adaptSolarForLocation(currentSettings, currentCoordsRef.current?.latDeg ?? null, coords.latDeg, seasonDeclination(currentSettings.season, coords.latDeg));
       const nextSettings: SceneSettings = { ...currentSettings, water: 0, ...nextSolar };
       const isOrbital = currentCamera.altitude >= ORBITAL_ALTITUDE_KM || !earthDem;
       const nextCamera = isOrbital
         ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg }
         : frameEarthTarget(sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg), currentCamera.fov);
-      if (isOrbital) {
-        applyView({ settings: nextSettings, camera: nextCamera });
-      } else {
-        applyScenicView({ settings: nextSettings, camera: nextCamera });
-      }
+      applyView({ settings: nextSettings, camera: nextCamera });
     },
-    [applyScenicView, applyView, earthDem],
+    [applyView, earthDem],
   );
 
   const galleryProps = useMemo(
@@ -399,10 +413,11 @@ export function App() {
   );
 
   return (
-    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={mainRefined}>
+    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={mainRefined} data-baking={baking}>
       <canvas ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
-      <RefineStatus store={refinementStore} error={error} />
+      {baking && !error ? <div className="status" role="status">Baking water…</div>
+        : <RefineStatus store={refinementStore} error={error} />}
       {error && <div className="status error">{error}</div>}
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
 
@@ -425,8 +440,11 @@ export function App() {
             settings={settings}
             camera={camera}
             surfaceElevationKm={controller?.surfaceElevationKm ?? 0}
-            derivedCloudLayers={liveCloudPreview.derivedCloudLayers}
-            resolvedCloudSystem={liveCloudPreview.cloudSystem}
+            waterModel={liveScene.waterModel}
+            playing={playing}
+            onWaterChange={changeWater}
+            derivedCloudLayers={liveScene.derivedCloudLayers}
+            resolvedCloudSystem={liveScene.cloudSystem}
             onSetting={handleSetting}
             onCrowns={handleCrowns}
             onCloudMode={handleCloudMode}
@@ -457,6 +475,7 @@ export function App() {
           <div className="glass dock">
             <PresetPicker
               label="Landscape"
+              note="Resets place, terrain, water level and vegetation. Keeps manual water layers."
               options={LANDSCAPE_OPTIONS}
               value={settings.landscape}
               thumbnails={thumbnails.landscapes}
@@ -471,7 +490,7 @@ export function App() {
               value={settings.lighting}
               thumbnails={thumbnails.lightings}
               open={panel === "lighting"}
-              note="Changes sun position and light mood only."
+              note="Changes light and Auto sea state. Keeps the channel and manual water layers."
               onToggle={toggleLighting}
               onSelect={selectLighting}
             />

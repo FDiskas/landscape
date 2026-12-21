@@ -22,12 +22,13 @@ const SHAFT_GAIN = 1.1;
 const OVERCAST_SHAFT_DAMPING = 0.85;
 
 /** Animation phases and wind drift for clouds, fog, and trees. Layer altitudes come directly from cloudLayers.ts. */
-export function cloudLayerUniforms({ scene, time }: Frame): UniformValues {
+export function cloudLayerUniforms({ scene, camera, time }: Frame): UniformValues {
   const [shiftX, shiftZ] = scene.cloudShift;
   const [windX, windZ] = CLOUD_WIND_KM_PER_S;
   return {
     fogWind: FOG_WIND_DIRECTION,
-    cloudShift: [shiftX + windX * time, shiftZ + windZ * time],
+    cloudShift: [shiftX + (camera.offsetX ?? 0) + windX * time, shiftZ + (camera.offsetZ ?? 0) + windZ * time],
+    waveOffset: [camera.offsetX ?? 0, camera.offsetZ ?? 0],
     cloudTime: time,
     cloudEvolve: CLOUD_EVOLVE_KM_PER_S * time,
     fogPhase: FOG_BREATH_RAD_PER_S * time,
@@ -36,10 +37,10 @@ export function cloudLayerUniforms({ scene, time }: Frame): UniformValues {
 }
 
 /** Where the sun shows on the screen, and the strength of its light shafts. */
-export function sunShaftUniforms(basis: CameraBasis, scene: ResolvedScene, aspect: number): UniformValues {
+export function sunShaftUniforms(basis: CameraBasis, scene: ResolvedScene, aspect: number, crop: readonly [number, number] = [1, 1]): UniformValues {
   const onScreen = projectDirection(basis, scene.sunDir, aspect);
   if (!onScreen) return { emitter: [0.5, 0.5], shaft: [0, 0, 0] };
-  const edge = Math.min(onScreen[0], onScreen[1], 1 - onScreen[0], 1 - onScreen[1]);
+  const edge = .5 - Math.max(Math.abs(onScreen[0] - .5) * crop[0], Math.abs(onScreen[1] - .5) * crop[1]);
   const inFrame = Math.min(1, Math.max(0, (edge + 0.03) * 8));
   const cloudClear = 1 - scene.cloudSystem.sunDiffusion * OVERCAST_SHAFT_DAMPING;
   const energy = inFrame * scene.haze * scene.haloStrength * cloudClear * SHAFT_GAIN;

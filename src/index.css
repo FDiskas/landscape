@@ -910,9 +910,9 @@ button {
 }
 
 .adjust-panel .adjust-tabs button {
-  flex: 1;
-  padding: 6px 4px;
-  font-size: 12.5px;
+  flex: 1 auto;
+  padding: 6px 2px;
+  font-size: clamp(11px, 3.1vw, 12px);
 }
 
 .slider {
@@ -1285,7 +1285,7 @@ button {
   }
 
   .adjust-panel .adjust-tabs button {
-    padding: 8px 4px;
+    padding: 8px 1px;
   }
 }
 
@@ -1404,4 +1404,64 @@ button {
   color: var(--text);
   font: inherit;
   font-size: 12px;
+}
+
+.water-editor {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+
+.water-editor .cloud-layer-summary {
+  padding: 9px 10px;
+  justify-content: flex-start;
+}
+
+.water-editor .cloud-layer-name {
+  flex: 1;
+}
+
+.water-editor .cloud-layer-summary::after {
+  content: "›";
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.water-editor details[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.water-editor .cloud-layer-item::details-content {
+  transition: none;
+}
+
+.water-editor .cloud-layer-body {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+}
+
+.water-menu {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.water-menu select {
+  color-scheme: dark;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--hover);
+  border: 1px solid rgba(255,255,255,.15);
+  border-radius: 7px;
+  font: inherit;
+  padding: 6px;
+  width: 65%;
+}
+
+.water-menu option {
+  background: #19212a;
 }

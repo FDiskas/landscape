@@ -657,7 +657,7 @@ export function encodeCloudLayers(layers: CloudLayersState): string {
     if (!l.enabled) continue;
     const def = CLOUD_GENERA[id];
     parts.push(
-      `${def.code}:${Math.round(l.coverage * 100)},${l.baseMeters},${l.thicknessMeters},${Math.round(l.density * 100)},${Math.round(l.scale * 100)},${l.windDirectionDeg}`,
+      `${def.code}:${l.coverage * 100},${l.baseMeters},${l.thicknessMeters},${l.density * 100},${l.scale * 100},${l.windDirectionDeg}`,
     );
   }
   return parts.join(";");

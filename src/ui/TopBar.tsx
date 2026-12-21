@@ -52,7 +52,7 @@ export const TopBar = memo(function TopBar({
           <button
             type="button"
             className="icon-button"
-            title={playing ? "Pause clouds and birds (Space)" : "Play clouds and birds (Space)"}
+            title={playing ? "Pause water, clouds and birds (Space)" : "Play water, clouds and birds (Space)"}
             aria-label={playing ? "Pause" : "Play"}
             aria-pressed={playing}
             onClick={onPlay}

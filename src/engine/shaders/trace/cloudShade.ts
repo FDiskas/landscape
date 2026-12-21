@@ -66,7 +66,7 @@ float cloudTransmittance(vec3 p,int samples){
 export const BAKE_CLOUD_SHADOW = /* glsl */ `
 void main(){
   vec2 xz=(gl_FragCoord.xy/resolution-.5)*tileSize;
-  float y=max(baseHeight(xz),waterLevel)-earthDrop(length(xz));
+  float y=max(baseHeight(xz),waterAt(xz))-earthDrop(length(xz));
   float transmission=cloudTransmittance(vec3(xz.x,y,xz.y),16);
   frag=vec4(transmission,0.,0.,1.);
 }
@@ -77,5 +77,14 @@ uniform sampler2D cloudShadowTex;
 float cloudShadow(vec3 p){
   if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
   return textureLod(cloudShadowTex,p.xz/tileSize+.5,0.).r;
+}
+
+// A sunlit bank of broken clouds is a broad secondary source, sharing
+// the direction of the sun but illuminating the shaded sides of crowns.
+float canopySun(vec3 p){
+  float cover=cloudShadow(p);
+  float broken=4.*cloudGlobalCover*(1.-cloudGlobalCover)*(1.-cloudSunDiffusion);
+  float scatter=broken*isOcean*(1.-smoothstep(20.,36.,windSpeed))*smoothstep(.05,.4,sunDir.y);
+  return mix(cover,1.,.52*scatter);
 }
 `;

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { loadSavedView, storeSavedView, type SavedView } from "./savedView";
 import { renderGalleryThumbnail } from "./useThumbnails";
-import type { ViewState } from "./urlState";
 import type { ViewportController } from "./viewport";
 
 export interface SavedViewSlot {
@@ -12,7 +11,7 @@ export interface SavedViewSlot {
 }
 
 /** The visitor's own gallery entry, kept in this browser's local storage. */
-export function useSavedView(controller: ViewportController | null, current: ViewState): SavedViewSlot {
+export function useSavedView(controller: ViewportController | null): SavedViewSlot {
   const [saved, setSaved] = useState<SavedView | null>(loadSavedView);
   const [saving, setSaving] = useState(false);
 
@@ -20,7 +19,8 @@ export function useSavedView(controller: ViewportController | null, current: Vie
     if (!controller || saving) return;
     setSaving(true);
     try {
-      const next = { view: current, thumbnail: await renderGalleryThumbnail(controller, current) };
+      const view = controller.snapshot();
+      const next = { view, thumbnail: await renderGalleryThumbnail(controller, view) };
       if (!storeSavedView(next)) console.warn("The browser refused to store the view; it stays until the page closes.");
       setSaved(next);
     } finally {

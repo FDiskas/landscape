@@ -28,6 +28,7 @@ export class CloudShadowMap {
     if (frame.scene.cloudSystem.overallCover <= 0.004 || frame.scene.sunDir[1] <= 0.01) return;
     const last = this.previous;
     if (last && last.scene === frame.scene && last.time === frame.time &&
+        last.camera.offsetX === frame.camera.offsetX && last.camera.offsetZ === frame.camera.offsetZ &&
         last.camera.lat === frame.camera.lat && last.camera.lon === frame.camera.lon) return;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.target.framebuffer);

@@ -29,6 +29,7 @@ import { QUALITY, type Frame, type Region } from "../engine/frame";
 import { LandscapeRenderer } from "../engine/renderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
+import type { ViewState } from "./urlState";
 import type { BirdView } from "./birds";
 import { meanBrightness } from "./exportImage";
 import { isShortcutBlocked } from "./inputGuards";
@@ -41,6 +42,7 @@ export interface SunAngles {
 }
 
 export interface ViewportListener {
+  onBaking(active: boolean): void;
   onSunDrag(angles: SunAngles): void;
   onCameraChange(camera: CameraState): void;
   onConverge(samples: number, total: number): void;
@@ -54,6 +56,7 @@ export interface StillRequest {
   readonly width: number;
   readonly height: number;
   readonly samples: number;
+  readonly aspect?: number;
   readonly onProgress?: (fraction: number) => void;
   readonly signal?: AbortSignal;
   /** Draws over the finished image, for example the birds, in that image's view. */
@@ -62,10 +65,9 @@ export interface StillRequest {
 
 const PREVIEW_SAMPLES = 24;
 const IDLE_PIXEL_BUDGET = 2_400_000;
-const MOTION_PIXEL_BUDGET = 420_000;
-/** Pixels drawn per frame while the animation plays, and how many frames its running average holds. */
-const PLAY_PIXEL_BUDGET = 900_000;
-const PLAY_HISTORY = 16;
+const MOTION_PIXEL_BUDGET = 920_000;
+/** Pixels drawn per frame while the animation plays. */
+const PLAY_PIXEL_BUDGET = 1_800_000;
 const SETTLE_MS = 200;
 const MAX_DEVICE_PIXEL_RATIO = 2;
 /** The size of the trial still that shows whether the device can render pictures at all. */
@@ -168,13 +170,18 @@ export class ViewportController {
   private readonly keys = new Set<string>();
   private boost = false;
   private busy = false;
+  private stillRequests = 0;
   private traceVersion = 0;
   private cameraVersion = 0;
   private gradeDirty = false;
   private liveTerrainStale = false;
   private cachedSurfaceElevationKm = 0;
-  private cloudOffset: readonly [number, number] = [0, 0];
-  private weatherAnchor: readonly [number, number, number] | null = null;
+  private activeFrame?: Frame;
+  private activeSettings?: SceneSettings;
+  private baking = false;
+  private awaitingReplacement = false;
+  private recenterElevation?: number;
+  private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
   private lastIdleSampleAt = 0;
   private yieldIdleFrame = false;
@@ -202,7 +209,7 @@ export class ViewportController {
     this.settings = settings;
     this.cameraState = camera;
     this.scene = resolveScene(settings, this.resolveLocation(settings, camera));
-    this.weatherAnchor = this.scene.weatherAnchor;
+    this.clock = settings.time;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame({ scene: this.scene, camera, time: 0 });
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
@@ -223,11 +230,10 @@ export class ViewportController {
   }
 
   private ensureLiveTerrain(): void {
-    if (!this.liveTerrainStale || this.contextLost || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM || !this.rendererReady()) {
+    if (this.busy || !this.liveTerrainStale || this.contextLost || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM || !this.rendererReady()) {
       return;
     }
-    this.renderer.prepare(this.scene);
-    this.liveTerrainStale = false;
+    if (this.renderer.prepare(this.scene)) this.liveTerrainStale = false;
   }
 
   private scheduleTick(): void {
@@ -283,7 +289,7 @@ export class ViewportController {
 
   /** Ground or water surface elevation (km ASL) directly beneath the camera. */
   get surfaceElevationKm(): number {
-    if (this.liveTerrainStale) return this.cachedSurfaceElevationKm;
+    if (this.liveTerrainStale || this.baking) return this.cachedSurfaceElevationKm;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame({
       scene: this.scene,
       camera: this.cameraState,
@@ -338,31 +344,49 @@ export class ViewportController {
   }
 
   /** The view as drawn on screen, at screen size: what a person can still save when no larger picture fits. */
-  captureView(decorate?: StillRequest["decorate"]): ImageData {
+  captureView(overlay?: HTMLCanvasElement | null): ImageData {
     const image = this.renderer.readCanvas();
-    if (!decorate) return image;
-    this.ensureLiveTerrain();
-    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
-    return decorated(image, (context) => decorate(context, this.viewOf(frame, image.width, image.height)));
+    if (!overlay?.width || !overlay.height) return image;
+    return decorated(image, context => context.drawImage(overlay, 0, 0, image.width, image.height));
   }
 
-  private withCloudOffset(scene: ResolvedScene): ResolvedScene {
-    const [offsetX, offsetZ] = this.cloudOffset;
-    const weatherAnchor = this.weatherAnchor ?? scene.weatherAnchor;
-    if (offsetX === 0 && offsetZ === 0 && weatherAnchor === scene.weatherAnchor) return scene;
-    const [baseX, baseZ] = scene.cloudShift;
-    return { ...scene, cloudShift: [baseX + offsetX, baseZ + offsetZ], weatherAnchor };
+  /** Shared links and queued exports capture the last displayed frame before yielding. */
+  snapshot(): ViewState {
+    return {
+      settings: { ...(this.activeSettings ?? this.settings), time: this.activeFrame?.time ?? this.clock },
+      camera: this.activeFrame?.camera ?? this.cameraState,
+    };
+  }
+
+  get time(): number {
+    return this.clock;
   }
 
   private resolveCurrentScene(settings: SceneSettings, camera: CameraState): ResolvedScene {
-    return this.withCloudOffset(resolveScene(settings, this.resolveLocation(settings, camera)));
+    return resolveScene(settings, this.resolveLocation(settings, camera));
+  }
+
+  private beginBake(): void {
+    if (this.baking || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM) return;
+    this.baking = true;
+    this.awaitingReplacement ||= !!this.activeFrame;
+    this.activeFrame = undefined;
+    this.activeSettings = undefined;
+    this.listener.onBaking(true);
+  }
+
+  private changeScene(settings: SceneSettings, camera: CameraState): void {
+    const next = this.resolveCurrentScene(settings, camera);
+    if (next.terrainKey !== this.scene.terrainKey) this.beginBake();
+    this.scene = next;
   }
 
   setSettings(settings: SceneSettings): void {
     if (areSettingsEqual(this.settings, settings)) return;
     const gradeOnly = isGradeOnlyChange(this.settings, settings);
+    if (settings.time !== this.settings.time) this.clock = settings.time;
     this.settings = settings;
-    this.scene = this.resolveCurrentScene(settings, this.cameraState);
+    this.changeScene(settings, this.cameraState);
     if (gradeOnly && this.target && this.target.samples > 0) {
       this.gradeDirty = true;
       this.scheduleTick();
@@ -384,40 +408,35 @@ export class ViewportController {
       clamped.pitch !== this.cameraState.pitch ||
       clamped.fov !== this.cameraState.fov ||
       clamped.lat !== this.cameraState.lat ||
-      clamped.lon !== this.cameraState.lon;
-    if (!settingsChanged && !cameraChanged) return this.cameraState;
+      clamped.lon !== this.cameraState.lon ||
+      clamped.offsetX !== this.cameraState.offsetX || clamped.offsetZ !== this.cameraState.offsetZ;
+    this.setPlaying(false);
+    this.clock = settings.time;
+    if (!settingsChanged && !cameraChanged && this.activeFrame?.time === this.clock) return this.cameraState;
+    this.pendingCameraNotify = false;
+    this.pendingSunNotify = null;
+    this.clearHeldInput();
+    this.recenterElevation = undefined;
     const gradeOnly = settingsChanged && !cameraChanged && isGradeOnlyChange(this.settings, settings);
     this.settings = settings;
     this.cameraState = clamped;
-    this.cloudOffset = [0, 0];
-    this.scene = resolveScene(settings, this.resolveLocation(settings, clamped));
-    this.weatherAnchor = this.scene.weatherAnchor;
+    this.changeScene(settings, clamped);
     if (gradeOnly && this.target && this.target.samples > 0) {
       this.gradeDirty = true;
       this.scheduleTick();
       return this.cameraState;
     }
-    if (settingsChanged) this.traceVersion += 1;
+    if (settingsChanged || this.activeFrame?.time !== this.clock) this.traceVersion += 1;
     if (cameraChanged) this.cameraVersion += 1;
     this.touch();
     this.notifyViewListeners();
     return this.cameraState;
   }
 
-  /**
-   * Applies a newly jumped Real Earth view and refines the camera onto open fjord/lake water when present
-   * using the baked CPU height probe so coordinates like Geiranger always frame their water and peaks.
-   */
-  frameScenicView(settings: SceneSettings, camera: CameraState): CameraState {
-    const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
-    const candidateScene = resolveScene(settings, this.resolveLocation(settings, clamped));
-    let framed = clamped;
-    if (clamped.altitude < ORBITAL_SKIP_BAKE_KM && !this.contextLost && this.rendererReady()) {
-      this.renderer.prepare(candidateScene);
-      this.liveTerrainStale = false;
-      framed = refineScenicCameraOnTerrain(clamped, candidateScene, (x, z) => this.renderer.groundHeight(x, z));
-    }
-    return this.setView(settings, framed);
+  /** Only explicit resets may reframe a view using the loaded terrain. */
+  scenicCamera(camera: CameraState): CameraState {
+    if (!this.renderer.hasTerrain(this.scene)) return camera;
+    return refineScenicCameraOnTerrain(camera, this.scene, (x, z) => this.renderer.groundHeight(x, z));
   }
 
   setMode(mode: InteractionMode): void {
@@ -434,30 +453,34 @@ export class ViewportController {
   }
 
   /** The view as the birds see it: drawn into an image of the given size. */
-  birdView(width: number, height: number): BirdView {
-    this.ensureLiveTerrain();
-    return this.viewOf({ scene: this.scene, camera: this.cameraState, time: this.clock }, width, height);
+  birdView(width: number, height: number): BirdView | null {
+    if (!this.activeFrame || this.liveTerrainStale) return null;
+    return this.viewOf(this.activeFrame, width, height);
   }
 
   private viewOf(frame: Frame, width: number, height: number): BirdView {
+    const basis = this.renderer.basis(frame);
     return {
-      basis: this.renderer.basis(frame),
+      basis,
+      time: frame.time,
+      seed: frame.scene.seed,
+      altitude: frame.camera.altitude,
+      viewTanHalfFov: basis.tanHalfFov * Math.max(1, width / height / (frame.viewAspect ?? width / height)),
       width,
       height,
       haze: frame.scene.haze,
-      groundHeight: (x, z) => this.renderer.groundHeight(x, z),
+      groundHeight: (x, z) => this.renderer.surfaceLevel(frame.scene, x, z),
     };
   }
 
   setCamera(camera: CameraState): void {
+    this.recenterElevation = undefined;
     const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
     const originChanged = clamped.lat !== this.cameraState.lat || clamped.lon !== this.cameraState.lon;
     this.cameraState = clamped;
     this.cameraVersion += 1;
     if (originChanged) {
-      this.cloudOffset = [0, 0];
-      this.scene = resolveScene(this.settings, this.resolveLocation(this.settings, clamped));
-      this.weatherAnchor = this.scene.weatherAnchor;
+      this.changeScene(this.settings, clamped);
     }
     this.touch();
     this.notifyViewListeners();
@@ -475,18 +498,15 @@ export class ViewportController {
       this.notifyViewListeners();
       return;
     }
-    this.cloudOffset = [this.cloudOffset[0] + clamped.x, this.cloudOffset[1] + clamped.z];
-    const nextScene = this.resolveCurrentScene(this.settings, recentered);
-    let nextCamera = recentered;
-    if (recentered.altitude < ORBITAL_SKIP_BAKE_KM && this.rendererReady() && !this.contextLost) {
-      const oldSurface = this.renderer.surfaceLevel(this.scene, clamped.x, clamped.z);
-      this.renderer.prepare(nextScene);
-      this.liveTerrainStale = false;
-      const newSurface = this.renderer.surfaceLevel(nextScene, recentered.x, recentered.z);
-      nextCamera = { ...recentered, altitude: clampAltitude(oldSurface + clamped.altitude - newSurface) };
+    if (recentered.altitude < ORBITAL_SKIP_BAKE_KM) {
+      this.recenterElevation = this.renderer.surfaceLevel(this.scene, clamped.x, clamped.z) + clamped.altitude;
     }
-    this.scene = nextScene;
-    this.cameraState = nextCamera;
+    this.scene = this.resolveCurrentScene(this.settings, recentered);
+    this.cameraState = {
+      ...recentered,
+      offsetX: (clamped.offsetX ?? 0) + clamped.x,
+      offsetZ: (clamped.offsetZ ?? 0) + clamped.z,
+    };
     this.cameraVersion += 1;
     this.touch();
     this.notifyViewListeners();
@@ -497,7 +517,11 @@ export class ViewportController {
    * responsive. Requests run one after another, never interleaved.
    */
   renderStill(request: StillRequest): Promise<ImageData> {
-    const result = this.stillQueue.then(() => this.renderStillNow(request, false));
+    const frozen = { ...request, aspect: this.aspect };
+    this.stillRequests++;
+    const result = this.stillQueue.then(() => this.renderStillNow(frozen, false)).finally(() => {
+      this.stillRequests--;
+    });
     this.stillQueue = result.catch(() => undefined);
     return result;
   }
@@ -513,9 +537,9 @@ export class ViewportController {
   }
 
   private isMainViewPending(): boolean {
-    if (this.contextLost || !this.rendererReady()) return true;
+    if (this.baking || this.contextLost || !this.rendererReady()) return true;
     if (this.isInteracting(performance.now())) return true;
-    if (this.playing) return false;
+    if (this.playing) return true;
     const expectedKey = this.currentIdleTargetKey();
     return !this.target || this.targetKey !== expectedKey || this.target.samples < PREVIEW_SAMPLES;
   }
@@ -529,8 +553,8 @@ export class ViewportController {
   }
 
   private async waitForMainPriority(signal?: AbortSignal): Promise<void> {
-    while (this.busy || this.isMainViewPending()) {
-      if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+    while (this.busy || this.stillRequests || this.isMainViewPending()) {
+      if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
       await nextFrame();
     }
     if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
@@ -544,12 +568,17 @@ export class ViewportController {
         : resolveEarthLocation(this.earthDem, request.settings, request.camera);
     const scene = resolveScene(request.settings, location);
     while (!this.renderer.isReady(scene)) {
-      if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
       await nextFrame();
     }
     if (yieldToMain) {
       await yieldToUi(THUMBNAIL_IDLE_GAP_MS);
       await this.waitForMainPriority(request.signal);
+    } else {
+      while (this.busy) {
+        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        await nextFrame();
+      }
     }
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
@@ -558,7 +587,7 @@ export class ViewportController {
       if (!yieldToMain) {
         await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
       }
-      if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
       const target = this.allocateStillTarget(request.width, request.height, yieldToMain);
       try {
         if (scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey) {
@@ -586,8 +615,9 @@ export class ViewportController {
     const quality = yieldToMain ? QUALITY.preview : QUALITY.final;
     const frame: Frame = {
       scene,
-      camera: { ...request.camera, fov: fovForAspect(request.camera.fov, this.aspect, width / height) },
-      time: this.clock,
+      camera: { ...request.camera, fov: fovForAspect(request.camera.fov, request.aspect ?? width / height, width / height) },
+      time: request.settings.time,
+      viewAspect: request.aspect,
     };
     const tiles = exportTiles(width, height, this.exportTileEdge);
     const total = tiles.length * samples;
@@ -595,11 +625,15 @@ export class ViewportController {
     let perFrame = 1;
     for (let sample = 0; sample < samples; sample++) {
       for (let index = 0; index < tiles.length; ) {
-        if (yieldToMain && this.isMainViewPending()) {
+        if (yieldToMain && (this.stillRequests || this.isMainViewPending())) {
           this.busy = false;
           this.scheduleTick();
           await this.waitForMainPriority(request.signal);
           this.busy = true;
+        }
+        while (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
+          if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+          await nextFrame();
         }
         const started = performance.now();
         const end = Math.min(tiles.length, index + perFrame);
@@ -608,7 +642,7 @@ export class ViewportController {
         request.onProgress?.(Math.min(1, done / total));
         if (yieldToMain) await yieldToUi(0);
         await nextFrame();
-        if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
         const elapsed = performance.now() - started;
         perFrame = elapsed < TARGET_FRAME_MS ? perFrame + 1 : Math.max(1, perFrame - 1);
       }
@@ -652,6 +686,7 @@ export class ViewportController {
   }
 
   dispose(): void {
+    this.disposed = true;
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     if (this.notifyFrame !== 0) {
@@ -700,6 +735,37 @@ export class ViewportController {
     return this.drag !== null || this.keys.size > 0 || now - this.lastInteraction < SETTLE_MS;
   }
 
+  private rememberFrame(frame: Frame): void {
+    this.awaitingReplacement = false;
+    this.activeFrame = frame;
+    this.activeSettings = this.settings;
+    this.notifyViewListeners();
+  }
+
+  private preparePreview(): boolean {
+    const camera = this.cameraState;
+    const ready = camera.altitude >= ORBITAL_SKIP_BAKE_KM || this.renderer.prepare(this.scene, "preview");
+    if (!ready) {
+      // A thumbnail can temporarily own the terrain buffers. The displayed scene is still valid.
+      if (this.activeFrame?.scene.terrainKey !== this.scene.terrainKey) this.beginBake();
+      return false;
+    }
+    if (this.recenterElevation !== undefined) {
+      const surface = this.renderer.surfaceLevel(this.scene, camera.x, camera.z);
+      this.cameraState = { ...camera, altitude: clampAltitude(this.recenterElevation - surface) };
+    }
+    this.recenterElevation = undefined;
+    if (this.baking) {
+      this.baking = false;
+      this.listener.onBaking(false);
+    }
+    if (this.cameraState !== camera) {
+      this.cameraVersion++;
+      this.listener.onCameraChange(this.cameraState);
+    }
+    return true;
+  }
+
   private readonly tick = (now: number): void => {
     this.animation = 0;
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
@@ -709,7 +775,23 @@ export class ViewportController {
       this.scheduleTick();
       return;
     }
+    let ready: boolean;
+    try {
+      ready = this.preparePreview();
+    } catch (problem) {
+      this.listener.onBaking(false);
+      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
+      return;
+    }
+    if (!ready) {
+      this.scheduleTick();
+      return;
+    }
     this.flyWithKeys(dt);
+    if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.hasTerrain(this.scene)) {
+      this.scheduleTick();
+      return;
+    }
     if (this.playing) this.clock += dt;
     const moving = this.isInteracting(now);
     const animating = this.playing && !moving;
@@ -721,10 +803,12 @@ export class ViewportController {
     const target = this.ensureTarget(width, height, moving);
     const total = moving || animating ? 1 : PREVIEW_SAMPLES;
     const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+    if (this.playing) target.samples = 0;
 
     if (!animating && target.samples >= total) {
       if (this.gradeDirty) {
         this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+        this.rememberFrame(frame);
         this.gradeDirty = false;
       }
       if (moving || this.playing || this.keys.size > 0 || this.drag !== null) {
@@ -740,16 +824,18 @@ export class ViewportController {
       return;
     }
 
-    // Playing, the image is a running average of the last few frames, so drifting clouds stay smooth.
-    // Stepping back by two keeps the ping-pong texture each sample writes.
-    if (animating && target.samples >= PLAY_HISTORY + 2) target.samples -= 2;
     this.renderer.accumulate(target, frame, {
       quality: moving ? QUALITY.motion : QUALITY.preview,
       adaptive: !moving && !animating,
     });
     this.liveTerrainStale = false;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-    this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+    // Keep the previous image on the canvas through a stationary scene
+    // change. Publish the replacement and its completion together.
+    if (!this.awaitingReplacement || target.samples >= total) {
+      this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+      this.rememberFrame(frame);
+    }
     this.gradeDirty = false;
     this.listener.onConverge(animating ? total : target.samples, total);
 
@@ -835,7 +921,7 @@ export class ViewportController {
     const nextZ = camera.z + deltaZ;
     // Compensate for terrain slope change so scrolling horizontally over hills stays level instead of drifting vertically.
     const surfaceDelta =
-      camera.altitude < ORBITAL_RECENTER_ALTITUDE_KM
+      camera.altitude < ORBITAL_RECENTER_ALTITUDE_KM && this.renderer.hasTerrain(this.scene)
         ? this.renderer.surfaceLevel(this.scene, nextX, nextZ) - this.renderer.surfaceLevel(this.scene, camera.x, camera.z)
         : 0;
     this.applyFlightCamera({
@@ -955,6 +1041,7 @@ export class ViewportController {
   private readonly onContextLost = (event: Event): void => {
     event.preventDefault();
     this.contextLost = true;
+    this.renderer.dispose();
     this.target = null;
     this.targetKey = "";
     this.listener.onError("Graphics context was reset by the device. Waiting to restore…");

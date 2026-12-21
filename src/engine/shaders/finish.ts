@@ -11,7 +11,7 @@ export const FINISH = /* glsl */ `
 ${COMMON}
 ${ACCUMULATION_CODEC}
 uniform sampler2D image, blueNoiseTex;
-uniform vec2 resolution;
+uniform vec2 resolution,cropScale;
 uniform float sourceHeight;
 uniform float exposure, contrast, saturation, warmth, grain, vignette, bloom;
 uniform vec3 shadowTint, highlightTint;
@@ -47,13 +47,14 @@ float dither(vec2 p){
 
 vec3 lightShafts(vec2 uv,float noise,float lodBase){
   vec2 ray=emitter-uv;
-  float r=length(ray*vec2(resolution.x/resolution.y,1.));
+  float r=cropScale.y*length(ray*vec2(resolution.x/resolution.y,1.));
   if(shaft.r<=0.||r>1.1)return vec3(0);
   float stop=min(.99,.45/max(r,.001));
   float flux=0.;
   for(int i=0;i<24;i++){
     float t=(float(i)+noise)/24.;
     vec2 p=uv+ray*(t*stop);
+    if(any(greaterThan(abs(p-.5),vec2(.5))))break;
     // Blurred enough that one narrow cloud gap lights a soft fan, not a thin streak, yet a ridge notch still cuts a clear beam.
     float aperture=textureLod(image,p,lodBase+2.).a;
     float base=textureLod(image,p,lodBase+6.).a;
@@ -93,7 +94,7 @@ void main(){
   c*=mix(tint,vec3(1.),smoothstep(.8,1.,luma));
   luma=dot(c,vec3(.2126,.7152,.0722));
   c=max(mix(vec3(luma),c,saturation),0.);
-  vec2 edge=uv-.5;
+  vec2 edge=(uv-.5)*cropScale;
   c*=1.-vignette*dot(edge,edge)*1.25;
   c+=(dither(gl_FragCoord.yx+17.)-.5)*grain*.045+(noise-.5)/255.;
   frag=vec4(c,1);

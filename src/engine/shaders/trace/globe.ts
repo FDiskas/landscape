@@ -9,7 +9,6 @@ ${ORBITAL_CLOUDS}
 // ---------------------------------------------------------------- globe
 const float GLOBE_ATMO_KM=110.;
 const float GLOBE_MAX_PEAK_KM=10.5;
-const float GLOBE_DECLINATION_DEG=20.;
 const float ORBITAL_BLEND_START_KM=12.,ORBITAL_VIEW_KM=22.;
 
 float orbitalBlend(){return smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm);}
@@ -107,48 +106,6 @@ vec3 globeTerrainNormal(vec3 ecef,float footprintKm){
   return normalize(vec3(dot(ecefNormal,earthEast),dot(ecefNormal,earthUp),dot(ecefNormal,earthNorth)));
 }
 
-/**
- * Shared distant/orbital water shading: responds to Ripples, Water colour/absorption, and local sky
- * reflections so the 15-21 km handover from shadeWater has no hard seam or mirror mismatch.
- */
-vec3 shadeGlobeWater(vec3 uLocal,vec3 rd,float depthKm,float cloudVis,vec3 sunLit,vec3 ambient,float orbitalShare){
-  vec3 shallowTint=mix(waterScatter*2.4,vec3(.018,.092,.148),orbitalShare);
-  vec3 midOcean=mix(waterScatter*1.1,vec3(.007,.040,.112),orbitalShare);
-  vec3 abyss=mix(waterScatter*.65,vec3(.003,.017,.062),orbitalShare);
-  vec3 bodyAlbedo=mix(shallowTint,midOcean,smoothstep(0.,.18,depthKm));
-  bodyAlbedo=mix(bodyAlbedo,abyss,smoothstep(.18,3.2,depthKm));
-
-  float ndl=max(dot(uLocal,sunDir),0.);
-  float facing=max(dot(-rd,uLocal),0.);
-  float sigma=.005+.055*ripples;
-  float theta=acos(min(facing,1.)),lean2=1.2*sigma;
-  float fresnel=.25*schlickWater(cos(max(theta-lean2,0.)))+.5*schlickWater(facing)+.25*schlickWater(cos(min(theta+lean2,1.5707)));
-
-  // Sky reflection matches shadeWater near ground and transitions smoothly to space skylight in orbit.
-  vec3 reflDir=reflect(rd,uLocal);
-  reflDir=normalize(vec3(reflDir.x,abs(reflDir.y)+.004,reflDir.z));
-  vec3 dummyAir;
-  vec3 localSkyRefl=skyRadiance(reflDir,max(pixelAngle,.004),dummyAir)+solarDisc(reflDir,cloudVis);
-  vec3 spaceSkyRefl=skyLight*(.24+.35*smoothstep(-.12,.22,dot(uLocal,sunDir)));
-  vec3 reflected=mix(localSkyRefl,spaceSkyRefl,orbitalShare);
-
-  vec3 body=bodyAlbedo*(sunLit*ndl*cloudVis+ambient);
-  vec3 color=mix(body,reflected,fresnel*mix(1.,.55,orbitalShare));
-
-  // Ripples-aware GGX sun glint (narrow mirror at ripples=0, broad shimmering track at ripples=1).
-  if(ndl>0.){
-    vec3 hv=normalize(sunDir-rd);
-    float alpha=sqrt(.018*.018+2.2*sigma*sigma+.014*ripples);
-    float hn=max(dot(uLocal,hv),0.);
-    float a2=alpha*alpha;
-    float denom=hn*hn*(a2-1.)+1.;
-    float ggx=a2/(PI*denom*denom+1e-5);
-    float specGain=mix(.45,.28,orbitalShare);
-    color+=sunLit*cloudVis*ggx*fresnel*ndl*specGain;
-  }
-  return color;
-}
-
 /** Shades a hit on the real Earth sphere (oceans, continents, lakes, rivers, mountains, glaciers, clouds). */
 vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
@@ -177,10 +134,16 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
   }
 
   // Treat below-sea-level mapped lakes or open ocean cleanly using global seaLevel.
-  bool isSea=elevKm<=seaLevel&&inlandWater<.45;
+  float level=seaLevel;
+  float fresh=0.;
+  if(relief>0.){
+    level=mix(seaLevel,waterAt(p.xz),relief);
+    fresh=relief*max(1.-isOcean,textureLod(flowTex,p.xz/tileSize,0.).b);
+  }
+  bool isSea=elevKm<=level&&(inlandWater<.45||relief>.5);
   vec3 surfaceColor;
   if(isSea){
-    surfaceColor=shadeGlobeWater(uLocal,rd,max(seaLevel-elevKm,.001),cloudVis,sunLit,ambient,orbitalShare);
+    surfaceColor=distantWater(uLocal,rd,max(level-elevKm,.001),cloudVis,sunLit,ambient,orbitalShare,fresh);
   }else{
     float footprintKm=tHit*pixelAngle;
     vec3 n=globeTerrainNormal(ecef,footprintKm);
@@ -217,7 +180,7 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
     landAlbedo=mix(landAlbedo,rockCol,rockShare);
 
     // Seasonal snow & permanent glaciers matching local snowLine near ground and planetary snow bands in orbit.
-    float localSummer=tanh(latDeg/22.)*(GLOBE_DECLINATION_DEG/23.44);
+    float localSummer=tanh(latDeg/22.)*(declinationDeg/23.44);
     float maritimeWarm=globeGeoRegion(latDeg,lonDeg,45.,70.,-12.,24.,5.)*.55;
     float seasonShift=localSummer*.55*smoothstep(12.,55.,absLat);
     float extraSnow=max(0.,snowSetting-1.);
@@ -232,12 +195,19 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
 
     float skyOcc=.65+.35*sat(dot(n,uLocal));
     vec3 groundShade=landAlbedo*(sunLit*ndl*cloudVis+ambient*skyOcc);
-    // Mapped lakes use the shared water shader; rivers appear softly as damp valleys in orbit.
+    // Sub-pixel channels contribute by area, fading into the mapped coverage.
     float lakeMask=smoothstep(.72,.92,inlandWater);
     float riverMask=smoothstep(.42,.72,inlandWater)*(1.-lakeMask)*smoothstep(30.,350.,cameraAltitudeKm);
-    if(lakeMask>.01||riverMask>.01){
-      vec3 waterShade=shadeGlobeWater(uLocal,rd,.06,cloudVis,sunLit,ambient,orbitalShare);
-      surfaceColor=mix(groundShade,waterShade,sat(lakeMask+riverMask*.25));
+    float mapped=sat(lakeMask+riverMask*.25*sqrt(dischargeScale));
+    float path=.06;
+    if(relief>0.){
+      vec4 shelf=textureLod(coastTex,vec3(p.xz/tileSize,1.),0.);
+      mapped=mix(mapped,shelf.z*smoothstep(.03,.16,footprintKm),relief);
+      path=mix(path,shelf.w*.001,relief);
+    }
+    if(mapped>.001){
+      vec3 waterShade=distantWater(uLocal,rd,path,cloudVis,sunLit,ambient,orbitalShare,1.);
+      surfaceColor=mix(groundShade,waterShade,mapped);
     }else{
       surfaceColor=groundShade;
     }
@@ -252,11 +222,11 @@ vec3 shadeLocalGlobeHit(vec3 p,vec3 rd,float tHit){
 
 float globeSurfaceHeight(vec3 p,float radius){
   float local=localReliefShare(p.xz);
-  if(local==1.)return max(baseHeight(p.xz),seaLevel);
+  if(local==1.)return max(baseHeight(p.xz),waterAt(p.xz));
   float water;
   float e=globeElevationKm(localDirToEcef((p-EARTH_CENTER)/radius),water);
   float height=water>=.45?e:max(e,seaLevel);
-  if(local>0.)height=mix(height,max(baseHeight(p.xz),seaLevel),local);
+  if(local>0.)height=mix(height,max(baseHeight(p.xz),waterAt(p.xz)),local);
   return height;
 }
 

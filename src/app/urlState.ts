@@ -1,3 +1,4 @@
+import { decodeWater, SEASONS, type Season } from "../engine/waterModel";
 import { clampAltitude, clampPitch, defaultCamera, type CameraState } from "../engine/camera";
 import { CROWN_MODELS, LANDSCAPES, LIGHTING, type CrownModel, type LandscapeId, type LightingId } from "../engine/catalog";
 import {
@@ -16,7 +17,7 @@ export interface ViewState {
 }
 
 const CAMERA_KEYS = ["x", "z", "altitude", "yaw", "pitch", "fov"] as const;
-const PRECISION = 4;
+const PRECISION = 10;
 
 function isLandscape(value: string | null): value is LandscapeId {
   return value !== null && Object.hasOwn(LANDSCAPES, value);
@@ -84,7 +85,7 @@ export function readViewState(hash: string): ViewState {
   const lon = readOptionalNumber(params, "c.lon");
   const presetPreview = LANDSCAPES[numeric.landscape].previewCoords;
   const hasExplicitCoords = lat !== undefined && lon !== undefined;
-  const isLegacyShareLink = !hasExplicitCoords && hash.length > 1;
+  const isLegacyShareLink = !hasExplicitCoords && !params.has("c.origin") && hash.length > 1;
 
   // Legacy prod share links stored absolute exposure (including preset.exposure); convert cleanly to relative trim.
   const isLegacyHash = !params.has("cloudMode") && rawCloudHeight !== undefined && rawCloudHeight <= 20;
@@ -96,6 +97,9 @@ export function readViewState(hash: string): ViewState {
 
   const settings: SceneSettings = {
     ...numeric,
+    time: Math.max(0, numeric.time),
+    season: Object.hasOwn(SEASONS, params.get("season") ?? "") ? params.get("season") as Season : base.season,
+    waterModel: decodeWater(params.get("waterModel")),
     seed: clampSeed(numeric.seed),
     crowns: isCrownModel(crowns) ? crowns : base.crowns,
     cloudMode,
@@ -103,11 +107,14 @@ export function readViewState(hash: string): ViewState {
     cloudHeight,
     exposure,
   };
+  const offsetX = readOptionalNumber(params, "c.offsetX");
+  const offsetZ = readOptionalNumber(params, "c.offsetZ");
   const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
   return {
     settings,
     camera: {
       ...camera,
+      ...(offsetX !== undefined && offsetZ !== undefined ? { offsetX, offsetZ } : {}),
       pitch: clampPitch(camera.pitch),
       altitude: clampAltitude(camera.altitude),
       ...(hasExplicitCoords
@@ -122,6 +129,10 @@ export function readViewState(hash: string): ViewState {
 export function writeViewState({ settings, camera }: ViewState): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(settings)) {
+    if (key === "waterModel") {
+      if (value) params.set(key, JSON.stringify(value));
+      continue;
+    }
     if (key === "cloudLayers") {
       if (settings.cloudMode === "manual") {
         const encoded = encodeCloudLayers(settings.cloudLayers);
@@ -132,9 +143,15 @@ export function writeViewState({ settings, camera }: ViewState): string {
     params.set(key, typeof value === "number" ? String(Number(value.toFixed(PRECISION))) : String(value));
   }
   for (const key of CAMERA_KEYS) params.set(`c.${key}`, String(Number(camera[key].toFixed(PRECISION))));
+  if (camera.offsetX !== undefined && camera.offsetZ !== undefined) {
+    params.set("c.offsetX", String(camera.offsetX));
+    params.set("c.offsetZ", String(camera.offsetZ));
+  }
   if (camera.lat !== undefined && camera.lon !== undefined) {
     params.set("c.lat", String(Number(camera.lat.toFixed(PRECISION))));
     params.set("c.lon", String(Number(camera.lon.toFixed(PRECISION))));
+  } else {
+    params.set("c.origin", "seed");
   }
   return `#${params.toString()}`;
 }

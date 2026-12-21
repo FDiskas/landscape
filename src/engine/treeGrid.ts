@@ -13,8 +13,8 @@ import {
 } from "./gl";
 
 export const TREE_CELL_KM = 0.006;
-export const TREE_GRID_SIZE = 512;
-export const CANOPY_LIMIT_KM = 1.32;
+export const TREE_GRID_SIZE = 1024;
+export const CANOPY_LIMIT_KM = 2.32;
 export const TALLEST_TREE_KM = 0.03;
 // The fractional part of the tile index stores tree height divided by this scale.
 export const TREE_HEIGHT_SCALE_KM = 0.032;
@@ -35,13 +35,13 @@ export function treeGridKey(scene: ResolvedScene, origin: readonly number[], env
   ].join("|");
 }
 
-/** One RGBA32F texel per potential tree. The 4 MiB window is shared by all rays and export tiles. */
+/** One RGBA32F texel per potential tree. The 16 MiB window is shared by all rays and export tiles. */
 export class TreeGrid {
   private readonly target: RenderTexture;
   private previousKey = "";
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly program: ShaderProgram) {
-    const texture = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: TREE_GRID_SIZE, height: TREE_GRID_SIZE });
+    const texture = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: TREE_GRID_SIZE, height: TREE_GRID_SIZE, mipmaps: true });
     this.target = { texture, framebuffer: createFramebuffer(gl, texture) };
   }
 
@@ -58,6 +58,8 @@ export class TreeGrid {
       gl.viewport(0, 0, TREE_GRID_SIZE, TREE_GRID_SIZE);
       this.program.use({ ...environment, ...uniforms, surfaceTex: UNIT.surface });
       drawFullscreenTriangle(gl);
+      // A filtered height of zero excludes the entire neighbourhood.
+      gl.generateMipmap(gl.TEXTURE_2D);
       this.previousKey = key;
     }
     return uniforms;

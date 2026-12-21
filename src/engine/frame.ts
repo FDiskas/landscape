@@ -16,4 +16,5 @@ export interface Frame {
   readonly camera: CameraState;
   /** Seconds of animation played: the clouds drift with it. */
   readonly time: number;
+  readonly viewAspect?: number;
 }

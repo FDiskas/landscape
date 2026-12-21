@@ -6,7 +6,7 @@ import { LANDSCAPES, LIGHTING } from "../engine/catalog";
 /** Directory that holds shared scenes; mount a persistent volume here. */
 const DATA_DIR = process.env.DATA_DIR ?? "./data/shares";
 const MAX_IMAGE_BYTES = 1_000_000;
-const MAX_STATE_CHARS = 2_000;
+const MAX_STATE_CHARS = 6_000;
 const ID_LENGTH = 10;
 const ID_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${ID_LENGTH}}$`);
 const RATE_LIMIT = { windowMs: 60 * 60 * 1000, max: 30 };

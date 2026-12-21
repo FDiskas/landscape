@@ -168,7 +168,7 @@ vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
     vec3 tuftPerturb=(microNoise.rgb-.5)*(1.48*leafFade);
     n=normalize(n+tuftPerturb-n*dot(tuftPerturb,n));
   }
-  float cover=cloudShadow(p);
+  float cover=canopySun(p);
   float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat(heightAboveGround/TREE_HEIGHT);
@@ -214,7 +214,7 @@ vec3 foliageLight(vec3 ro,vec3 rd,PlantProbe plants,vec3 air){
   float ground=groundHeight(p.xz,d);
   // Same sky as the solid crowns and the ground: under cloud the whole overcast dome is the light, not the
   // clear zenith's skylight alone, which left volume crowns near-black against the lit slopes behind them.
-  float cover=cloudShadow(p);
+  float cover=canopySun(p);
   float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
   vec3 sky=overcastSky(cover);
   float lowness=1.-sat((p.y-ground)/TREE_HEIGHT);

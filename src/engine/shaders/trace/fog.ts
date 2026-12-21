@@ -15,7 +15,7 @@ float fogAltitude(vec3 p){return p.y+earthDrop(length(p.xz));}
 /** Floor (km) that the cold air pools on: the water, or the valley floor; on a calm clear night each hollow's floor. */
 float fogBase(vec2 xz){
   vec2 floors=textureLod(valleyFloorTex,xz/tileSize,0.).rg;
-  return max(waterLevel,mix(floors.x,floors.y,fogWeather.w));
+  return max(waterAt(xz),mix(floors.x,floors.y,fogWeather.w));
 }
 
 /**
@@ -34,7 +34,7 @@ float fogReachInWeather(){
 }
 
 /** Highest the fog can reach over a plan point (km): where a ray stays above it, it meets no fog. */
-float fogCeiling(vec2 xz){return max(fogBase(xz)+fogReach,waterLevel+FOG_STEAM_KM*3.);}
+float fogCeiling(vec2 xz){return max(fogBase(xz)+fogReach,waterAt(xz)+FOG_STEAM_KM*3.);}
 
 /** Contrast about the middle of a noise value: the noise's narrow bell gives too little swing for tops and gaps. */
 float fogContrast(float n){return sat((n-.5)*2.4+.5);}
@@ -61,8 +61,8 @@ FogColumn fogColumn(vec2 xz,float base,float footprint){
   FogColumn c;
   vec2 uv=xz/tileSize,q=fogDrift(xz);
   float burn=fogWeather.x,wind=fogWeather.y;
-  c.ground=max(baseHeight(xz),waterLevel);
-  c.land=smoothstep(0.,FOG_SHORE_KM,c.ground-waterLevel);
+  c.ground=max(baseHeight(xz),waterAt(xz));
+  c.land=smoothstep(0.,FOG_SHORE_KM,c.ground-waterAt(xz));
   // The valley's sides, a few km wide: how high they stand tells the shelter, and their slope the upslope flow.
   float sides=textureLod(heightTex,uv,FOG_TERRAIN_MIP).r;
   c.shelter=smoothstep(0.,FOG_SHELTER_KM,sides-base);
@@ -92,7 +92,7 @@ FogColumn fogColumn(vec2 xz,float base,float footprint){
 vec3 fogDensity(vec3 p,float footprint){
   float y=fogAltitude(p);
   float base=fogBase(p.xz);
-  bool steaming=fogWeather.z>0.&&y<waterLevel+FOG_STEAM_KM*3.;
+  bool steaming=fogWeather.z>0.&&y<waterAt(p.xz)+FOG_STEAM_KM*3.;
   if(y>base+fogReach&&!steaming)return vec3(0);
   vec2 q=fogDrift(p.xz);
   FogColumn c=fogColumn(p.xz,base,footprint);
@@ -125,7 +125,7 @@ vec3 fogDensity(vec3 p,float footprint){
   }
   // Steam: where cold air lies over warmer water, wisps rise off the surface in thin columns.
   if(steaming&&c.land<1.){
-    float rise=y-waterLevel;
+    float rise=y-waterAt(p.xz);
     vec4 wisp=ditheredNoise(vec3(q.x,(rise-fogPhase*FOG_STEAM_RISE)*.35,q.y),FOG_STEAM_WISP_KM,footprint);
     d+=fogWeather.z*(1.-c.land)*exp(-max(rise,0.)/FOG_STEAM_KM)*smoothstep(.45,.75,wisp.g)*FOG_STEAM_DENSITY;
   }

@@ -1,4 +1,4 @@
-import { memo, useEffect, useId } from "react";
+import { memo } from "react";
 import {
   CLOUD_BAND_INFO,
   CLOUD_BANDS,
@@ -12,7 +12,8 @@ import {
   type CloudMode,
   type ResolvedCloudSystem,
 } from "../engine/cloudLayers";
-import { CloudGenusIcon, InfoIcon } from "./icons";
+import { InfoTip } from "./InfoTip";
+import { CloudGenusIcon } from "./icons";
 import { Slider } from "./Slider";
 
 export interface CloudLayerEditorProps {
@@ -25,70 +26,8 @@ export interface CloudLayerEditorProps {
   readonly onLayerChange: (id: CloudGenusId, patch: Partial<CloudLayerState>) => void;
 }
 
-let hintFallbackInstalled = false;
-
-/** Installs the Modern Web Guidance beforetoggle fallback so hint toggletips light-dismiss on browsers without popover="hint". */
-function ensureHintPopoverFallback(): void {
-  if (hintFallbackInstalled || typeof document === "undefined") return;
-  hintFallbackInstalled = true;
-  const probe = document.createElement("div") as HTMLDivElement & { popover?: string };
-  if (!("popover" in probe)) return;
-  probe.popover = "hint";
-  if (probe.popover === "hint") return;
-  document.addEventListener(
-    "beforetoggle",
-    (event) => {
-      const toggle = event as ToggleEvent;
-      const target = toggle.target as (HTMLElement & { popover?: string }) | null;
-      if (!target || toggle.newState !== "open") return;
-      if (target.getAttribute("popover") === "hint" && target.id) {
-        if (document.querySelector(`[popovertarget="${CSS.escape(target.id)}"]`)) {
-          target.popover = "auto";
-        }
-      }
-    },
-    true,
-  );
-}
-
 function formatMetersAsl(meters: number): string {
   return `${Math.round(meters).toLocaleString("en-US")} m`;
-}
-
-interface InfoTipProps {
-  readonly label: string;
-  readonly text: string;
-}
-
-/** Compact info icon ("i") backed by a native popover toggletip so explanations stay out of the way until asked. */
-function InfoTip({ label, text }: InfoTipProps) {
-  const tipId = useId();
-  return (
-    <span
-      className="info-tip-wrap"
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
-      <button
-        type="button"
-        className="info-tip-button"
-        aria-label={label}
-        popoverTarget={tipId}
-        popoverTargetAction="toggle"
-        {...({ interestfor: tipId } as Record<string, string>)}
-      >
-        <InfoIcon />
-      </button>
-      <div
-        id={tipId}
-        role="tooltip"
-        className="info-tip-popover"
-        popover="hint"
-      >
-        {text}
-      </div>
-    </span>
-  );
 }
 
 const AUTO_INFO_TEXT =
@@ -107,9 +46,6 @@ export const CloudLayerEditor = memo(function CloudLayerEditor({
   onModeChange,
   onLayerChange,
 }: CloudLayerEditorProps) {
-  useEffect(() => {
-    ensureHintPopoverFallback();
-  }, []);
 
   return (
     <div className="cloud-editor">

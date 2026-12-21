@@ -11,9 +11,14 @@ import type {
 import { SLIDER_GROUPS, WATER_LEVEL_STEP_METERS, type AdjustableKey, type SceneSettings } from "../engine/settings";
 import { CloudLayerEditor } from "./CloudLayerEditor";
 import { CloseIcon } from "./icons";
+import { WaterEditor, type WaterChange } from "./WaterEditor";
+import type { WaterModel } from "../engine/waterModel";
 import { Slider } from "./Slider";
 
 interface AdjustPanelProps {
+  readonly waterModel: WaterModel;
+  readonly playing: boolean;
+  readonly onWaterChange: (change: WaterChange) => void;
   readonly settings: SceneSettings;
   readonly camera: CameraState;
   /** Surface elevation (km ASL) beneath the camera, used to show both AGL and ASL height. */
@@ -167,6 +172,7 @@ export const AdjustPanel = memo(function AdjustPanel({
   surfaceElevationKm,
   derivedCloudLayers,
   resolvedCloudSystem,
+  waterModel, playing, onWaterChange,
   onSetting,
   onCrowns,
   onCloudMode,
@@ -264,6 +270,7 @@ export const AdjustPanel = memo(function AdjustPanel({
   }
 
   const controls = controlsForTab(tabId);
+  const sliders = controls.map(control => <ControlView key={control.id} control={control} />);
   const displayLayers = settings.cloudMode === "auto" ? derivedCloudLayers : settings.cloudLayers;
 
   const tabBar = (
@@ -300,9 +307,12 @@ export const AdjustPanel = memo(function AdjustPanel({
       {tabBar}
 
       <div className="adjust-controls">
-        {controls.map((control) => (
-          <ControlView key={control.id} control={control} />
-        ))}
+        {tabId === "water" ? (
+          <WaterEditor settings={settings} model={waterModel} playing={playing}
+            onChange={onWaterChange} activeSliderId={activeSliderId} onSliderDragStart={setActiveSliderId}>
+            {sliders}
+          </WaterEditor>
+        ) : sliders}
         {tabId === "sky" && (
           <CloudLayerEditor
             mode={settings.cloudMode}

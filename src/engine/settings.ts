@@ -1,3 +1,4 @@
+import { deriveWater, seasonDeclination, waterUniforms, type Season, type WaterModel } from "./waterModel";
 import { NOISE_TILE_KM } from "./bakeLayout";
 import {
   LANDSCAPES,
@@ -41,6 +42,9 @@ export interface SceneSettings {
   readonly relief: number;
   readonly erosion: number;
   readonly water: number;
+  readonly waterModel: WaterModel | null;
+  readonly season: Season;
+  readonly time: number;
   readonly snow: number;
   readonly greenery: number;
   readonly forest: number;
@@ -70,7 +74,7 @@ export interface SceneSettings {
 
 export type AdjustableKey = Exclude<
   keyof SceneSettings,
-  "landscape" | "lighting" | "seed" | "crowns" | "cloudMode" | "cloudLayers"
+  "landscape" | "lighting" | "seed" | "crowns" | "cloudMode" | "cloudLayers" | "waterModel" | "season"
 >;
 
 export interface SliderSpec {
@@ -97,6 +101,11 @@ export const SLIDER_GROUPS: readonly SliderGroup[] = [
     sliders: [
       { key: "relief", label: "Relief", min: 0.4, max: 1.8, step: 0.01 },
       { key: "erosion", label: "Erosion", min: 0, max: 2.5, step: 0.01 },
+    ],
+  },
+  {
+    title: "Water",
+    sliders: [
       { key: "water", label: "Water level", min: -1, max: 1.5, step: 0.01 },
       { key: "ripples", label: "Ripples", min: 0, max: 1, step: 0.01 },
     ],
@@ -287,11 +296,11 @@ export function lightingDefaults(id: LightingId) {
 }
 
 export function defaultSettings(landscape: LandscapeId = "alpine", lighting: LightingId = "golden"): SceneSettings {
-  return { landscape, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS, ...lightingDefaults(lighting) };
+  return { landscape, seed: DEFAULT_SEED, time: 0, season: "summer", waterModel: null, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS, ...lightingDefaults(lighting) };
 }
 
 export function withLandscape(settings: SceneSettings, id: LandscapeId): SceneSettings {
-  return { ...settings, landscape: id, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS };
+  return { ...settings, landscape: id, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ripples: settings.ripples, ...NATURE_DEFAULTS };
 }
 
 /**
@@ -361,6 +370,10 @@ export interface ErosionParams {
 /** Everything the GPU needs for one scene, minus the camera and the probed terrain height. */
 export interface ResolvedScene {
   readonly terrainKey: string;
+  readonly reliefKey: string;
+  readonly weatherAnchor: Vec3;
+  readonly waterModel: WaterModel;
+  readonly seed: number;
   readonly shadowKey: string;
   readonly crowns: CrownModel;
   readonly earth: EarthLocation;
@@ -379,8 +392,6 @@ export interface ResolvedScene {
   readonly derivedCloudLayers: CloudLayersState;
   /** Offset (km) of the cloud field: each seed has its own sky. */
   readonly cloudShift: readonly [number, number];
-  /** World-fixed ECEF direction of the chosen place anchoring local weather systems. */
-  readonly weatherAnchor: Vec3;
   readonly shading: UniformValues;
   readonly grade: UniformValues;
 }
@@ -438,7 +449,8 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   const land = LANDSCAPES[settings.landscape];
   const preset = LIGHTING[settings.lighting];
   const rig = rigAtElevation(preset, settings.elevation);
-  const biome = resolveEarthBiome(earth);
+  const declinationDeg = seasonDeclination(settings.season, earth.latDeg);
+  const biome = resolveEarthBiome({ ...earth, declinationDeg });
   const reliefKm = land.shape.reliefKm;
   const effectiveFjord = Math.max(biome.fjordPotential, settings.landscape === "fjord" ? 1 - biome.aridity : 0);
   const effectiveCanyon = biome.canyonPotential;
@@ -514,7 +526,16 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   };
   const erosionStrength = land.fluvial * settings.erosion * (1 - biome.duneStrength * 0.85);
   const erosion = { strength: erosionStrength, baseLevel: baseWaterLevelKm };
-  const terrainKey = JSON.stringify({ terrain, erosion, originLat, originLon });
+  const reliefKey = JSON.stringify({ terrain, erosion, originLat, originLon });
+  const waterModel = settings.waterModel ?? deriveWater({
+    earth, biome, fjord: effectiveFjord, season: settings.season, lighting: settings.lighting,
+    storminess: settings.cloudStorminess, snow: settings.snow, seed: settings.seed,
+  });
+  const { discharge, gradient, meander, sediment, swell, chop } = waterModel;
+  const terrainKey = JSON.stringify([
+    reliefKey, discharge, gradient, meander, sediment, waterLevel,
+    swell.direction, swell.wavelength, chop.direction, chop.wavelength,
+  ]);
   const presetSnowShiftKm = land.snowFraction >= NO_SNOW_THRESHOLD ? NO_SNOW_LIFT_KM : (land.snowFraction - 0.5) * 1.15;
   const extraSnow = Math.max(0, settings.snow - 1);
   const snowLine = Math.max(
@@ -548,6 +569,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
 
   const derivedCloudLayers = deriveAutoCloudLayers({
     earth,
+    declinationDeg,
     biome,
     lighting: settings.lighting,
     sunElevationDeg: settings.elevation,
@@ -566,7 +588,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     sunElevationDeg: settings.elevation,
     isMoonlight: preset.stars >= 1,
     cloudCover: cloudSystem.overallCover,
-    ripples: settings.ripples,
+    ripples: waterModel.wind / 15,
     storminess: clamp(settings.cloudStorminess + (settings.lighting === "storm" ? 0.45 : 0), 0, 1),
   });
   const haze = settings.haze * rig.mist;
@@ -577,7 +599,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   ];
 
   return {
-    terrainKey,
+    terrainKey, reliefKey, waterModel, seed: settings.seed, weatherAnchor: enu.up,
     crowns: settings.crowns,
     earth,
     shadowKey: `${terrainKey}|${sunDir.join()}|${waterLevel.toFixed(4)}`,
@@ -593,7 +615,6 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     cloudSystem,
     derivedCloudLayers,
     cloudShift: [(settings.seed * 37.1) % CLOUD_DRIFT_KM, (settings.seed * 11.7) % CLOUD_DRIFT_KM],
-    weatherAnchor: enu.up,
     shading: {
       sunDir,
       sunColor: rig.direct,
@@ -628,8 +649,8 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       wetland: biome.wetland,
       glacier: biome.glacier,
       desertSand: biome.desertSand,
-      waterAbsorb: land.waterAbsorb,
-      waterScatter: land.waterScatter,
+      declinationDeg,
+      ...waterUniforms(waterModel, settings.season),
       cloudSeed,
       ...cloudSystemUniforms(cloudSystem),
     },

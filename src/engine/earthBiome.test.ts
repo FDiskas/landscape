@@ -155,7 +155,7 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
     expect(switched.flowers).toBe(1);
     expect(switched.relief).toBe(1);
     expect(switched.erosion).toBe(1);
-    expect(switched.ripples).toBe(0.3);
+    expect(switched.ripples).toBe(customized.ripples);
     expect(switched.lighting).toBe("sunset");
   });
 

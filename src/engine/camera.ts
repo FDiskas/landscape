@@ -13,6 +13,9 @@ export interface CameraState {
   /** Real-world latitude and longitude (degrees) of the local tangent origin; falls back to seed when omitted. */
   readonly lat?: number;
   readonly lon?: number;
+  /** Travel across previous tangent patches, for continuous weather and wave phase. */
+  readonly offsetX?: number;
+  readonly offsetZ?: number;
 }
 
 export interface CameraBasis {

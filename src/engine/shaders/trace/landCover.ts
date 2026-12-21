@@ -120,7 +120,7 @@ FieldParcel sampleFieldParcel(vec2 xz,float ground,float upness,float drainage,f
 
   // Riparian drainage corridors: wet draws and stream channels where plowing gives way to damp sedge & alder lines.
   float wetDrain=smoothstep(.34,.66,drainage);
-  float nearBank=1.-smoothstep(.008,.045,max(ground-waterLevel,0.));
+  float nearBank=1.-smoothstep(.008,.045,max(ground-waterAt(xz),0.));
   p.riparian=sat(max(wetDrain,nearBank*.75)*p.suitability);
 
   // Hedgerows along parcel borders, rural lanes, and drainage lines.
@@ -139,7 +139,7 @@ float corridorTreeCover(vec2 xz,vec2 w,vec4 macroW,vec4 midW,float ground,float 
   if(gap<.32)return 0.;
   float suit=lowlandSuitability(ground,upness);
   if(suit<=.02)return 0.;
-  float drainage=textureLod(heightTex,xz/tileSize,0.).g;
+  float drainage=drainageAt(xz);
   float riparian=smoothstep(.42,.66,drainage)*(1.-smoothstep(.78,.94,drainage))*smoothstep(.32,.68,gap)*.92;
   vec2 warped=w+(macroW.rg-.5)*.52+(midW.gb-.5)*.09;
   vec2 base=mat2(.838,-.545,.545,.838)*warped;

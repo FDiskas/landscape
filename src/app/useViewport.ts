@@ -11,6 +11,7 @@ export interface ViewportHandlers {
 }
 
 export interface Refinement {
+  readonly visible: boolean;
   readonly samples: number;
   readonly total: number;
 }
@@ -27,19 +28,22 @@ export interface ViewportHandle {
   readonly refinementStore: RefinementStore;
   /** True only while the current main 3D view has finished refining. */
   readonly mainRefined: boolean;
+  readonly baking: boolean;
 }
 
 /** Loads the bundled Earth DEM, creates the renderer for a canvas once, and reports its progress. */
-export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, initial: ViewState, handlers: ViewportHandlers): ViewportHandle {
+export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view: ViewState, handlers: ViewportHandlers): ViewportHandle {
   const [controller, setController] = useState<ViewportController | null>(null);
   const [earthDem, setEarthDem] = useState<EarthDem | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [baking, setBaking] = useState(false);
   const [mainRefined, setMainRefined] = useState(false);
   const refinementRef = useRef<Refinement | null>(null);
   const listenersRef = useRef(new Set<() => void>());
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
-  const initialRef = useRef(initial);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   const refinementStore = useMemo<RefinementStore>(
     () => ({
@@ -56,21 +60,33 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
+    let showProgress = true;
     let created: ViewportController | null = null;
     loadEarthDem(earthDemUrl)
       .then((dem) => {
         if (cancelled) return;
         setEarthDem(dem);
-        created = new ViewportController(canvas, dem, initialRef.current.settings, initialRef.current.camera, {
+        created = new ViewportController(canvas, dem, viewRef.current.settings, viewRef.current.camera, {
+          onBaking: (active) => {
+            setBaking(active);
+            if (active) {
+              showProgress = true;
+              refinementRef.current = null;
+              setMainRefined(false);
+            }
+          },
           onSunDrag: (angles) => handlersRef.current.onSunDrag(angles),
           onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
           onConverge: (samples, total) => {
             const previous = refinementRef.current;
             if (previous && previous.samples === samples && previous.total === total) return;
-            refinementRef.current = { samples, total };
+            // A gesture can interrupt the first pass before it completes.
+            if (previous && previous.total > 1 && samples <= previous.samples) showProgress = false;
+            refinementRef.current = { samples, total, visible: showProgress };
             for (const listener of listenersRef.current) listener();
             const refined = samples >= total && total > 1;
-            setMainRefined((wasRefined) => (wasRefined === refined ? wasRefined : refined));
+            if (refined) showProgress = false;
+            setMainRefined(refined);
           },
           onError: setError,
         });
@@ -85,5 +101,5 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, init
     };
   }, [canvasRef]);
 
-  return { controller, earthDem, error, refinementStore, mainRefined };
+  return { controller, earthDem, error, refinementStore, mainRefined, baking };
 }

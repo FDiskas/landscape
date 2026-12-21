@@ -97,6 +97,32 @@ vec3 solarDisc(vec3 rd,float sunSeen){
   return orbitalSunColor()*(40.*coverage*beam);
 }
 
+// The ragged lower edge of a rain squall is closer than the cloud base.
+// Project falling rain through the same moving layer for the sky, distant
+// haze and rough reflections. Low-angle light leaks through thinner veils.
+float squallStrength(){
+  return isOcean*smoothstep(16.,36.,windSpeed)*smoothstep(.42,.85,cloudGlobalCover)
+    *(1.-smoothstep(.06,.68,cameraAltitudeKm));
+}
+vec3 squallLight(vec3 rd,float footprint){
+  vec3 direction=normalize(vec3(rd.x,rd.y*1.19,rd.z));
+  vec3 q=direction*1.9+vec3(eye.x,0.,eye.z)*.18-vec3(cloudShift.x,.0,cloudShift.y)*.18;
+  vec3 roll=solidNoise(q,4.7,footprint).gba-.48;
+  q+=roll*.14;
+  float column=.72*solidNoise(q,4.1,footprint).g+.22*solidNoise(q,1.84,footprint).g
+              +.06*solidNoise(q,.44,footprint).b;
+  float rain=smoothstep(.12,.74,column-.42*rd.y+.06*roll.x);
+  float veil=smoothstep(.12,.81,column+1.32*rd.y+.25*roll.y);
+  float opening=pow(sat(dot(rd,sunDir)*.5+.5),7.)*(1.-.73*rain)*(1.-.91*veil);
+  float scud=smoothstep(.31,.69,solidNoise(q+roll*.23,.78,footprint).g);
+  vec3 wisps=q*vec3(1.,1.4,1.)+roll*.037;
+  float silver=solidNoise(wisps,.28,footprint).g*.67+solidNoise(wisps,.087,footprint).b*.33;
+  scud=sat(scud+.43*(silver-.48));
+  opening*=.41+.19*scud;
+  vec3 slate=mix(horizon*vec3(.69,.75,.81),zenith*1.4,sat(veil*.9+rain*.37));
+  return slate*(.66+.21*scud)+sunColor*vec3(1.,.83,.66)*(.51*opening+.032*rain*opening);
+}
+
 /** Diffuse sky and stars. The direct beam is added only after testing terrain and clouds. */
 vec3 skyRadiance(vec3 rd,float coneAngle,out vec3 air){
   float mu=dot(rd,sunDir);
@@ -113,7 +139,7 @@ vec3 skyRadiance(vec3 rd,float coneAngle,out vec3 air){
   vec3 glow=sunColor*halo*sunClear;
   color+=glow*(.028*exp(-4.9*a)+.152*exp(-30.*a));
   air=color;
-  if(stars>0.&&rd.y>0.)color+=starField(rd,mu,color,coneAngle);
+  if(stars>0.&&rd.y>0.)color+=starField(rd,mu,color,coneAngle)*(1.-smoothstep(.61,.86,cloudGlobalCover));
   return color+glow*(.34*exp(-170.*a)+1.5*exp(-1470.*a)+7.*exp(-14500.*a));
 }
 

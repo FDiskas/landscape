@@ -29,6 +29,7 @@ function uniformSetters(gl: WebGL2RenderingContext): ReadonlyMap<number, Uniform
     [gl.INT, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.BOOL, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_2D, (l, v) => gl.uniform1i(l, asNumber(v))],
+    [gl.SAMPLER_2D_ARRAY, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_3D, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_CUBE, (l, v) => gl.uniform1i(l, asNumber(v))],
   ]);

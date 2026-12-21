@@ -131,7 +131,9 @@ float shrubDensity(vec2 xz,float ground,float upness,float woods){
   float edge=sat(woods*3.4)*(1.-smoothstep(.42,.86,woods));
   float krummholz=smoothstep(treeLine-.14,treeLine-.04,ground)*(1.-smoothstep(treeLine+.06,treeLine+.18,ground));
   float level=smoothstep(.7,.85,upness);
-  float dry=smoothstep(waterLevel+.003,waterLevel+.012,ground);
+  float bank=ground-waterAt(xz);
+  float dry=smoothstep(.00015,.002,bank);
+  edge=max(edge,.68*(1.-smoothstep(.002,.012,bank)));
   float bare=1.-smoothstep(snowLine-.1,snowLine,ground);
   float thicket=smoothstep(.44,.68,detailNoise(xz,.075,.97,0.).b);
   float lowland=lowlandSuitability(ground,upness);

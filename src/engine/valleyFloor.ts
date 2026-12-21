@@ -20,7 +20,10 @@ type Grid = Float32Array;
  * Returns the grid interleaved: R the valley floor, G the hollow floor (never lower than the valley floor).
  */
 export function valleyFloorGrid(probe: Float32Array, probeSize: number): Float32Array {
-  const lowest = cellMinimum(probe, probeSize);
+  return valleyFloorFromMinima(cellMinimum(probe, probeSize));
+}
+
+export function valleyFloorFromMinima(lowest: Grid): Float32Array {
   const valley = smoothed(minimumAround(lowest, VALLEY_RADIUS_CELLS));
   const hollow = smoothed(minimumAround(lowest, HOLLOW_RADIUS_CELLS));
   const out = new Float32Array(VALLEY_FLOOR_SIZE * VALLEY_FLOOR_SIZE * 2);

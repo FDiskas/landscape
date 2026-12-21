@@ -76,7 +76,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float ao=s.z,convex=s.w;
   float fp=footprintDistance*pixelAngle;
   vec2 hf=groundSample(xz,footprintDistance);
-  float ground=hf.x,drainage=hf.y;
+  float ground=hf.x,drainage=drainageAt(xz);
   vec3 nBase=groundNormal(xz,footprintDistance,fp,baked);
   float fade=detailed?detailFade(footprintDistance):0.;
   float cFade=detailed?canopyFade(footprintDistance):0.;
@@ -84,12 +84,12 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 n=fade>0.?terrainNormal(xz,footprintDistance,nBase,ground):nBase;
   vec4 broad=detailNoise(xz,1.9,.43,fp);
   vec4 fine=detailNoise(xz,.21,.77,fp);
-  float rel=ground-waterLevel;
+  float rel=ground-hf.y;
   // Shore bands are measured along the ground, not up the bank: a metre of rise is a few metres of beach on a steep bank
   // and dozens on a flat one, so by height alone the band shrank to a hairline. shoreRel is the height a 7 degree bank
   // would have at the same distance from the water.
   float bankRise=sqrt(max(1.-nBase.y*nBase.y,0.))/max(nBase.y,.2);
-  float shoreRel=rel*SHORE_BANK/max(bankRise,.04);
+  float shoreRel=max(0.,p.y-hf.y)*SHORE_BANK/max(bankRise,.04);
   // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
   Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed,normalize(nBase.xz+vec2(1e-4)));
   float aboveWater=smoothstep(0.,.004,rel);
@@ -112,19 +112,41 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55)*(1.-duneStrength*.9);
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
   float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
-  float beachEdge=clamp(.0013+shoreWide*.008,.001,.0024);
+  float alluvium=smoothstep(.22,.7,drainage)*smoothstep(.85,.99,nBase.y);
+  float strand=clamp(.47+shoreWide*.94+shoreFine*.42+(fine.g-.48)*1.6,0.,1.);
+  float gravelBar=max(isOcean,alluvium*smoothstep(.25,1.3,suspendedLoad*dischargeScale));
+  // Exposed bars have a low bank angle. On steeper cut banks the
+  // vegetation and dark soil run right down to the moving channel.
+  float scarp=smoothstep(.024,.135,bankRise);
+  float exposed=mix(1.-.91*scarp,.8,isOcean);
+  float beachEdge=.00019+exposed*((.003+.005*gravelBar)*strand*strand+.001*gravelBar);
+  beachEdge*=1.+.66*smoothstep(.48,.69,broad.g);
+  beachEdge*=1.-.55*smoothstep(.12,.28,bankRise);
   // Steep banks get a strip of gravel too, only narrower.
   float sand=(1.-smoothstep(beachEdge*.5,beachEdge,shoreRel+shoreFine*.0009))*smoothstep(.45,.82,nBase.y);
-  float shoreWet=1.-smoothstep(.0001,.0016+shoreFine*.0008,shoreRel);
+  sand*=(.48+.52*strand)*(.29+.71*exposed);
+  float bar=gravelBar*(1.-isOcean)*smoothstep(.88,.995,nBase.y)*exposed;
+  float inset=rel+shoreWide*.0021+shoreFine*.0012+(fine.b-.47)*.009;
+  bar*=smoothstep(.26,.64,fine.g*.65+broad.g*.35);
+  sand=max(sand,bar*(1.-smoothstep(.0008,.0043,inset)));
+  float shoreWet=1.-smoothstep(.00005,.00027+strand*.00081,shoreRel);
+  float verge=smoothstep(.0003,.0021,rel+shoreWide*.0023+shoreFine*.0012);
+  float vegetation=smoothstep(-.003,.003,rel+(fine.g-.47)*.018+shoreWide*.005);
+  grassCover=max(grassCover,max(alluvium*verge,vegetation*scarp*(1.-smoothstep(.0,.004,rel)))*(1.-sand)*sat(humid+wetland*.75));
   // Snow lingers in gullies and hollows; wind strips the ridges.
   float drift=(broad.g-.48)*.52+(fine.g-.48)*.27-convex*.16+drainage*.24;
   float snowCover=smoothstep(snowLine-.12,snowLine+.09,ground+drift)
     *smoothstep(.42,.72,n.y+drift*.38+patchy*.44)*snow;
 
+  float frozen=frozenBanks*snow*(1.-smoothstep(.015,.09,rel))*smoothstep(.58,.88,nBase.y);
+  snowCover=max(snowCover,frozen);
   // Boulders sit embedded in the ground with a soil/scree collar around their base, never on flat lawns.
   float near=fade>0.?nearFade(footprintDistance):0.;
   vec2 stone=near>0.?boulderField(xz,boulderDensity(xz,ground,baked.y)):vec2(0);
   float boulder=smoothstep(.00008,.00024,stone.x)*near*(1.-duneStrength*.95);
+  float slab=fade*smoothstep(.0001,.0011,channelRock(xz,ground,fp));
+  boulder=max(boulder,slab);
+  sand*=1.-boulder;
   float boulderCollar=smoothstep(.00001,.00014,stone.x)*(1.-boulder)*near*(1.-duneStrength*.95);
   grassCover*=1.-boulder;
   scree*=1.-boulder;
@@ -136,7 +158,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec2 beds=rockBeds(xz,ground,fp);
   vec3 rock=rockAlbedo(p,fp,drainage,beds)*clamp(1.+bump.w*.95,.52,1.15);
   // The riser of each bed is shaded by the overhang of the one above.
-  rock*=mix(.72,1.,smoothstep(0.,.25,beds.x));
+  rock*=mix(.91,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
   if(detailed)rock=weatheredRock(rock,p,n,drainage);
   // Arid deserts warm exposed strata and mantle gentle slopes with wind-rippled desert sand.
@@ -159,6 +181,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   FieldParcel parcel=sampleFieldParcel(xz,ground,nBase.y,drainage,fp);
   vec4 landSurf=lowlandLandCover(parcel,sward,xz,fp,ground,drainage,convex,woods,alpine,broad,fine);
   vec3 grass=landSurf.rgb;
+  float floodplain=isOcean*(1.-smoothstep(.008,.045,rel))*humid;
+  if(floodplain>.01){
+    vec4 marsh=detailNoise(xz+.031*(fine.bg-.49),.17,.23,fp);
+    float tussock=smoothstep(.31,.67,marsh.g*.55+fine.g*.29+broad.a*.16);
+    vec3 sedge=mix(vec3(.055,.078,.018),vec3(.15,.168,.044),tussock);
+    grass=mix(grass,sedge*(.47+1.18*marsh.a),.79*floodplain);
+  }
   // Blend earthy soil and tufted moss around the foot of geological boulders so they sit embedded in the ground.
   if(boulderCollar>.01){
     grass=mix(grass,mix(SOIL,vec3(.052,.064,.034),fine.g*.5),boulderCollar*.82);
@@ -234,54 +263,60 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     float coarse=smoothstep(-.06,.1,shoreWide+shoreFine*.5)*smoothstep(.0004,.0012,shoreRel);
     float pebble=smoothstep(.62,.74,grain.a)*coarse;
     beach=mix(beach,vec3(.15,.14,.125)*(.55+.9*grain.g),pebble);
+    vec4 shoal=detailNoise(xz+.006*(fine.ba-.48),.043,.16,fp);
+    beach=mix(beach,vec3(.232,.211,.167)*(.39+.92*shoal.g+.46*shoal.a),bar);
     // The strand line: dark wrack along a contour of the tide, and now and then a bleached log.
-    float tide=exp(-pow((shoreRel-.0015-shoreWide*.004)/.00045,2.));
+    float tide=exp(-pow(abs(shoreRel-.0015-shoreWide*.004)/.00045,2.));
     float wrack=tide*(1.-smoothstep(0.,.03,abs(planarNoise(xz*vec2(1.,2.3),.02,.77,fp).g-.5)));
     beach=mix(beach,vec3(.11,.09,.065),wrack*.5);
     float driftwood=tide*(1.-smoothstep(0.,.012,abs(planarNoise(xz*vec2(1.,3.),.035,.83,fp).g-.52)))
       *smoothstep(.55,.66,planarNoise(xz,.14,.87,fp).b);
     beach=mix(beach,vec3(.26,.23,.19)*(.8+.4*grain.g),driftwood);
     // Wet sand is dark and slick.
-    beach*=mix(1.,.5,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
+    beach*=mix(vec3(.66,.62,.56),vec3(.88,.76,.61),isOcean);
+    beach*=mix(1.,.68,shoreWet)*mix(vec3(1.),vec3(1.,.93,.85),shoreWet);
     albedo=mix(albedo,beach,sand);
   }
-  albedo*=mix(.55,1.,smoothstep(0.,.0015,shoreRel));
-  // Turf at the water is soaked: darker and lusher, a band tens of metres wide with a ragged edge.
-  albedo*=mix(.62,1.,smoothstep(.0005,.008,shoreRel+shoreFine*.003));
-  // The splash zone: whatever the bank, rock, turf or gravel, the first metre or two above the water is wet, dark
-  // and slick, its upper edge ragged where the lapping reaches. Measured up from the water at the hit itself, so it is
-  // a band of constant height on a cliff as on a beach.
-  float lapped=p.y-waterLevel;
-  float splash=1.-smoothstep(.0001,.0007+max(shoreFine*.0016+shoreWide*.0012+.0012,0.),lapped);
-  albedo*=mix(1.,.42,splash);
+  // A damp patch follows the ground cover and the porous gravel.
+  // Avoid darkening every bank again after shading the wet sand.
+  float lapped=p.y-hf.y;
+  float splash=1.-smoothstep(.0,.0013,lapped+.0032*shoreWide+.0018*shoreFine);
+  albedo*=mix(1.,.79,splash*(1.-sand)*(1.-grassCover));
+  float bankIce=frozenBanks*(1.-smoothstep(.0005,.006,lapped+.002*shoreFine));
+  snowCover=max(snowCover,bankIce);
   albedo*=mix(1.,swardShade,grassCover);
   // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
   float ledge=1.-smoothstep(.0,.3,beds.x);
   snowCover*=mix(1.,smoothstep(.42,.7,n.y+ledge*.18),rockiness);
 
   vec3 needles=foliageColour(SPRUCE,fine.g);
-  float distantWoods=woods*(1.-cFade);
+  // Where tree crowns cover only a few pixels, retain the understory
+  // and shadowed canopy texture between individual trees.
+  float groveFloor=smoothstep(.00063,.0024,fp)*smoothstep(.1,.75,woods);
+  float distantWoods=woods*(1.-cFade*(1.-.77*groveFloor));
   vec3 woodsColour=needles;
   float woodsAo=.82;
   if(distantWoods>.01){
     // Footprint-filtered directional crown relief + clumped species stands (spruce, larch, broadleaf).
-    float crownTile=.044;
+    float altitude=smoothstep(.38,1.,cameraAltitudeKm);
+    float crownTile=.052;
+    vec2 crownPos=xz+.006*(fine.gb-.48);
     float crownResolve=resolvedAt(fp,crownTile);
-    vec4 crowns=detailNoise(xz,crownTile,.5,fp*.4);
-    vec4 subCrowns=detailNoise(xz,.031,.31,fp*.4);
+    vec4 crowns=detailNoise(crownPos,crownTile,.5,fp*.52);
+    vec4 subCrowns=detailNoise(crownPos,.031,.31,fp*.4);
     float crownHeight=crowns.b*.64+subCrowns.g*.36;
-    float clump=mix(.56,smoothstep(.23,.72,crownHeight),crownResolve);
+    float clump=mix(.56,smoothstep(.28,.65,crownHeight),crownResolve*(1.-.29*altitude));
 
     // One directional offset tap along sunDir.xz estimates sun-facing crown tops vs leeward self-shadowing.
     float sunRelief=0.;
     vec2 sunHoriz=sunDir.xz/max(length(sunDir.xz),.15);
     float tapKm=.0075;
     if(crownResolve>.02){
-      float crownSun=detailNoise(xz+sunHoriz*tapKm,crownTile,.5,fp*.4).b*.64+subCrowns.g*.36;
+      float crownSun=detailNoise(crownPos+sunHoriz*tapKm,crownTile,.5,fp*.4).b*.64+subCrowns.g*.36;
       sunRelief=clamp((crownHeight-crownSun)*3.4,-.65,.85)*crownResolve*smoothstep(.02,.22,sunDir.y);
       if(detailed){
         vec2 orthoHoriz=vec2(-sunHoriz.y,sunHoriz.x);
-        float crownOrtho=detailNoise(xz+orthoHoriz*tapKm,crownTile,.5,fp).b;
+        float crownOrtho=detailNoise(crownPos+orthoHoriz*tapKm,crownTile,.5,fp).b;
         vec2 canopySlope=(sunHoriz*(crownSun-crownHeight)+orthoHoriz*(crownOrtho-crowns.b))*(1.45*crownResolve*distantWoods);
         n=normalize(vec3(n.x-canopySlope.x*n.y,n.y,n.z-canopySlope.y*n.y));
       }
@@ -303,7 +338,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     float edgeRim=smoothstep(.04,.35,distantWoods)*(1.-smoothstep(.35,.78,distantWoods));
     woodsColour=mix(woodsColour,vec3(.062,.082,.034),edgeRim*.42);
     float openings=smoothstep(.27,.64,broad.b*.35+fine.g*.65);
-    woodsColour*=(.64+.62*clump)*(1.+sunRelief*.4)*standTint(xz)*mix(.72,1.32,openings);
+    woodsColour*=(.45+1.01*clump)*(1.+sunRelief*.67)*standTint(xz)*mix(.72,1.32,openings);
+    vec3 canopyTint=mix(vec3(.91,.97,.86),vec3(1.41,1.32,.82),openings);
+    woodsColour*=mix(vec3(1.),canopyTint,altitude);
     woodsAo*=mix(.90,.74+.42*clump+sunRelief*.16,crownResolve);
   }
   albedo=mix(albedo,woodsColour,distantWoods);
@@ -318,9 +355,14 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   snowColour*=clamp(1.+hill.cavity*.37+convex*.06,.84,1.08);
   albedo=mix(albedo,snowColour,snowCover*(1.-distantWoods*.7));
 
-  float cover=cloudShadow(p);
+  float cover=canopySun(p);
   float sunVis=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover;
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
+  // A low cloud deck spreads the horizon light over the exposed floodplain.
+  float skyView=cloudSunDiffusion*smoothstep(.62,1.,nBase.y)*sat(ao);
+  sky+=horizon*(.38*skyView)*(1.-.7*floorShade);
+  float marineFill=isOcean*(1.-smoothstep(.015,.096,rel))*(1.-smoothstep(21.,38.,windSpeed));
+  sky+=sunColor*max(.0,sunDir.y)*(1.-cover)*marineFill*.31;
   // The baked shadow is coarser than a tree; crowns shade each other and the ground below.
   sunVis*=plantShade;
   float ndl=max(dot(n,sunDir),0.);

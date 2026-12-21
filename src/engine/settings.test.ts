@@ -17,6 +17,7 @@ import {
 } from "./settings";
 
 const HEAVILY_CUSTOMIZED: SceneSettings = {
+  ...defaultSettings(),
   landscape: "alpine",
   lighting: "sunset",
   seed: 98765,
@@ -57,7 +58,7 @@ describe("withLandscape", () => {
     expect(next.relief).toBe(expected.relief);
     expect(next.erosion).toBe(expected.erosion);
     expect(next.water).toBe(expected.water);
-    expect(next.ripples).toBe(expected.ripples);
+    expect(next.ripples).toBe(HEAVILY_CUSTOMIZED.ripples);
     expect(next.greenery).toBe(expected.greenery);
     expect(next.forest).toBe(expected.forest);
     expect(next.flowers).toBe(expected.flowers);

@@ -652,7 +652,7 @@ export const BAKE_SHADOW = /* glsl */ `
 ${COMMON}
 uniform sampler2D heightTex;
 uniform vec3 sunDir;
-uniform float tileSize, maxHeight, waterLevel;
+uniform float tileSize, maxHeight;
 uniform vec2 texSize;
 out vec4 frag;
 
@@ -660,7 +660,7 @@ void main(){
   vec2 uv=gl_FragCoord.xy/texSize;
   if(sunDir.y<=-.02){frag=vec4(0);return;}
   vec2 originRel=(fract(uv+.5)-.5)*tileSize;
-  vec3 origin=vec3(uv.x*tileSize,max(textureLod(heightTex,uv,0.).r,waterLevel)+.003,uv.y*tileSize);
+  vec3 origin=vec3(uv.x*tileSize,max(textureLod(heightTex,uv,0.).r,textureLod(heightTex,uv,0.).g)+.003,uv.y*tileSize);
   vec3 dir=normalize(vec3(sunDir.x,max(sunDir.y,.004),sunDir.z));
   float visible=1.;
   float t=.012;
@@ -671,7 +671,7 @@ void main(){
     vec3 p=origin+dir*t;
     if(p.y>maxHeight)break;
     // Water is the surface: a bar drowned in the lake casts no shade on it.
-    float h=max(textureLod(heightTex,p.xz/tileSize,0.).r,waterLevel);
+    float h=max(textureLod(heightTex,p.xz/tileSize,0.).r,textureLod(heightTex,p.xz/tileSize,0.).g);
     visible=min(visible,14.*(p.y-h)/t);
     if(visible<-.05)break;
     t*=1.075;

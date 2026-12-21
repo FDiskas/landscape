@@ -13,7 +13,7 @@ export type ShareState =
   | { readonly status: "error"; readonly message: string };
 
 /** Renders a link preview of the current view, uploads it and returns a short link. */
-export function useShare(controller: ViewportController | null, { settings, camera, decorate }: WallpaperView) {
+export function useShare(controller: ViewportController | null, { decorate }: WallpaperView) {
   const [state, setState] = useState<ShareState | null>(null);
 
   async function share(): Promise<void> {
@@ -21,16 +21,16 @@ export function useShare(controller: ViewportController | null, { settings, came
     const abort = new AbortController();
     setState({ status: "rendering", progress: 0, cancel: () => abort.abort() });
     try {
+      const snapshot = controller.snapshot();
       const image = await controller.renderStill({
-        settings,
-        camera,
+        ...snapshot,
         ...PREVIEW,
         signal: abort.signal,
         decorate,
         onProgress: (progress) => setState((current) => (current?.status === "rendering" ? { ...current, progress } : current)),
       });
       const form = new FormData();
-      form.set("state", writeViewState({ settings, camera }));
+      form.set("state", writeViewState(snapshot));
       form.set("image", await encodeJpeg(image, PREVIEW.quality), "preview.jpg");
       const response = await fetch("/api/share", { method: "POST", body: form, signal: abort.signal });
       const body = (await response.json().catch(() => ({}))) as { url?: string; error?: string };

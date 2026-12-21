@@ -9,7 +9,7 @@ uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform vec3 earthEast, earthUp, earthNorth;
-uniform vec3 weatherAnchor, cloudOriginFrac, cloudSeed;
+uniform vec3 cloudOriginFrac, cloudSeed;
 uniform vec3 celestialEast, celestialUp, celestialNorth;
 uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
@@ -26,7 +26,14 @@ uniform vec2 fogWind;
 uniform float fogPhase;
 // Phase (radians) of the wind in the trees, from the same clock: a frozen frame has one fixed pose.
 uniform float windPhase;
-uniform vec3 waterAbsorb, waterScatter, rockTint, desertSand;
+uniform vec3 rockTint, desertSand;
+uniform sampler2D flowTex;
+uniform highp sampler2DArray coastTex;
+uniform vec4 swell, chop, inlandAbsorption, marineAbsorption, inlandScatter, marineScatter;
+uniform vec3 swellShape, chopShape, inlandSolids, marineSolids, inlandFoam, marineFoam;
+uniform float dischargeScale, windSpeed, currentRapids, suspendedLoad, frozenBanks, waterDetail, declinationDeg;
+uniform vec2 waveCentre, waveOffset;
+uniform float waveSpacing;
 uniform float aridity, duneStrength, wetland, glacier, valleyForest;
 // Unified 10-layer cloud system uniforms:
 // Aggregate bounds & global sky darkening.

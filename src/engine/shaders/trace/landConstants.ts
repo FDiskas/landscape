@@ -18,21 +18,18 @@ const float LOCAL_PATCH_LIMIT_KM=45., LOCAL_PATCH_BLEND_KM=34.;
 // so far ranges sink behind the horizon instead of standing as a flat strip above it.
 const float EARTH_RADIUS=6371.;
 float earthDrop(float d){return d*d*(.5/EARTH_RADIUS);}
-/** Exact cancellation-free distance to the curved water sphere (R + waterLevel), or 1e9 when missed. */
+// Solve the same quadratic earth drop used by the heightfield, without
+// subtracting two Earth radii when the camera is just above the surface.
 float waterDistance(vec3 ro,vec3 rd){
-  vec3 oc=ro-vec3(0.,-EARTH_RADIUS,0.);
-  float r=EARTH_RADIUS+waterLevel;
-  float b=dot(oc,rd);
-  vec3 closest=oc-rd*b;
-  float dist=length(closest);
-  if(dist>=r)return 1e9;
-  float s=sqrt(max((r-dist)*(r+dist),0.));
-  float t=-b-s;
-  return t>0.?t:1e9;
+  float a=dot(rd.xz,rd.xz)*(.5/EARTH_RADIUS);
+  float b=rd.y+dot(ro.xz,rd.xz)/EARTH_RADIUS;
+  float c=ro.y+earthDrop(length(ro.xz))-waterLevel;
+  float det=b*b-4.*a*c;
+  return b<0.&&det>=0.?2.*c/(-b+sqrt(det)):1e9;
 }
 const float DETAIL_NEAR=1.1, DETAIL_FAR=2.4;
 // Fade 3D trees into filtered forest relief within the cached tree grid.
-const vec2 CANOPY_RANGE=vec2(.85,${CANOPY_LIMIT_KM});
+const vec2 CANOPY_RANGE=vec2(1.58,${CANOPY_LIMIT_KM});
 // Cubic height filtering costs four taps, so it fades to bilinear over this range (km).
 const vec2 CUBIC_RANGE=vec2(2.4,4.5);
 const float TREE_CELL=${TREE_CELL_KM}, TREE_HEIGHT=.021, TALLEST_TREE=${TALLEST_TREE_KM};

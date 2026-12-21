@@ -16,7 +16,8 @@ vec3 standTint(vec2 xz){
 /** Stand cover at a tree root or at a shaded ground point. */
 float forestDensity(vec2 xz,float ground,float upness){
   if(forest<=0.)return 0.;
-  float above=smoothstep(waterLevel+.004,waterLevel+.018,ground);
+  float bank=ground-waterAt(xz);
+  float above=smoothstep(.00038,.0028,bank);
   float under=1.-smoothstep(treeLine-.14,treeLine,ground);
   if(above*under<=0.)return 0.;
   float level=smoothstep(.78,.92,upness);
@@ -47,8 +48,17 @@ float forestDensity(vec2 xz,float ground,float upness){
     broad=max(broad,corridor);
   }
   // Along the water's edge the soil is wet and the shore is exposed: the trees there stand wide apart.
-  float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,ground-waterLevel));
-  return broad*above*under*shore;
+  float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,bank));
+  float riparian=level*sat(forest)*(1.-smoothstep(.008,.045,bank));
+  float grove=smoothstep(.34,.61,midW.g*.64+midW.b*.36);
+  if(isOcean>.5&&riparian>.01){
+    float brush=detailNoise(w,.12,.43,0.).g;
+    grove=max(grove,smoothstep(.32,.55,brush*.46+midW.g*.32+midW.r*.22));
+    shore=mix(shore,1.,smoothstep(.002,.011,bank));
+  }
+  float gravel=smoothstep(.25,1.3,suspendedLoad*dischargeScale)*(1.-isOcean);
+  float bare=gravel*(1.-smoothstep(.0008,.004,bank+.004*(midW.g-.48)));
+  return max(broad*shore,riparian*grove*.94)*above*under*(1.-bare);
 }
 
 uniform float fjordPreset;

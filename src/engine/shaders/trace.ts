@@ -25,6 +25,7 @@ import { BAKE_CLOUD_SHADOW, CLOUD_SHADE, LOCAL_CLOUD_SHADOW } from "./trace/clou
 import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
+import { WAVES, WATER_GEOMETRY, BAKE_WAVES } from "./trace/waves";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
@@ -33,6 +34,7 @@ const SHARED = [
   COMMON, ACCUMULATION_CODEC, CUBIC_SAMPLE, UNIFORMS, LAND_CONSTANTS,
   AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, GROUND,
 ].join("");
+export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
 export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + BAKE_TREE_GRID;
 const ATMOSPHERE = [WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
@@ -58,6 +60,7 @@ const TRACE = [
   PLANT_BOUNDS,
   FOLIAGE_VIEW,
   PLANT_PROBE,
+  WAVES, WATER_GEOMETRY,
   MARCH,
   ATMOSPHERE,
   LOCAL_CLOUD_SHADOW,

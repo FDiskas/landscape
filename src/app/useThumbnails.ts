@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { landscapeCamera, type CameraState } from "../engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import { solarAnglesForLocation } from "../engine/earthBiome";
@@ -17,6 +17,7 @@ export interface Thumbnails {
 export type ThumbnailCategory = "gallery" | "landscape" | "lighting" | null;
 
 export interface ThumbnailRequest {
+  readonly canvas: RefObject<HTMLCanvasElement | null>;
   readonly mainRefined: boolean;
   readonly category: ThumbnailCategory;
   readonly activeLandscape: LandscapeId;
@@ -31,7 +32,7 @@ const GALLERY_HEIGHT = 180;
 const GALLERY_SAMPLES = 6;
 const THUMB_LANDSCAPE: LandscapeId = "alpine";
 const THUMB_LIGHTING: LightingId = "golden";
-const THUMB_CACHE_KEY = "landscape-lab-thumbs-v4";
+const THUMB_CACHE_KEY = "landscape-lab-thumbs-v7";
 
 function loadCachedThumbnails(): Thumbnails {
   try {
@@ -95,13 +96,11 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-/**
- * Restores cached thumbnails immediately on reload (avoiding grey dock placeholders) and renders
- * missing thumbnails lazily after the main view finishes refining without ever restarting refinement.
- */
+/** Only an open picker needs new preset bakes. The dock can reuse the finished frame. */
 export function useThumbnails(controller: ViewportController | null, request: ThumbnailRequest): Thumbnails {
-  const { mainRefined, category, activeLandscape, activeLighting } = request;
+  const { mainRefined, category, activeLandscape, activeLighting, canvas } = request;
   const [thumbnails, setThumbnails] = useState<Thumbnails>(loadCachedThumbnails);
+  const [preview, setPreview] = useState<{ landscape: LandscapeId; lighting: LightingId; url: string }>();
   const doneRef = useRef({
     landscapes: new Set<LandscapeId>(Object.keys(thumbnails.landscapes) as LandscapeId[]),
     lightings: new Set<LightingId>(Object.keys(thumbnails.lightings) as LightingId[]),
@@ -109,7 +108,17 @@ export function useThumbnails(controller: ViewportController | null, request: Th
   });
 
   useEffect(() => {
-    if (!controller || !mainRefined) return;
+    if (!mainRefined || !canvas.current) return;
+    if (doneRef.current.landscapes.has(activeLandscape) && doneRef.current.lightings.has(activeLighting)) return;
+    const tile = document.createElement("canvas");
+    tile.width = THUMB_WIDTH;
+    tile.height = THUMB_HEIGHT;
+    tile.getContext("2d")?.drawImage(canvas.current, 0, 0, tile.width, tile.height);
+    setPreview({ landscape: activeLandscape, lighting: activeLighting, url: tile.toDataURL("image/jpeg", 0.84) });
+  }, [canvas, mainRefined, activeLandscape, activeLighting]);
+
+  useEffect(() => {
+    if (!controller || !mainRefined || !category) return;
     const abort = new AbortController();
 
     function updateThumbnails(updater: (previous: Thumbnails) => Thumbnails): void {
@@ -171,11 +180,6 @@ export function useThumbnails(controller: ViewportController | null, request: Th
           await renderLightingThumb(id);
         }
       }
-
-      if (abort.signal.aborted) return;
-      await renderLandscapeThumb(activeLandscape);
-      if (abort.signal.aborted) return;
-      await renderLightingThumb(activeLighting);
     })().catch((error: unknown) => {
       if (!isAbortError(error)) console.warn("Thumbnail rendering stopped:", error);
     });
@@ -183,7 +187,12 @@ export function useThumbnails(controller: ViewportController | null, request: Th
     return () => {
       abort.abort();
     };
-  }, [controller, mainRefined, category, activeLandscape, activeLighting]);
+  }, [controller, mainRefined, category]);
 
-  return thumbnails;
+  if (!preview || preview.landscape !== activeLandscape || preview.lighting !== activeLighting) return thumbnails;
+  return {
+    ...thumbnails,
+    landscapes: { [activeLandscape]: preview.url, ...thumbnails.landscapes },
+    lightings: { [activeLighting]: preview.url, ...thumbnails.lightings },
+  };
 }
