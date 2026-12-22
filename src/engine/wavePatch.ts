@@ -15,8 +15,64 @@ const DESKTOP_SPACING_KM = [0.003, 0.00075, 0.00025, 0.0000625] as const;
 const MOBILE_SPACING_KM = [0.006, 0.0015, 0.0005, 0.000125] as const;
 const DESKTOP_WIDTH = 1024;
 const MOBILE_WIDTH = 512;
-const WAVE_STRIP_ROWS = 128;
+export const WAVE_CASCADES = DESKTOP_SPACING_KM.length;
+export const WAVE_STRIP_ROWS = 128;
 const SNAP_KM = 0.006;
+/** Above this altitude (km) breaking waves are finer than a pixel. */
+const WAVE_VISIBLE_ALTITUDE_KM = 0.48;
+
+export interface WaveGrid {
+  readonly width: number;
+  /** Texel spacing (km) of each cascade. */
+  readonly spacingKm: readonly number[];
+}
+
+export function waveGrid(deviceClass: DeviceClass): WaveGrid {
+  return deviceClass === "mobile"
+    ? { width: MOBILE_WIDTH, spacingKm: MOBILE_SPACING_KM }
+    : { width: DESKTOP_WIDTH, spacingKm: DESKTOP_SPACING_KM };
+}
+
+export interface WaveUpdate {
+  readonly centre: readonly number[];
+  /** Whether this frame can show the cascades at all. */
+  readonly visible: boolean;
+  /** Cascades to draw again now; zero when the ones on the GPU still fit. */
+  readonly layers: number;
+}
+
+/** Decides when the wave cascades around the camera are out of date. */
+export class WaveSchedule {
+  private previous?: Frame;
+  private centre: readonly number[] = [];
+  private layers = 0;
+
+  next(frame: Frame, detail: number): WaveUpdate {
+    const { camera, scene, time } = frame;
+    const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
+    const centre = [snap(camera.x), snap(camera.z)];
+    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM) return { centre, visible: false, layers: 0 };
+    const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : WAVE_CASCADES;
+    const dirty =
+      this.previous?.scene !== scene ||
+      this.previous.time !== time ||
+      this.layers < layers ||
+      camera.offsetX !== this.previous.camera.offsetX ||
+      camera.offsetZ !== this.previous.camera.offsetZ ||
+      centre[0] !== this.centre[0] ||
+      centre[1] !== this.centre[1];
+    if (!dirty) return { centre, visible: true, layers: 0 };
+    this.layers = layers;
+    this.previous = frame;
+    this.centre = centre;
+    return { centre, visible: true, layers };
+  }
+
+  reset(): void {
+    this.previous = undefined;
+    this.layers = 0;
+  }
+}
 
 function createWaveArray(gl: WebGL2RenderingContext, format: number, width: number): WebGLTexture {
   if (gl.isContextLost()) throw new GpuContextLostError();
@@ -41,60 +97,41 @@ export class WavePatch {
   private readonly placeholder: WebGLTexture;
   private texture: WebGLTexture | null = null;
   private framebuffer: WebGLFramebuffer | null = null;
-  private readonly width: number;
-  private readonly spacingKm: readonly number[];
-  private previous?: Frame;
-  private centre: readonly number[] = [];
-  private layers = 0;
+  private readonly grid: WaveGrid;
+  private readonly schedule = new WaveSchedule();
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly program: ShaderProgram,
     private readonly config: { readonly surfaceFormat: number; readonly deviceClass: DeviceClass },
   ) {
-    this.width = config.deviceClass === "mobile" ? MOBILE_WIDTH : DESKTOP_WIDTH;
-    this.spacingKm = config.deviceClass === "mobile" ? MOBILE_SPACING_KM : DESKTOP_SPACING_KM;
+    this.grid = waveGrid(config.deviceClass);
     this.placeholder = createWaveArray(gl, config.surfaceFormat, 1);
   }
 
   prepare(frame: Frame, environment: UniformValues, detail: number): UniformValues {
-    const { camera, scene, time } = frame;
     const gl = this.gl;
-    const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
-    const waveCentre = [snap(camera.x), snap(camera.z)];
-    const uniforms = { waveCentre, waveTex: UNIT.wave };
-    if (camera.altitude >= 0.48) {
-      if (camera.altitude >= ORBITAL_SKIP_BAKE_KM) this.releaseFull();
+    const { centre, visible, layers } = this.schedule.next(frame, detail);
+    const uniforms = { waveCentre: centre, waveTex: UNIT.wave };
+    if (!visible) {
+      if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) this.releaseFull();
       bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.texture ?? this.placeholder);
       return uniforms;
     }
     const target = this.ensureFull();
     bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, target.texture);
-    const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : 4;
-    const dirty =
-      this.previous?.scene !== scene ||
-      this.previous.time !== time ||
-      this.layers < layers ||
-      camera.offsetX !== this.previous.camera.offsetX ||
-      camera.offsetZ !== this.previous.camera.offsetZ ||
-      waveCentre[0] !== this.centre[0] ||
-      waveCentre[1] !== this.centre[1];
-    if (dirty) {
-      for (let layer = 0; layer < layers; layer++) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target.texture, 0, layer);
-        this.program.use({
-          ...environment,
-          waveCentre,
-          resolution: [this.width, this.width],
-          waveSpacing: this.spacingKm[layer]!,
-          surfaceTex: UNIT.surface,
-        });
-        drawInStrips(gl, target.framebuffer, this.width, WAVE_STRIP_ROWS);
-      }
-      this.layers = layers;
-      this.previous = frame;
-      this.centre = waveCentre;
+    const { width, spacingKm } = this.grid;
+    for (let layer = 0; layer < layers; layer++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target.texture, 0, layer);
+      this.program.use({
+        ...environment,
+        waveCentre: centre,
+        resolution: [width, width],
+        waveSpacing: spacingKm[layer]!,
+        surfaceTex: UNIT.surface,
+      });
+      drawInStrips(gl, target.framebuffer, width, WAVE_STRIP_ROWS);
     }
     return uniforms;
   }
@@ -108,8 +145,7 @@ export class WavePatch {
       this.gl.deleteFramebuffer(this.framebuffer);
       this.framebuffer = null;
     }
-    this.previous = undefined;
-    this.layers = 0;
+    this.schedule.reset();
   }
 
   dispose(): void {
@@ -121,7 +157,7 @@ export class WavePatch {
     if (this.texture && this.framebuffer) {
       return { texture: this.texture, framebuffer: this.framebuffer };
     }
-    const texture = createWaveArray(this.gl, this.config.surfaceFormat, this.width);
+    const texture = createWaveArray(this.gl, this.config.surfaceFormat, this.grid.width);
     const framebuffer = this.gl.createFramebuffer();
     if (!framebuffer) {
       this.gl.deleteTexture(texture);
@@ -129,8 +165,6 @@ export class WavePatch {
     }
     this.texture = texture;
     this.framebuffer = framebuffer;
-    this.previous = undefined;
-    this.layers = 0;
     return { texture, framebuffer };
   }
 }

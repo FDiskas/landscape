@@ -842,6 +842,11 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
   return vec4(light,transmittance);
 }
 
+#ifdef SAMPLE_STATS
+/** Distance (km) of the clouds the last ray met, weighted by opacity. */
+float cloudDistance;
+#endif
+
 /**
  * Evaluates and depth-sorts all three spherical cloud altitude bands (low/vertical, mid, high)
  * into premultiplied hazed radiance (rgb) and combined transmittance (a).
@@ -851,6 +856,9 @@ vec4 evaluateAllClouds(
   out float sunSeen
 ){
   sunSeen=1.;
+#ifdef SAMPLE_STATS
+  cloudDistance=MAX_DIST;
+#endif
   if(cloudGlobalCover<=.004)return vec4(0,0,0,1);
 
   bool belowLow=pointAltitudeKm(ro)<cloudBase;
@@ -886,6 +894,9 @@ vec4 evaluateAllClouds(
 
   vec4 combined=vec4(light,totalTrans);
   if(wSum<=1e-4)return combined;
+#ifdef SAMPLE_STATS
+  cloudDistance=wDepth/wSum;
+#endif
   return vec4(hazedVolume(combined,ro,rd,wDepth/wSum,air),totalTrans);
 }
 `;

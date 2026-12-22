@@ -5,6 +5,7 @@
  */
 
 import { GpuAllocationError, GpuContextLostError } from "./gl";
+import type { RenderBackend } from "./landscapeRenderer";
 
 /** The browser or GPU genuinely lacks a required WebGL 2 feature (not a transient reset or memory error). */
 export class GpuCapabilityError extends Error {
@@ -44,6 +45,7 @@ export interface FormatProbe {
 }
 
 export interface GpuCapabilities {
+  readonly backend: RenderBackend;
   readonly accumulation: AccumulationFormat;
   /** True when `?accum=` chose the format instead of the probe. */
   readonly accumulationForced: boolean;
@@ -52,11 +54,14 @@ export interface GpuCapabilities {
   readonly extensions: Readonly<Record<string, boolean>>;
   /** The graphics chip as the driver names it. */
   readonly gpu: string;
-  /** Internal format of the baked surface texture: half-float, or full float where half-float does not render. */
-  readonly surfaceFormat: number;
   readonly deviceClass: DeviceClass;
   /** Debug only (`?stillfail=1`): every still fails to reserve its memory. */
   readonly simulateStillMemoryFailure: boolean;
+}
+
+export interface WebGlCapabilities extends GpuCapabilities {
+  /** Internal format of the baked surface texture: half-float, or full float where half-float does not render. */
+  readonly surfaceFormat: number;
 }
 
 /** Order of preference: half-float halves memory and bandwidth against float and keeps the quality. */
@@ -78,7 +83,7 @@ const REPORTED_EXTENSIONS = ["EXT_color_buffer_float", "EXT_color_buffer_half_fl
 export const REDUCED_PRECISION_NOTICE =
   "This device cannot keep the full range of light while it renders. The picture still saves, but very bright areas and smooth skies can show faint banding.";
 
-interface DebugFlags {
+export interface DebugFlags {
   readonly accumulation?: AccumulationFormat;
   readonly deviceClass?: DeviceClass;
   readonly simulateStillMemoryFailure: boolean;
@@ -86,7 +91,7 @@ interface DebugFlags {
 }
 
 /** Test switches in the page address: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`, `?debug=export`. */
-function readDebugFlags(): DebugFlags {
+export function readDebugFlags(): DebugFlags {
   const query = new URLSearchParams(location.search);
   const device = query.get("device");
   return {
@@ -217,13 +222,14 @@ function gpuName(gl: WebGL2RenderingContext): string {
 }
 
 /** Throws a plain-words error when the GPU cannot run the renderer at all. */
-export function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
+export function probeCapabilities(gl: WebGL2RenderingContext): WebGlCapabilities {
   const extensions = Object.fromEntries(REPORTED_EXTENSIONS.map((name) => [name, gl.getExtension(name) !== null]));
   const probes = [...probeBakeFormats(gl), probeFormat(gl, "RGBA16F", gl.RGBA16F)];
   const flags = readDebugFlags();
   const working = workingAccumulationFormats(probes);
   const accumulation = flags.accumulation ?? ACCUMULATION_PREFERENCE.find((format) => working.has(format)) ?? "rgba8";
   return {
+    backend: "webgl2",
     accumulation,
     accumulationForced: flags.accumulation !== undefined,
     probes,

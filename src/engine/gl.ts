@@ -146,13 +146,22 @@ export class GpuContextLostError extends Error {
   }
 }
 
+/** WebGPU reported a fault that another try will not cure, so the host should fall back to WebGL 2. */
+export class WebGpuFailureError extends GpuContextLostError {
+  constructor(readonly detail: string) {
+    super("WebGPU stopped working on this device. Switching to WebGL 2…");
+    this.name = "WebGpuFailureError";
+  }
+}
+
 /** The GPU refused to allocate or attach a render target, in practice because it ran out of memory. */
 export class GpuAllocationError extends Error {
   constructor(
     readonly framebufferStatus: number,
     readonly glError: number,
+    message?: string,
   ) {
-    super(`The GPU could not set up a render target (framebuffer status 0x${framebufferStatus.toString(16)}, GL error 0x${glError.toString(16)}).`);
+    super(message ?? `The GPU could not set up a render target (framebuffer status 0x${framebufferStatus.toString(16)}, GL error 0x${glError.toString(16)}).`);
     this.name = "GpuAllocationError";
   }
 }

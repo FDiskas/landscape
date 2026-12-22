@@ -13,7 +13,7 @@ import {
 } from "./gl";
 import type { ErosionParams } from "./settings";
 
-const EROSION_FACTOR = 2;
+export const EROSION_FACTOR = 2;
 const DESKTOP_EROSION_PASSES = 300;
 const MOBILE_EROSION_PASSES = 150;
 const DESKTOP_PASSES_PER_TICK = 24;
@@ -21,6 +21,19 @@ const MOBILE_PASSES_PER_TICK = 12;
 const DESKTOP_STRIP_ROWS = 512;
 const MOBILE_STRIP_ROWS = 256;
 const EROSION_FLUSH_INTERVAL = 8;
+
+export interface ReliefBudget {
+  /** Erosion iterations; half the grid needs half as many for the same watershed reach. */
+  readonly passes: number;
+  readonly passesPerTick: number;
+  readonly stripRows: number;
+}
+
+export function reliefBudget(deviceClass: DeviceClass): ReliefBudget {
+  return deviceClass === "mobile"
+    ? { passes: MOBILE_EROSION_PASSES, passesPerTick: MOBILE_PASSES_PER_TICK, stripRows: MOBILE_STRIP_ROWS }
+    : { passes: DESKTOP_EROSION_PASSES, passesPerTick: DESKTOP_PASSES_PER_TICK, stripRows: DESKTOP_STRIP_ROWS };
+}
 
 export interface HeightfieldPrograms {
   readonly terrain: ShaderProgram;
@@ -68,9 +81,7 @@ export class HeightfieldBake {
   private readonly noiseVolume: WebGLTexture;
   private readonly heightmapSize: number;
   private readonly erosionSize: number;
-  private readonly erosionPasses: number;
-  private readonly passesPerTick: number;
-  private readonly stripRows: number;
+  private readonly budget: ReliefBudget;
   private active: ActiveBake | null = null;
 
   constructor(
@@ -82,10 +93,7 @@ export class HeightfieldBake {
     this.noiseVolume = config.noiseVolume;
     this.heightmapSize = config.heightmapSize;
     this.erosionSize = config.heightmapSize / EROSION_FACTOR;
-    const isMobile = config.deviceClass === "mobile";
-    this.erosionPasses = isMobile ? MOBILE_EROSION_PASSES : DESKTOP_EROSION_PASSES;
-    this.passesPerTick = isMobile ? MOBILE_PASSES_PER_TICK : DESKTOP_PASSES_PER_TICK;
-    this.stripRows = isMobile ? MOBILE_STRIP_ROWS : DESKTOP_STRIP_ROWS;
+    this.budget = reliefBudget(config.deviceClass);
   }
 
   /** Starts or advances an incremental bake into `target`. Returns true once complete and scratch is freed. */
@@ -162,9 +170,9 @@ export class HeightfieldBake {
     drawStripSlice(
       gl,
       { framebuffer: job.scratch.source.framebuffer, size: this.heightmapSize },
-      { startRow: job.row, rowCount: this.stripRows },
+      { startRow: job.row, rowCount: this.budget.stripRows },
     );
-    job.row += this.stripRows;
+    job.row += this.budget.stripRows;
     if (job.row >= this.heightmapSize) {
       job.row = 0;
       job.stage = "seed";
@@ -175,7 +183,7 @@ export class HeightfieldBake {
     const gl = this.gl;
     const state = job.scratch.state;
     const step = { ...job.erosion, texelKm: TILE_KM / this.erosionSize, state: UNIT.bakeSource };
-    const end = Math.min(this.erosionPasses, job.pass + this.passesPerTick);
+    const end = Math.min(this.budget.passes, job.pass + this.budget.passesPerTick);
     gl.viewport(0, 0, this.erosionSize, this.erosionSize);
     for (let pass = job.pass; pass < end; pass++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, state[1].framebuffer);
@@ -191,7 +199,7 @@ export class HeightfieldBake {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.flush();
     job.pass = end;
-    if (job.pass >= this.erosionPasses) {
+    if (job.pass >= this.budget.passes) {
       job.row = 0;
       job.stage = "resolve";
     }
@@ -211,9 +219,9 @@ export class HeightfieldBake {
     drawStripSlice(
       gl,
       { framebuffer: job.target, size: this.heightmapSize },
-      { startRow: job.row, rowCount: this.stripRows },
+      { startRow: job.row, rowCount: this.budget.stripRows },
     );
-    job.row += this.stripRows;
+    job.row += this.budget.stripRows;
     return job.row >= this.heightmapSize;
   }
 

@@ -30,16 +30,17 @@ import {
   type EarthLocation,
 } from "../engine/earthDem";
 import { GpuAllocationError, GpuContextLostError } from "../engine/gl";
-import type { AccumulationTarget } from "../engine/accumulationTarget";
-import { QUALITY, type Frame, type Region } from "../engine/frame";
+import { QUALITY, type Frame, type Quality, type Region } from "../engine/frame";
 import {
   loadSavedPreviewTier,
   QualityGovernor,
   savePreviewTier,
   type PreviewTierChoice,
   type QualitySnapshot,
+  type TierBudget,
 } from "../engine/qualityTier";
-import { LandscapeRenderer } from "../engine/renderer";
+import type { GpuFence, ImageTarget, LandscapeRenderer, StreamingSupport } from "../engine/landscapeRenderer";
+import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
@@ -51,6 +52,7 @@ import {
   sampleBufferBrightness,
   type RenderedStill,
 } from "./exportImage";
+import { GpuPacer, LiveResolution, StripSize } from "./gpuPacer";
 import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
@@ -67,7 +69,7 @@ export interface ViewportListener {
   onConverge(samples: number, total: number): void;
   onQualityChange(snapshot: QualitySnapshot): void;
   /** Called when context recovery needs the host to remount a fresh canvas or show a still fallback. */
-  onContextRecoveryNeeded?(): void;
+  onContextRecoveryNeeded?(problem: Error | null): void;
   /** The renderer cannot draw, for example because a shader failed to build or the WebGL context was lost. */
   onError(message: string | null, fatal?: boolean): void;
 }
@@ -211,6 +213,12 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
   return seedToEarthLocation(dem, settings.seed);
 }
 
+export interface ViewportHost {
+  readonly canvas: HTMLCanvasElement;
+  readonly earthDem: EarthDem;
+  readonly renderer: LandscapeRenderer;
+}
+
 /**
  * Connects the renderer to a canvas: adaptive preview tiers, input-first camera
  * control, GPU-fence-paced refinement, hidden-tab pausing, context-loss recovery,
@@ -218,13 +226,14 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
  */
 export class ViewportController {
   private renderer: LandscapeRenderer;
+  private readonly canvas: HTMLCanvasElement;
   private readonly earthDem: EarthDem;
   private readonly quality: QualityGovernor;
   private settings: SceneSettings;
   private scene: ResolvedScene;
   private cameraState: CameraState;
   private mode: InteractionMode = "look";
-  private target: AccumulationTarget | null = null;
+  private target: ImageTarget | null = null;
   private targetKey = "";
   private lastInteraction = 0;
   private lastTick = 0;
@@ -250,9 +259,13 @@ export class ViewportController {
   private recenterElevation?: number;
   private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
-  private previewFence: WebGLSync | null = null;
+  private previewFence: GpuFence | null = null;
   private previewFenceStart = 0;
   private previewFenceIsSample = false;
+  private readonly pacer = new GpuPacer();
+  private readonly liveResolution = new LiveResolution();
+  private readonly stripSize = new StripSize();
+  private idleSampleMs = 0;
   private idleStripRow = 0;
   private idleStripTargetKey = "";
   private pendingCameraNotify = false;
@@ -268,18 +281,18 @@ export class ViewportController {
   private readonly resizeObserver: ResizeObserver;
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
-    earthDem: EarthDem,
-    settings: SceneSettings,
-    camera: CameraState,
+    { canvas, earthDem, renderer }: ViewportHost,
+    { settings, camera }: ViewState,
     private readonly listener: ViewportListener,
   ) {
+    this.canvas = canvas;
     this.earthDem = earthDem;
-    this.renderer = LandscapeRenderer.create(canvas, earthDem, () => this.onStarMapReady());
+    this.renderer = this.adoptRenderer(renderer);
     this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
       initialChoice: loadSavedPreviewTier(),
       gpuName: this.renderer.capabilities.gpu,
       cores: typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined,
+      streamsSamples: renderer.streaming !== null,
     });
     this.settings = settings;
     this.cameraState = camera;
@@ -292,6 +305,12 @@ export class ViewportController {
     this.resize();
     this.attachInput();
     this.scheduleTick();
+  }
+
+  private adoptRenderer(renderer: LandscapeRenderer): LandscapeRenderer {
+    renderer.onStarMapReady = () => this.onStarMapReady();
+    renderer.onContextLost = () => this.handleRecoverableContextLoss(null);
+    return renderer;
   }
 
   get previewQuality(): QualitySnapshot {
@@ -675,7 +694,12 @@ export class ViewportController {
     if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
   }
 
-  private async waitForGpuFence(fence: WebGLSync | null, signal?: AbortSignal): Promise<void> {
+  private async waitForGpuFence(fence: GpuFence | null, signal?: AbortSignal): Promise<void> {
+    if (this.renderer.streaming) {
+      await this.renderer.streaming.afterWork();
+      if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      return;
+    }
     if (!fence) {
       await nextFrame();
       return;
@@ -741,7 +765,7 @@ export class ViewportController {
           await this.waitForGpuFence(fence, request.signal);
           await yieldToMain(0);
         }
-        return this.renderer.readImage(target, frame);
+        return await this.renderer.readImage(target, frame);
       } finally {
         this.renderer.disposeTarget(target);
       }
@@ -806,7 +830,7 @@ export class ViewportController {
         request.onProgress?.(Math.min(1, (sample + 1) / request.samples));
         await this.waitForGpuFence(this.renderer.createFence(), request.signal);
       }
-      const raw = this.renderer.readImage(target, frame);
+      const raw = await this.renderer.readImage(target, frame);
       const image = request.decorate
         ? decorated(raw, (context) => request.decorate?.(context, this.viewOf(frame, raw.width, raw.height)))
         : raw;
@@ -853,8 +877,8 @@ export class ViewportController {
     }
 
     const guideSize = guideDimensions(width, height, guideMaxEdge);
-    let guideTarget: AccumulationTarget | null = null;
-    let tileTarget: AccumulationTarget | null = null;
+    let guideTarget: ImageTarget | null = null;
+    let tileTarget: ImageTarget | null = null;
     try {
       guideTarget = this.renderer.createGuideTarget(guideSize.width, guideSize.height);
       tileTarget = this.renderer.createTileStillTarget(tileEdge, tileEdge, EXPORT_TILE_PAD);
@@ -932,7 +956,7 @@ export class ViewportController {
           else if (elapsed > SLOW_BATCH_MS) batchSize = Math.max(1, batchSize - 1);
         }
 
-        const tilePixels = this.renderer.resolveAndReadTile(tileTarget, guideTarget, frame, {
+        const tilePixels = await this.renderer.resolveAndReadTile(tileTarget, guideTarget, frame, {
           fullWidth: width,
           fullHeight: height,
           tileX: tile.x,
@@ -1074,7 +1098,7 @@ export class ViewportController {
     return true;
   }
 
-  private handleRecoverableContextLoss(): void {
+  private handleRecoverableContextLoss(problem: Error | null): void {
     if (this.contextLost) return;
     this.contextLost = true;
     cancelAnimationFrame(this.animation);
@@ -1087,11 +1111,16 @@ export class ViewportController {
     this.listener.onQualityChange(this.quality.getSnapshot());
     this.listener.onBaking(false);
     this.listener.onError("Graphics context was reset by the device. Restoring view…", false);
+    if (this.renderer.backend === "webgpu") {
+      // Browsers never restore a lost WebGPU device, so there is nothing to wait for.
+      this.listener.onContextRecoveryNeeded?.(problem);
+      return;
+    }
     if (this.contextRestoreTimer === null) {
       this.contextRestoreTimer = setTimeout(() => {
         this.contextRestoreTimer = null;
         if (this.contextLost && !this.disposed) {
-          this.listener.onContextRecoveryNeeded?.();
+          this.listener.onContextRecoveryNeeded?.(problem);
         }
       }, CONTEXT_RESTORE_FALLBACK_MS);
     }
@@ -1124,6 +1153,10 @@ export class ViewportController {
       }
 
       const moving = this.isInteracting(now);
+      if (this.renderer.streaming) {
+        this.drawStreamed(this.renderer.streaming, { moving, deltaSeconds: dt });
+        return;
+      }
       // Input wins immediately: drop any idle GPU fence wait and draw the latest camera right now.
       if (this.previewFence) {
         if (moving) {
@@ -1163,7 +1196,7 @@ export class ViewportController {
 
       if (!animating && target.samples >= total) {
         if (this.gradeDirty) {
-          this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+          this.renderer.present(target, frame, moving || animating ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
         }
@@ -1191,7 +1224,7 @@ export class ViewportController {
         if (this.idleStripRow >= target.height) {
           this.idleStripRow = 0;
           this.renderer.completeSample(target);
-          this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+          this.renderer.present(target, frame, moving || animating ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
           this.listener.onConverge(target.samples, total);
@@ -1213,7 +1246,7 @@ export class ViewportController {
         });
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-        this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+        this.renderer.present(target, frame, moving || animating ? "live" : "still");
         this.rememberFrame(frame);
         this.gradeDirty = false;
         this.listener.onConverge(animating ? total : target.samples, total);
@@ -1230,7 +1263,7 @@ export class ViewportController {
       }
     } catch (problem) {
       if (problem instanceof GpuContextLostError || this.renderer.isContextLost) {
-        this.handleRecoverableContextLoss();
+        this.handleRecoverableContextLoss(problem as Error);
         return;
       }
       if (problem instanceof GpuAllocationError) {
@@ -1249,12 +1282,95 @@ export class ViewportController {
     }
   };
 
+  /** One tick on a renderer that takes work ahead: a live frame, or as many strips of the still average as fit. */
+  private drawStreamed(streaming: StreamingSupport, { moving, deltaSeconds }: { readonly moving: boolean; readonly deltaSeconds: number }): void {
+    if (this.playing) this.clock += deltaSeconds;
+    if (this.pacer.isFull) {
+      this.scheduleTick();
+      return;
+    }
+    const { budget } = this.quality.getSnapshot();
+    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+    if (moving || this.playing) this.drawLiveFrame(streaming, frame, budget);
+    else this.refineStill(streaming, frame, budget);
+  }
+
+  private drawLiveFrame(streaming: StreamingSupport, frame: Frame, budget: TierBudget): void {
+    this.idleStripRow = 0;
+    this.idleSampleMs = 0;
+    const mostPixels = budget.playPixelBudget;
+    const quality = Math.min(budget.quality, QUALITY.medium) as Quality;
+    const target = this.targetWithin(this.liveResolution.pixels(mostPixels), "live", quality);
+    target.samples = 0;
+    this.renderer.accumulate(target, frame, { quality, waterDetail: budget.waterDetail, live: true });
+    this.renderer.present(target, frame, "live");
+    this.pacer.track(streaming.afterWork(), (milliseconds) => this.liveResolution.record(milliseconds, mostPixels));
+    this.liveTerrainStale = false;
+    this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
+    this.rememberFrame(frame);
+    this.gradeDirty = false;
+    this.listener.onConverge(1, 1);
+    this.scheduleTick();
+  }
+
+  private refineStill(streaming: StreamingSupport, frame: Frame, budget: TierBudget): void {
+    const target = this.targetWithin(budget.idlePixelBudget, "still", budget.quality);
+    const samplesBefore = target.samples;
+    while (!this.pacer.isFull && target.samples < budget.previewSamples) {
+      const rows = this.stripSize.rows(target.height, target.height - this.idleStripRow);
+      this.renderer.accumulate(target, frame, {
+        quality: budget.quality,
+        waterDetail: budget.waterDetail,
+        region: { x: 0, y: this.idleStripRow, width: target.width, height: rows },
+        adaptive: true,
+      });
+      this.idleStripRow += rows;
+      const completesSample = this.idleStripRow >= target.height;
+      if (completesSample) {
+        this.idleStripRow = 0;
+        this.renderer.completeSample(target);
+      }
+      this.pacer.track(streaming.afterWork(), (milliseconds) => {
+        this.stripSize.record(milliseconds, rows, target.height);
+        this.recordStripTime(milliseconds, completesSample);
+      });
+    }
+    this.liveTerrainStale = false;
+    if (target.samples > samplesBefore || (this.gradeDirty && target.samples > 0)) {
+      this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
+      this.renderer.present(target, frame, "still");
+      this.rememberFrame(frame);
+      this.gradeDirty = false;
+      this.listener.onConverge(target.samples, budget.previewSamples);
+    }
+    if (target.samples < budget.previewSamples) this.scheduleTick();
+  }
+
+  private recordStripTime(milliseconds: number, completesSample: boolean): void {
+    this.idleSampleMs += milliseconds;
+    if (!completesSample) return;
+    const changesBudget = !this.disposed && this.quality.recordSampleTime(this.idleSampleMs);
+    this.idleSampleMs = 0;
+    if (!changesBudget) return;
+    this.listener.onQualityChange(this.quality.getSnapshot());
+    this.resize();
+    this.scheduleTick();
+  }
+
+  /** The preview's image, as large as the canvas unless that has more pixels than allowed. */
+  private targetWithin(pixelBudget: number, use: "live" | "still", quality: Quality): ImageTarget {
+    const scale = Math.min(1, Math.sqrt(pixelBudget / Math.max(1, this.canvas.width * this.canvas.height)));
+    const width = Math.max(1, Math.round(this.canvas.width * scale));
+    const height = Math.max(1, Math.round(this.canvas.height * scale));
+    return this.ensureTarget(width, height, use === "live", quality);
+  }
+
   /** False while shaders or startup volumes still build incrementally; throws on build failure. */
   private rendererReady(): boolean {
     return this.renderer.isReady(this.scene);
   }
 
-  private ensureTarget(width: number, height: number, moving: boolean, quality: number): AccumulationTarget {
+  private ensureTarget(width: number, height: number, moving: boolean, quality: number): ImageTarget {
     const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}|${quality}`;
     const sized = this.target && this.target.width === width && this.target.height === height;
     if (!sized) {
@@ -1264,7 +1380,7 @@ export class ViewportController {
       this.target.samples = 0;
     }
     this.targetKey = key;
-    return this.target as AccumulationTarget;
+    return this.target as ImageTarget;
   }
 
   private hasSteeringKey(): boolean {
@@ -1431,7 +1547,7 @@ export class ViewportController {
   private readonly onContextLost = (event: Event): void => {
     event.preventDefault();
     this.renderer.dispose();
-    this.handleRecoverableContextLoss();
+    this.handleRecoverableContextLoss(null);
   };
 
   private readonly onContextRestored = (): void => {
@@ -1440,7 +1556,7 @@ export class ViewportController {
       this.contextRestoreTimer = null;
     }
     try {
-      this.renderer = LandscapeRenderer.create(this.canvas, this.earthDem, () => this.onStarMapReady());
+      this.renderer = this.adoptRenderer(WebGlRenderer.create(this.canvas, this.earthDem));
       this.contextLost = false;
       this.liveTerrainStale = false;
       this.target = null;
@@ -1451,7 +1567,7 @@ export class ViewportController {
       this.touch();
     } catch (problem) {
       if (problem instanceof GpuContextLostError) {
-        this.handleRecoverableContextLoss();
+        this.handleRecoverableContextLoss(problem);
         return;
       }
       this.listener.onError(problem instanceof Error ? problem.message : String(problem), problem instanceof GpuCapabilityError);

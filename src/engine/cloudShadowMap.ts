@@ -12,7 +12,23 @@ import {
   type UniformValues,
 } from "./gl";
 
-const CLOUD_SHADOW_STRIP_ROWS = 128;
+export const CLOUD_SHADOW_STRIP_ROWS = 128;
+/** Total cover below which clouds cast no shadow worth a map. */
+const MIN_SHADOWING_COVER = 0.004;
+
+/** Whether the light field drawn for `last` no longer fits this frame. */
+export function needsCloudShadow({ scene, camera, time }: Frame, last: Frame | undefined): boolean {
+  if (camera.altitude >= ORBITAL_SKIP_BAKE_KM) return false;
+  if (scene.cloudSystem.overallCover <= MIN_SHADOWING_COVER) return false;
+  return (
+    last?.scene !== scene ||
+    last.time !== time ||
+    last.camera.offsetX !== camera.offsetX ||
+    last.camera.offsetZ !== camera.offsetZ ||
+    last.camera.lat !== camera.lat ||
+    last.camera.lon !== camera.lon
+  );
+}
 
 /** Reuse the same light field for every camera ray, reflection and export tile. */
 export class CloudShadowMap {
@@ -33,21 +49,7 @@ export class CloudShadowMap {
   prepare(frame: Frame, uniforms: UniformValues): void {
     const gl = this.gl;
     bindTexture(gl, UNIT.cloudShadow, gl.TEXTURE_2D, this.target.texture);
-    if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) return;
-    if (frame.scene.cloudSystem.overallCover <= 0.004) return;
-    const last = this.previous;
-    if (
-      last &&
-      last.scene === frame.scene &&
-      last.time === frame.time &&
-      last.camera.offsetX === frame.camera.offsetX &&
-      last.camera.offsetZ === frame.camera.offsetZ &&
-      last.camera.lat === frame.camera.lat &&
-      last.camera.lon === frame.camera.lon
-    ) {
-      return;
-    }
-
+    if (!needsCloudShadow(frame, this.previous)) return;
     this.program.use({ ...uniforms, resolution: [this.size, this.size], cameraAltitudeKm: 0 });
     drawInStrips(gl, this.target.framebuffer, this.size, CLOUD_SHADOW_STRIP_ROWS);
     this.previous = frame;

@@ -1,4 +1,5 @@
 import type { DeviceClass, GpuCapabilities } from "./capabilities";
+import type { RenderBackend } from "./landscapeRenderer";
 import { QUALITY, type Quality } from "./frame";
 
 export type PreviewTierChoice = "auto" | "low" | "medium" | "high";
@@ -109,6 +110,11 @@ const TIER_ORDER: readonly ResolvedPreviewTier[] = ["low", "medium", "high"];
 const STABILITY_STEPS = [1, 0.78, 0.62, 0.5] as const;
 const SLOW_DESKTOP_MS = 280;
 const SLOW_MOBILE_MS = 95;
+/** A streamed sample never blocks input, so only one this many times slower counts as slow. */
+const STREAMED_PATIENCE = 6;
+/** Streamed samples skip pixels that have settled, so a still view can afford more of them, and more pixels. */
+const STREAMED_SAMPLE_GAIN = 1.2;
+const STREAMED_PIXEL_GAIN = 1.25;
 const SPIKE_DESKTOP_MS = 650;
 const SPIKE_MOBILE_MS = 220;
 const PROMOTE_MOBILE_MS = 26;
@@ -140,6 +146,8 @@ export function savePreviewTier(choice: PreviewTierChoice): void {
     // Ignore storage unavailability.
   }
 }
+
+const BACKEND_LABELS: Readonly<Record<RenderBackend, string>> = { webgpu: "WebGPU", webgl2: "WebGL 2" };
 
 export interface RendererInfo {
   readonly renderer: string;
@@ -207,7 +215,7 @@ export function describeRendererInfo(
   }
   if (!capabilities) {
     return {
-      renderer: "WebGL 2",
+      renderer: "Starting…",
       adapter: null,
       adapterFull: null,
       fallbackWarning: null,
@@ -219,11 +227,11 @@ export function describeRendererInfo(
   }
   if (capabilities.accumulation === "rgba8") {
     warnings.push("8-bit buffer fallback active; bright skies may show faint banding.");
-  } else if (capabilities.accumulation === "rgba32f" && !capabilities.accumulationForced) {
+  } else if (capabilities.backend === "webgl2" && capabilities.accumulation === "rgba32f" && !capabilities.accumulationForced) {
     warnings.push("32-bit float fallback active (half-float target unsupported).");
   }
   return {
-    renderer: "WebGL 2",
+    renderer: BACKEND_LABELS[capabilities.backend],
     adapter,
     adapterFull,
     fallbackWarning: warnings.length > 0 ? warnings.join(" ") : null,
@@ -272,11 +280,19 @@ export class QualityGovernor {
   private slowStreak = 0;
   private fastStreak = 0;
   private lockedDown = false;
+  private readonly streamsSamples: boolean;
 
   constructor(
     private readonly deviceClass: DeviceClass,
-    options: { readonly initialChoice?: PreviewTierChoice; readonly gpuName?: string; readonly cores?: number } = {},
+    options: {
+      readonly initialChoice?: PreviewTierChoice;
+      readonly gpuName?: string;
+      readonly cores?: number;
+      /** The renderer sends refinement ahead in short pieces instead of waiting for each sample. */
+      readonly streamsSamples?: boolean;
+    } = {},
   ) {
+    this.streamsSamples = options.streamsSamples ?? false;
     this.choice = options.initialChoice ?? "auto";
     this.autoTier = initialAutoTier({ deviceClass, gpuName: options.gpuName, cores: options.cores });
   }
@@ -299,7 +315,14 @@ export class QualityGovernor {
     const table = this.deviceClass === "mobile" ? MOBILE_TIERS : DESKTOP_TIERS;
     const stabilityScale = STABILITY_STEPS[this.stabilityIndex] ?? 0.5;
     const stabilityCapped = this.stabilityIndex > 0;
-    const budget = scaleBudget(table[activeTier], stabilityScale, stabilityCapped);
+    const scaled = scaleBudget(table[activeTier], stabilityScale, stabilityCapped);
+    const budget = this.streamsSamples
+      ? {
+          ...scaled,
+          previewSamples: Math.round(scaled.previewSamples * STREAMED_SAMPLE_GAIN),
+          idlePixelBudget: Math.round(scaled.idlePixelBudget * STREAMED_PIXEL_GAIN),
+        }
+      : scaled;
     return {
       choice: this.choice,
       activeTier,
@@ -312,8 +335,9 @@ export class QualityGovernor {
 
   /** Records the measured wall-clock time of a preview sample; returns true if the budget changed. */
   recordSampleTime(durationMs: number): boolean {
-    const slowLimit = this.deviceClass === "mobile" ? SLOW_MOBILE_MS : SLOW_DESKTOP_MS;
-    const spikeLimit = this.deviceClass === "mobile" ? SPIKE_MOBILE_MS : SPIKE_DESKTOP_MS;
+    const patience = this.streamsSamples ? STREAMED_PATIENCE : 1;
+    const slowLimit = patience * (this.deviceClass === "mobile" ? SLOW_MOBILE_MS : SLOW_DESKTOP_MS);
+    const spikeLimit = patience * (this.deviceClass === "mobile" ? SPIKE_MOBILE_MS : SPIKE_DESKTOP_MS);
     const promoteLimit = this.deviceClass === "mobile" ? PROMOTE_MOBILE_MS : PROMOTE_DESKTOP_MS;
 
     if (durationMs >= spikeLimit) {

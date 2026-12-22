@@ -1,0 +1,52 @@
+import type { EarthDem } from "./earthDem";
+import { WebGpuFailureError } from "./gl";
+import type { LandscapeRenderer, RenderBackend } from "./landscapeRenderer";
+import { WebGlRenderer } from "./webglRenderer";
+
+/** How often the graphics device may vanish under WebGPU before the page settles for WebGL 2. */
+const MAX_WEBGPU_LOSSES = 2;
+
+const BACKEND_FLAG_VALUES: Readonly<Record<string, RenderBackend>> = { webgpu: "webgpu", webgl: "webgl2", webgl2: "webgl2" };
+
+/** The backend named in the page address (`?renderer=webgpu|webgl`), or null. */
+export function requestedBackend(query: string): RenderBackend | null {
+  return BACKEND_FLAG_VALUES[new URLSearchParams(query).get("renderer") ?? ""] ?? null;
+}
+
+/** Picks the graphics backend: WebGPU first, WebGL 2 for good once WebGPU has proved unreliable here. */
+export class RendererChoice {
+  private losses = 0;
+  private hasGivenUpWebGpu = false;
+
+  constructor(private readonly requested: RenderBackend | null) {}
+
+  get preferred(): RenderBackend {
+    return this.requested === "webgl2" || this.hasGivenUpWebGpu ? "webgl2" : "webgpu";
+  }
+
+  recordWebGpuFailure(problem: Error | null): void {
+    this.losses += 1;
+    if (problem instanceof WebGpuFailureError || this.losses >= MAX_WEBGPU_LOSSES) this.hasGivenUpWebGpu = true;
+  }
+
+  async create(canvas: HTMLCanvasElement, earthDem: EarthDem): Promise<LandscapeRenderer> {
+    if (this.preferred === "webgpu") {
+      const renderer = await this.tryWebGpu(canvas, earthDem);
+      if (renderer) return renderer;
+      this.hasGivenUpWebGpu = true;
+    }
+    return WebGlRenderer.create(canvas, earthDem);
+  }
+
+  /** Null when WebGPU cannot start. The canvas is then still free for WebGL. */
+  private async tryWebGpu(canvas: HTMLCanvasElement, earthDem: EarthDem): Promise<LandscapeRenderer | null> {
+    if (!("gpu" in navigator)) return null;
+    try {
+      const { createWebGpuRenderer } = await import("./webgpu/webgpuRenderer");
+      return await createWebGpuRenderer(canvas, earthDem);
+    } catch (problem) {
+      console.warn("WebGPU could not start; using WebGL 2.", problem);
+      return null;
+    }
+  }
+}

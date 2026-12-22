@@ -1,10 +1,8 @@
 import stars8kUrl from "../assets/stars-8k.bin";
-import { UNIT } from "./bakeLayout";
 import type { DeviceClass } from "./capabilities";
-import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram } from "./gl";
 
 /**
- * Progressive loader and GPU cube-map manager for the NASA Deep Star Maps 2020 all-sky texture.
+ * Progressive loader for the NASA Deep Star Maps 2020 all-sky texture.
  *
  * - Never fetches on daylight views; loads only when a scene is dark enough to show stars or in orbit.
  * - Starts with a 1x1 placeholder cube texture so the shader falls back cleanly to procedural stars
@@ -18,13 +16,13 @@ import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram 
 const BUNDLE_MAGIC = "STARMAP1";
 const BUNDLE_HEADER_BYTES = 40;
 const FACE_NAMES = ["px", "nx", "py", "ny", "pz", "nz"] as const;
-const FACE_COUNT = FACE_NAMES.length;
+export const STAR_FACE_COUNT = FACE_NAMES.length;
 const DETAIL_BASE_URL = "/assets/stars-16k";
 const MIN_DETAIL_MAX_TEXTURE_SIZE = 8192;
 const DETAIL_FACE_SIZE = 4096;
-const PROBE_FACE_SIZE = 4;
 
-const DECODE_STAR_FACE = /* glsl */ `
+/** Turns a cube-root encoded face into linear light, with a lift for bright stars. */
+export const DECODE_STAR_FACE = /* glsl */ `
 precision highp float;
 uniform sampler2D sourceTex;
 uniform float faceSize;
@@ -43,8 +41,23 @@ export interface StarBundle {
   readonly faces: readonly Uint8Array[];
 }
 
-export interface StarMapState {
-  readonly texture: WebGLTexture;
+/** Cube-map storage of one graphics API. */
+export interface StarCubeStore<Cube> {
+  /** 1x1 black cube, bound until a map has loaded. */
+  readonly placeholder: Cube;
+  /** 1 if faces stay cube-root encoded, 0 if they are decoded to linear light. */
+  readonly encoded: number;
+  /** Null when the GPU has no room for it. */
+  create(faceSize: number): Cube | null;
+  uploadFace(cube: Cube, faceIndex: number, bitmap: ImageBitmap): void;
+  /** Builds the mip chain once every face is in. */
+  finish(cube: Cube): void;
+  delete(cube: Cube): void;
+  dispose(): void;
+}
+
+export interface StarMapState<Cube> {
+  readonly texture: Cube;
   /** Face width in texels (0 when not loaded, 2048 for 8K runtime, 4096 for 16K detail). */
   readonly faceSize: number;
   /** 1 if the cube texture stores cube-root encoded values (RGBA8 fallback), 0 if linear HDR. */
@@ -68,107 +81,13 @@ export function parseStarBundle(bytes: Uint8Array): StarBundle {
   if (faceSize <= 0 || (faceSize & (faceSize - 1)) !== 0) throw new Error(`Invalid star map face size: ${faceSize}.`);
   const faces: Uint8Array[] = [];
   let offset = BUNDLE_HEADER_BYTES;
-  for (let i = 0; i < FACE_COUNT; i++) {
+  for (let i = 0; i < STAR_FACE_COUNT; i++) {
     const length = view.getUint32(16 + i * 4, true);
     if (offset + length > bytes.byteLength) throw new Error(`Star map face ${i} exceeds bundle length.`);
     faces.push(bytes.subarray(offset, offset + length));
     offset += length;
   }
   return { faceSize, faces };
-}
-
-function mipLevels(size: number): number {
-  return 1 + Math.floor(Math.log2(size));
-}
-
-function createPlaceholderCube(gl: WebGL2RenderingContext): WebGLTexture {
-  const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-  const black = new Uint8Array([0, 0, 0, 255]);
-  for (let face = 0; face < FACE_COUNT; face++) {
-    gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, black);
-  }
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-  return texture;
-}
-
-/** Checks whether the GPU can render into and mipmap an R11F_G11F_B10F cube map. */
-function supportsLinearCubeMipmaps(gl: WebGL2RenderingContext): boolean {
-  const texture = gl.createTexture();
-  const framebuffer = gl.createFramebuffer();
-  try {
-    while (gl.getError() !== gl.NO_ERROR);
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, mipLevels(PROBE_FACE_SIZE), gl.R11F_G11F_B10F, PROBE_FACE_SIZE, PROBE_FACE_SIZE);
-    if (gl.getError() !== gl.NO_ERROR) return false;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X, texture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
-    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
-    return gl.getError() === gl.NO_ERROR;
-  } finally {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(framebuffer);
-    gl.deleteTexture(texture);
-  }
-}
-
-function allocateCubeTexture(gl: WebGL2RenderingContext, size: number, internalFormat: number): WebGLTexture | null {
-  const texture = gl.createTexture();
-  while (gl.getError() !== gl.NO_ERROR);
-  gl.bindTexture(gl.TEXTURE_CUBE_MAP, texture);
-  gl.texStorage2D(gl.TEXTURE_CUBE_MAP, mipLevels(size), internalFormat, size, size);
-  if (gl.getError() !== gl.NO_ERROR) {
-    gl.deleteTexture(texture);
-    return null;
-  }
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-  return texture;
-}
-
-function uploadEncodedFace(gl: WebGL2RenderingContext, cube: WebGLTexture, faceIndex: number, bitmap: ImageBitmap): void {
-  gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
-  gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + faceIndex, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-}
-
-function decodeFaceIntoLinearCube(
-  gl: WebGL2RenderingContext,
-  program: ShaderProgram,
-  target: { readonly cube: WebGLTexture; readonly framebuffer: WebGLFramebuffer; readonly faceIndex: number; readonly size: number },
-  bitmap: ImageBitmap,
-): void {
-  const staging = gl.createTexture();
-  try {
-    bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, staging);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_CUBE_MAP_POSITIVE_X + target.faceIndex,
-      target.cube,
-      0,
-    );
-    gl.viewport(0, 0, target.size, target.size);
-    gl.disable(gl.SCISSOR_TEST);
-    program.use({ sourceTex: UNIT.bakeSource, faceSize: target.size });
-    drawFullscreenTriangle(gl);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  } finally {
-    gl.deleteTexture(staging);
-  }
 }
 
 async function decodeImageBytes(bytes: Uint8Array): Promise<ImageBitmap> {
@@ -179,35 +98,29 @@ async function decodeImageBytes(bytes: Uint8Array): Promise<ImageBitmap> {
 }
 
 /** Manages lazy 8K runtime loading and optional 16K detail loading for the night-sky star map. */
-export class StarMapLoader {
-  private readonly placeholder: WebGLTexture;
-  private readonly linearFloat: boolean;
-  private decodeProgram: ShaderProgram | null = null;
-  private runtimeTexture: WebGLTexture | null = null;
+export class StarMapLoader<Cube> {
+  private runtimeTexture: Cube | null = null;
   private runtimeFaceSize = 0;
   private runtimeRequest: Promise<void> | null = null;
-  private detailTexture: WebGLTexture | null = null;
+  private detailTexture: Cube | null = null;
   private detailFaceSize = 0;
   private detailRequest: Promise<boolean> | null = null;
   private detailUnavailable = false;
   private disposed = false;
 
   constructor(
-    private readonly gl: WebGL2RenderingContext,
+    private readonly cubes: StarCubeStore<Cube>,
     private readonly options: StarMapOptions,
-  ) {
-    this.placeholder = createPlaceholderCube(gl);
-    this.linearFloat = supportsLinearCubeMipmaps(gl);
-  }
+  ) {}
 
-  get state(): StarMapState {
+  get state(): StarMapState<Cube> {
     if (this.detailTexture) {
-      return { texture: this.detailTexture, faceSize: this.detailFaceSize, encoded: this.linearFloat ? 0 : 1 };
+      return { texture: this.detailTexture, faceSize: this.detailFaceSize, encoded: this.cubes.encoded };
     }
     if (this.runtimeTexture) {
-      return { texture: this.runtimeTexture, faceSize: this.runtimeFaceSize, encoded: this.linearFloat ? 0 : 1 };
+      return { texture: this.runtimeTexture, faceSize: this.runtimeFaceSize, encoded: this.cubes.encoded };
     }
-    return { texture: this.placeholder, faceSize: 0, encoded: 0 };
+    return { texture: this.cubes.placeholder, faceSize: 0, encoded: 0 };
   }
 
   get canUseDetail(): boolean {
@@ -248,7 +161,7 @@ export class StarMapLoader {
   /** Frees the 16K detail cube map when returning to normal-resolution preview to keep VRAM lean. */
   releaseDetail(): void {
     if (!this.detailTexture) return;
-    this.gl.deleteTexture(this.detailTexture);
+    this.cubes.delete(this.detailTexture);
     this.detailTexture = null;
     this.detailFaceSize = 0;
   }
@@ -256,18 +169,9 @@ export class StarMapLoader {
   dispose(): void {
     this.disposed = true;
     this.releaseDetail();
-    if (this.runtimeTexture) this.gl.deleteTexture(this.runtimeTexture);
+    if (this.runtimeTexture) this.cubes.delete(this.runtimeTexture);
     this.runtimeTexture = null;
-    this.gl.deleteTexture(this.placeholder);
-    this.decodeProgram?.dispose();
-    this.decodeProgram = null;
-  }
-
-  private getDecodeProgram(): ShaderProgram {
-    if (!this.decodeProgram) {
-      this.decodeProgram = createProgram(this.gl, DECODE_STAR_FACE, "Star face decode");
-    }
-    return this.decodeProgram;
+    this.cubes.dispose();
   }
 
   private async loadRuntime(): Promise<void> {
@@ -278,7 +182,7 @@ export class StarMapLoader {
     const cube = await this.uploadCubeFaces(bundle.faceSize, async (faceIndex) => decodeImageBytes(bundle.faces[faceIndex]!));
     if (!cube) return;
     if (this.disposed) {
-      this.gl.deleteTexture(cube);
+      this.cubes.delete(cube);
       return;
     }
     this.runtimeTexture = cube;
@@ -304,7 +208,7 @@ export class StarMapLoader {
     const cube = await this.uploadCubeFaces(DETAIL_FACE_SIZE, fetchFace);
     if (!cube) return false;
     if (this.disposed) {
-      this.gl.deleteTexture(cube);
+      this.cubes.delete(cube);
       return false;
     }
     this.detailTexture = cube;
@@ -316,39 +220,28 @@ export class StarMapLoader {
   private async uploadCubeFaces(
     size: number,
     loadFace: (faceIndex: number) => Promise<ImageBitmap | null>,
-  ): Promise<WebGLTexture | null> {
-    const gl = this.gl;
-    const format = this.linearFloat ? gl.R11F_G11F_B10F : gl.RGBA8;
-    const cube = allocateCubeTexture(gl, size, format);
+  ): Promise<Cube | null> {
+    const cube = this.cubes.create(size);
     if (!cube) return null;
-    const framebuffer = this.linearFloat ? gl.createFramebuffer() : null;
-    const program = this.linearFloat ? this.getDecodeProgram() : null;
     try {
-      for (let faceIndex = 0; faceIndex < FACE_COUNT; faceIndex++) {
+      for (let faceIndex = 0; faceIndex < STAR_FACE_COUNT; faceIndex++) {
         const bitmap = await loadFace(faceIndex);
-        if (!bitmap || this.disposed || gl.isContextLost()) {
+        if (!bitmap || this.disposed) {
           bitmap?.close();
-          gl.deleteTexture(cube);
+          this.cubes.delete(cube);
           return null;
         }
         try {
-          if (program && framebuffer) {
-            decodeFaceIntoLinearCube(gl, program, { cube, framebuffer, faceIndex, size }, bitmap);
-          } else {
-            uploadEncodedFace(gl, cube, faceIndex, bitmap);
-          }
+          this.cubes.uploadFace(cube, faceIndex, bitmap);
         } finally {
           bitmap.close();
         }
       }
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
-      gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+      this.cubes.finish(cube);
       return cube;
     } catch {
-      gl.deleteTexture(cube);
+      this.cubes.delete(cube);
       return null;
-    } finally {
-      if (framebuffer) gl.deleteFramebuffer(framebuffer);
     }
   }
 }

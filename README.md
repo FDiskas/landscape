@@ -2,7 +2,7 @@
 
 Procedural landscape wallpapers in the browser. Pick a place and a light, move the camera, and save a JPG up to 5K for your desktop or phone.
 
-Everything is rendered live on the GPU with WebGL2: a heightfield shaped by stream-power erosion (drainage-area incision run on the GPU), ray-marched with cubic filtering and near-field detail (rock ledges along tilted beds, hummocks, boulders); lakes, forests with self-shadowing crowns, flower meadows with individual grass blades up close, scree and snow that keeps to ledges; a volumetric cumulus layer (flat bases, towering tops, billowed rims) with cloud shadows and reflections; aerial perspective from molecular and aerosol scattering; and a film finish (ACES, bloom, light shafts, grain).
+Everything is rendered live on the GPU, with WebGPU where the browser has it and WebGL 2 everywhere else: a heightfield shaped by stream-power erosion (drainage-area incision run on the GPU), ray-marched with cubic filtering and near-field detail (rock ledges along tilted beds, hummocks, boulders); lakes, forests with self-shadowing crowns, flower meadows with individual grass blades up close, scree and snow that keeps to ledges; a volumetric cumulus layer (flat bases, towering tops, billowed rims) with cloud shadows and reflections; aerial perspective from molecular and aerosol scattering; and a film finish (ACES, bloom, light shafts, grain).
 
 ## Run
 
@@ -13,9 +13,11 @@ bun dev        # http://localhost:3000
 
 Type check: `bunx tsc --noEmit -p .` · Production build: `bun run build`
 
-Needs a browser with WebGL2 and the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari). At start-up the renderer draws into each float format it relies on, because a listed extension does not prove the format works (`src/engine/capabilities.ts`). The running image average is half-float (RGBA16F); it falls back to RGBA32F, then to RGBA8 with a log-encoded, randomly rounded average (the save panel says when precision is reduced).
+The page starts with WebGPU. It changes to WebGL 2 by itself when the browser has no WebGPU, the graphics device lacks a needed feature, a shader fails, or the device is lost twice. Both draw the same scenes from the same shader sources. WebGPU gives smoother and steadier pictures while the camera moves, and a more exact average when it rests. The quality menu names the one in use.
 
-Test switches in the page address: `?accum=f16|f32|u8` forces the accumulation format, `?device=mobile|desktop` forces the device class (mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
+WebGL 2 needs the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari). At start-up that renderer draws into each float format it relies on, because a listed extension does not prove the format works (`src/engine/capabilities.ts`). Its running image average is half-float (RGBA16F); it falls back to RGBA32F, then to RGBA8 with a log-encoded, randomly rounded average (the save panel says when precision is reduced).
+
+Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics interface (`webgpu` still falls back), `?accum=f16|f32|u8` forces the WebGL accumulation format, `?device=mobile|desktop` forces the device class (mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
 
 ## Use
 
@@ -33,7 +35,7 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 
 ## Code map
 
-- `src/engine/` — renderer. `renderer.ts` runs the progressive accumulation, with `terrainBake.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts`, `accumulationTarget.ts` and `frameUniforms.ts` beside it; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
+- `src/engine/` — renderer. `rendererChoice.ts` picks the graphics interface behind `landscapeRenderer.ts`. `webglRenderer.ts` runs the progressive accumulation on WebGL 2, with `glTerrain.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts` and `accumulationTarget.ts` beside it. `webgpu/` holds the same for WebGPU: `webgpuRenderer.ts`, its bakes, `liveView.ts` (rebuilds moving views from few rays) and `glsl/`, which translates the shared GLSL to WGSL at start-up. `terrainBake.ts`, `sceneRenderer.ts` and `frameUniforms.ts` serve both; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
 - `scripts/build-star-map.ts` — downloads the pinned 16K NASA Deep Star Maps 2020 EXR (verified by SHA-256, cached in `.cache/star-map/`), writes the 8K runtime cube bundle `src/assets/stars-8k.bin`, and generates optional 16K detail faces during `bun run build`.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.

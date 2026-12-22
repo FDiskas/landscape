@@ -15,6 +15,15 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
   return (-b+sqrt(max(b*b-a*c,0.)))/a;
 }
 
+#ifdef SAMPLE_STATS
+const float REFLECTED_CLOUD_STRIDE=2.2;
+/** Distance (km) of what the camera ray shows. */
+float viewDistance=0.;
+const float ORBITAL_SKY_KM=4000.;
+/** Transmittance below which a pixel shows the clouds rather than what is behind them. */
+const float CLOUD_SHOWS=.6;
+#endif
+
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,out float tEnd){
   bool secondary=cone>0.;
   ray=noReflection();
@@ -47,9 +56,16 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       if(!hidden)
 #endif
       {
+#ifdef SAMPLE_STATS
+        // Waves blur a reflected sky, so its clouds need fewer steps.
+        if(secondary)stepScale*=REFLECTED_CLOUD_STRIDE;
+#endif
         cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,max(cone,pixelAngle),cloudSunSeen);
       }
       if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
+#ifdef SAMPLE_STATS
+        if(!secondary)viewDistance=cloudDistance;
+#endif
         return vec4(cloud.rgb,0.);
       }
     }else{
@@ -160,6 +176,12 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
     ray.weight*=1.-opacity;
   }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
+#ifdef SAMPLE_STATS
+  if(!secondary)viewDistance=cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd;
+#ifdef FOLIAGE_VOLUME
+  if(!secondary&&leaves.transmittance<.5)viewDistance=min(tEnd,foliageDistance(leaves));
+#endif
+#endif
   float fogDepthKm;
   float fogEnd=min(tEnd,MAX_DIST);
 #ifdef FOLIAGE_VOLUME
@@ -204,6 +226,12 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     // sees another facet. Fold it above the mean plane at the horizon.
     if(ray.direction.y>=0.)direction.y=abs(direction.y);
   }
+#ifdef SAMPLE_STATS
+  if(globeBlend>=1.){
+    vec2 sea=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS);
+    viewDistance=sea.x>0.&&sea.x<1e8?sea.x:ORBITAL_SKY_KM;
+  }
+#endif
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd),globeBlend);
 }
@@ -225,15 +253,46 @@ float blueNoise(ivec2 pixel,ivec2 shift){
   return (texelFetch(blueNoiseTex,q,0).r*255.+.5)/256.;
 }
 
-uniform sampler2D refinementTex;
 uniform bool adaptive;
+#ifdef SAMPLE_STATS
+// Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
+uniform sampler2D statsTex;
+layout(location=1) out vec4 stats;
+const float ADAPTIVE_SAMPLES=12.;
+/** Error of the average, as a share of its brightness, that no longer shows. */
+const float SETTLED_ERROR=.006;
+
+/** Whether the average here and close by is already within the error nobody sees. */
+bool isSettled(ivec2 pixel){
+  float sum=0.,peak=0.;
+  ivec2 limit=textureSize(statsTex,0)-1;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec4 near=texelFetch(statsTex,clamp(pixel+2*ivec2(x,y),ivec2(0),limit),0);
+    float variance=near.x/max(near.y,1.);
+    sum+=variance;
+    peak=max(peak,variance);
+  }
+  return sum/9.<SETTLED_ERROR*SETTLED_ERROR&&peak<9.*SETTLED_ERROR*SETTLED_ERROR;
+}
+#else
+uniform sampler2D refinementTex;
+#endif
 void main(){
   ivec2 localPixel=ivec2(gl_FragCoord.xy);
   ivec2 pixel=ivec2(tileOrigin)+localPixel;
+#ifdef SAMPLE_STATS
+  vec4 known=blend>0.?texelFetch(statsTex,localPixel,0):vec4(0);
+  if(adaptive&&known.y>=ADAPTIVE_SAMPLES&&isSettled(localPixel)){
+    frag=texelFetch(history,localPixel,0);
+    stats=known;
+    return;
+  }
+#else
   if(adaptive&&texelFetch(refinementTex,localPixel/${BLOCK_SIZE},0).r<.5){
     frag=texelFetch(history,localPixel,0);
     return;
   }
+#endif
   // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
   pixelAngle=2.*tanHalfFov/fullResolution.y;
   vec2 uv=(2.*(tileOrigin+gl_FragCoord.xy+subpixel)-fullResolution)/fullResolution.y;
@@ -247,7 +306,16 @@ void main(){
   result.rgb=min(result.rgb,vec3(64.));
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
+#ifdef SAMPLE_STATS
+  float count=known.y;
+  vec4 average=mix(result,previous,count/(count+1.));
+  vec4 deviation=(result-previous)/(vec4(.08,.08,.08,1.)+average);
+  float surprise=max(max(abs(deviation.r),abs(deviation.g)),max(abs(deviation.b),abs(deviation.a)));
+  float spread=(known.x+surprise*surprise/(count+1.))*count/(count+1.);
+  stats=vec4(spread,count+1.,viewDistance,0.);
+#else
   vec4 average=mix(result,previous,blend);
+#endif
   if(accumQuantized>0.){
     frag=vec4(packAccum(average.rgb,noise),floor(clamp(average.a,0.,1.)*255.+lightJitter)/255.);
   }else{

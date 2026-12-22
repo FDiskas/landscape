@@ -5,6 +5,7 @@ import { GpuCapabilityError } from "../engine/capabilities";
 import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
 import type { ViewState } from "./urlState";
+import { RendererChoice, requestedBackend } from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
 
 export interface ViewportHandlers {
@@ -52,6 +53,7 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
   const [quality, setQuality] = useState<QualitySnapshot | null>(null);
   const [canvasKey, setCanvasKey] = useState(0);
   const demRef = useRef<EarthDem | null>(null);
+  const rendererChoiceRef = useRef<RendererChoice | null>(null);
   const refinementRef = useRef<Refinement | null>(null);
   const listenersRef = useRef(new Set<() => void>());
   const handlersRef = useRef(handlers);
@@ -83,13 +85,19 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
     let cancelled = false;
     let showProgress = true;
     let created: ViewportController | null = null;
+    const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(requestedBackend(location.search)));
     const demPromise = demRef.current ? Promise.resolve(demRef.current) : loadEarthDem(earthDemUrl);
     demPromise
-      .then((dem) => {
+      .then(async (dem) => {
         if (cancelled) return;
         demRef.current = dem;
         setEarthDem(dem);
-        created = new ViewportController(canvas, dem, viewRef.current.settings, viewRef.current.camera, {
+        const renderer = await rendererChoice.create(canvas, dem);
+        if (cancelled) {
+          renderer.dispose();
+          return;
+        }
+        created = new ViewportController({ canvas, earthDem: dem, renderer }, viewRef.current, {
           onBaking: (active) => {
             setBaking(active);
             if (active) {
@@ -111,8 +119,9 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
             if (refined) showProgress = false;
             setMainRefined(refined);
           },
-          onContextRecoveryNeeded: () => {
+          onContextRecoveryNeeded: (problem) => {
             if (cancelled) return;
+            if (renderer.backend === "webgpu") rendererChoice.recordWebGpuFailure(problem);
             setCanvasKey((current) => {
               if (current >= MAX_CONTEXT_REMOUNTS) {
                 setError("Graphics context could not be restored automatically. Showing still preview.");

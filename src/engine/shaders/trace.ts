@@ -78,3 +78,11 @@ const TRACE = [
 export function traceShader(crowns: CrownModel): string {
   return (crowns === "volume" ? "#define FOLIAGE_VOLUME\n" : "") + TRACE;
 }
+
+/**
+ * The camera pass that also keeps statistics per pixel in a second output, so that it can leave pixels alone
+ * once their average has settled.
+ */
+export function traceShaderWithStats(crowns: CrownModel): string {
+  return `#define SAMPLE_STATS\n${traceShader(crowns)}`;
+}

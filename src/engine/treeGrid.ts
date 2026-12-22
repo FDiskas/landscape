@@ -19,7 +19,7 @@ export const TALLEST_TREE_KM = 0.03;
 // The fractional part of the tile index stores tree height divided by this scale.
 export const TREE_HEIGHT_SCALE_KM = 0.032;
 const RECENTER_CELLS = 32;
-const TREE_STRIP_ROWS = 256;
+export const TREE_STRIP_ROWS = 256;
 
 /** Snap in world cells so moving the window never changes a tree's seed or position. */
 export function treeGridOrigin(x: number, z: number): readonly [number, number] {
@@ -36,6 +36,11 @@ export function treeGridKey(scene: ResolvedScene, origin: readonly number[], env
   ].join("|");
 }
 
+/** Whether the frame can show single trees, so it needs the tree window. */
+export function showsTrees({ scene, camera }: Frame, hasLandAboveWater: boolean): boolean {
+  return Boolean(scene.shading.forest) && hasLandAboveWater && camera.altitude < ORBITAL_SKIP_BAKE_KM;
+}
+
 /** Lazily allocates the RGBA32F tree window only when land with forest is visible, keeping ocean and orbital scenes lean. */
 export class TreeGrid {
   private readonly placeholder: WebGLTexture;
@@ -47,11 +52,12 @@ export class TreeGrid {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
   }
 
-  prepare({ scene, camera }: Frame, environment: UniformValues, hasLandAboveWater = true): UniformValues {
+  prepare(frame: Frame, environment: UniformValues, hasLandAboveWater = true): UniformValues {
     const gl = this.gl;
+    const { scene, camera } = frame;
     const treeOrigin = treeGridOrigin(camera.x, camera.z);
     const uniforms = { treeOrigin, treeGridTex: UNIT.treeGrid, fjordPreset: scene.terrain.fjordPreset ?? 0 };
-    if (!scene.shading.forest || !hasLandAboveWater || camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
+    if (!showsTrees(frame, hasLandAboveWater)) {
       if (camera.altitude >= ORBITAL_SKIP_BAKE_KM || !hasLandAboveWater) this.releaseFull();
       bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, this.placeholder);
       return uniforms;

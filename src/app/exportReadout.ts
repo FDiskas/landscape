@@ -62,6 +62,7 @@ function describeRun(run: ExportRun): string[] {
 export function describeExport({ capabilities, maxImageSize, tileEdge }: ExportReadoutSource, run: ExportRun | null): string {
   return [
     row("build", buildName()),
+    row("renderer", capabilities.backend),
     row("gpu", capabilities.gpu),
     row("device", capabilities.deviceClass),
     row("accumulation", `${capabilities.accumulation} (${capabilities.accumulationForced ? "forced by ?accum=" : "chosen by probe"})`),

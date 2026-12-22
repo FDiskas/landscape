@@ -4,12 +4,12 @@ import { describeRendererInfo, initialAutoTier, isSoftwareGpu, QualityGovernor, 
 
 function makeCapabilities(overrides: Partial<GpuCapabilities> = {}): GpuCapabilities {
   return {
+    backend: "webgl2",
     accumulation: "rgba16f",
     accumulationForced: false,
     probes: [],
     extensions: {},
     gpu: "ANGLE (Apple, Apple M3 Max, Unspecified Version)",
-    surfaceFormat: 0x881a,
     deviceClass: "desktop",
     simulateStillMemoryFailure: false,
     ...overrides,
@@ -35,6 +35,12 @@ describe("initialAutoTier", () => {
 });
 
 describe("QualityGovernor", () => {
+  test("keeps the tier through slow samples that are streamed in short pieces", () => {
+    const governor = new QualityGovernor("desktop", { initialChoice: "high", streamsSamples: true });
+    for (let sample = 0; sample < 10; sample++) governor.recordSampleTime(900);
+    expect(governor.getSnapshot().stabilityCapped).toBe(false);
+  });
+
   test("steps down Auto tier after sustained slow frames and explains why", () => {
     const gov = new QualityGovernor("desktop", { initialChoice: "auto", cores: 8 });
     expect(gov.getSnapshot().activeTier).toBe("high");
@@ -112,6 +118,12 @@ describe("shortAdapterName", () => {
 });
 
 describe("describeRendererInfo", () => {
+  test("names WebGPU, whose full floats are no fallback", () => {
+    const info = describeRendererInfo(makeCapabilities({ backend: "webgpu", accumulation: "rgba32f" }), false);
+    expect(info.renderer).toBe("WebGPU");
+    expect(info.fallbackWarning).toBeNull();
+  });
+
   test("reports WebGL 2, short adapter, full adapter tooltip, and no fallback warning on standard hardware", () => {
     const info = describeRendererInfo(makeCapabilities(), false);
     expect(info.renderer).toBe("WebGL 2");
