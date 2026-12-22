@@ -1,8 +1,9 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GALLERY, galleryCamera } from "./app/gallery";
 import { isShortcutBlocked } from "./app/inputGuards";
-import { allPreRenderedPreviews, fallbackPosterUrl } from "./app/previewKey";
+import { fallbackPosterUrl } from "./app/previewKey";
 import { useBirds } from "./app/useBirds";
+import { usePrerenderHook } from "./app/usePrerenderHook";
 import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
 import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
@@ -19,6 +20,7 @@ import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMod
 import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
 import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import { describeRendererInfo, type PreviewTierChoice } from "./engine/qualityTier";
+import type { BackendChoice } from "./engine/rendererChoice";
 import {
   DEFAULT_EARTH_LOCATION,
   defaultSettings,
@@ -114,6 +116,8 @@ export function App() {
     error,
     fatalWebGlError,
     canvasKey,
+    backendChoice,
+    setBackendChoice,
     quality,
     setPreviewTier,
     refinementStore,
@@ -157,37 +161,7 @@ export function App() {
   useEffect(() => controller?.setMode(mode), [controller, mode]);
   useEffect(() => controller?.setPlaying(playing), [controller, playing]);
 
-  // Optional build-time preview pre-render hook (active only with `?prerender=1`).
-  useEffect(() => {
-    if (!controller || new URLSearchParams(location.search).get("prerender") !== "1") return;
-    const byHash = new Map(allPreRenderedPreviews().map((entry) => [entry.hash, entry]));
-    const renderOne = async (hash: string): Promise<string> => {
-      const entry = byHash.get(hash);
-      if (!entry) throw new Error(`Unknown preview hash: ${hash}`);
-      const still = await controller.renderStill({
-        settings: entry.view.settings,
-        camera: entry.view.camera,
-        width: entry.width,
-        height: entry.height,
-        samples: entry.samples,
-      });
-      const blob = await still.encodeJpeg(0.86);
-      still.dispose();
-      return new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("FileReader failed"));
-        reader.readAsDataURL(blob);
-      });
-    };
-    const host = window as unknown as { __prerenderPreviews?: () => boolean; __prerenderOne?: typeof renderOne };
-    host.__prerenderPreviews = () => true;
-    host.__prerenderOne = renderOne;
-    return () => {
-      delete host.__prerenderPreviews;
-      delete host.__prerenderOne;
-    };
-  }, [controller]);
+  usePrerenderHook(controller);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -333,6 +307,13 @@ export function App() {
     setSettings((current) => ({ ...current, time }));
   }, [controller, playing]);
   const vr = useVr(controller, pause);
+  const selectBackend = useCallback(
+    (choice: BackendChoice) => {
+      pause();
+      setBackendChoice(choice);
+    },
+    [pause, setBackendChoice],
+  );
   const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(true)), [playing, pause]);
   const changeWater = useCallback((change: WaterChange) => {
     setSettings((current) => {
@@ -497,8 +478,8 @@ export function App() {
   );
 
   const rendererInfo = useMemo(
-    () => describeRendererInfo(controller?.capabilities ?? null, fatalWebGlError),
-    [controller, fatalWebGlError],
+    () => describeRendererInfo(controller?.capabilities ?? null, fatalWebGlError, backendChoice),
+    [controller, fatalWebGlError, backendChoice],
   );
 
   const qualityMenuProps = useMemo(
@@ -508,8 +489,10 @@ export function App() {
       rendererInfo,
       onToggle: toggleQuality,
       onSelect: selectPreviewTier,
+      backendChoice,
+      onSelectBackend: selectBackend,
     }),
-    [panel, quality, rendererInfo, toggleQuality, selectPreviewTier],
+    [panel, quality, rendererInfo, toggleQuality, selectPreviewTier, backendChoice, selectBackend],
   );
 
   const vrButton = useMemo(() => ({ available: vr.available, onPress: vr.press }), [vr.available, vr.press]);
@@ -704,7 +687,7 @@ export function App() {
           </div>
         </div>
       )}
-      <Suspense fallback={null}>{sharer.state && <ShareDialog state={sharer.state} onClose={sharer.close} />}</Suspense>
+      <Suspense fallback={null}>{sharer.state && <ShareDialog state={sharer.state} quest={sharer.quest} onClose={sharer.close} />}</Suspense>
       {exporter.error && (
         <div className="export-overlay" onClick={exporter.clearError}>
           <div className="glass export-card error" onClick={(event) => event.stopPropagation()}>

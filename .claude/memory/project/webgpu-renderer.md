@@ -6,7 +6,7 @@ updated: 2026-12-22
 ---
 
 ### Rule / Fact
-- `rendererChoice.ts` tries WebGPU, then WebGL 2. One shader or validation error, or two device losses, ends WebGPU for the page. `?renderer=webgl|webgpu` picks one.
+- `rendererChoice.ts` tries WebGPU, then WebGL 2. One shader or validation error, or two device losses, ends WebGPU for the page. `?renderer=webgl|webgpu` picks one; the preview quality menu writes that switch and remounts the canvas.
 - GLSL in `shaders/` is the only shader source. `webgpu/glsl/` translates it to WGSL at start-up. GLSL that only WebGPU needs sits behind `#ifdef SAMPLE_STATS`, so the WebGL text does not change.
 - The still average is rgba32float, with a second texture per pixel: spread, sample count, view distance. A pixel stops when its error no longer shows.
 - Moving views trace fewer pixels (`LiveResolution`, 24 ms target) and `liveView.ts` with `shaders/temporal.ts` rebuilds the full size from earlier frames.

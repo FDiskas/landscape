@@ -6,11 +6,31 @@ import { WebGlRenderer } from "./webglRenderer";
 /** How often the graphics device may vanish under WebGPU before the page settles for WebGL 2. */
 const MAX_WEBGPU_LOSSES = 2;
 
+const BACKEND_FLAG = "renderer";
 const BACKEND_FLAG_VALUES: Readonly<Record<string, RenderBackend>> = { webgpu: "webgpu", webgl: "webgl2", webgl2: "webgl2" };
 
 /** The backend named in the page address (`?renderer=webgpu|webgl`), or null. */
 export function requestedBackend(query: string): RenderBackend | null {
-  return BACKEND_FLAG_VALUES[new URLSearchParams(query).get("renderer") ?? ""] ?? null;
+  return BACKEND_FLAG_VALUES[new URLSearchParams(query).get(BACKEND_FLAG) ?? ""] ?? null;
+}
+
+/** What a person can choose; Auto leaves it to the page. */
+export type BackendChoice = RenderBackend | "auto";
+
+export const BACKEND_OPTIONS: readonly { readonly id: BackendChoice; readonly label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "webgpu", label: "WebGPU" },
+  { id: "webgl2", label: "WebGL" },
+];
+
+export const backendChoiceIn = (query: string): BackendChoice => requestedBackend(query) ?? "auto";
+
+/** The page address that asks for this backend, so that a reload keeps the choice. */
+export function addressWithBackend(address: string, choice: BackendChoice): string {
+  const url = new URL(address);
+  if (choice === "auto") url.searchParams.delete(BACKEND_FLAG);
+  else url.searchParams.set(BACKEND_FLAG, choice === "webgpu" ? "webgpu" : "webgl");
+  return url.href;
 }
 
 /** WebXR draws through WebGL, so a page that can open in a headset starts with it, unless the address says otherwise. */

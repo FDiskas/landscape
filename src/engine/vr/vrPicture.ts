@@ -1,0 +1,32 @@
+import type { Vec3 } from "../catalog";
+import type { Region } from "../frame";
+import type { Matrix4 } from "./roomAnchor";
+
+export interface EyeView {
+  readonly framebuffer: WebGLFramebuffer | null;
+  readonly viewport: Region;
+  readonly clipFromScene: Matrix4;
+}
+
+export interface PaintMoment {
+  /** The way the person looks, seen from the scene. */
+  readonly gaze: Vec3;
+  /** Time since the frame before. */
+  readonly frameMs: number;
+  /** Time that the display gives each frame. */
+  readonly displayMs: number;
+}
+
+/** Everything around the viewer, as a headset shows it. */
+export interface VrPicture {
+  /** Steps of sharpness that are finished in every direction. */
+  readonly finishedStages: number;
+  /** Whether there is a picture in every direction. */
+  readonly canBeShown: boolean;
+  /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */
+  progressAt(gaze: Vec3): number;
+  drawEye(view: EyeView): void;
+  /** Uses what is left of a frame to make the picture sharper. */
+  paint(moment: PaintMoment): void;
+  dispose(): void;
+}

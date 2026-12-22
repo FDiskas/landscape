@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { PREVIEW_RENDERER_VERSION } from "../app/previewKey";
+import { HourlyLimit } from "./rateLimit";
 
 const DATA_DIR = process.env.DATA_DIR ?? "./data";
 const RUNTIME_CACHE_DIR = join(DATA_DIR, "previews");
@@ -9,29 +10,12 @@ const BUNDLED_PREVIEWS_DIR = join("src", "assets", "previews");
 const HASH_FILE_PATTERN = /^([a-f0-9]{16})\.jpg$/;
 const MAX_PREVIEW_BYTES = 250_000;
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
-const PUT_RATE_LIMIT = { windowMs: 60 * 60 * 1000, max: 120 };
+const MOST_UPLOADS_PER_HOUR = 120;
 
-const uploadHits = new Map<string, number[]>();
+const uploads = new HourlyLimit(MOST_UPLOADS_PER_HOUR);
 
 function isJpeg(bytes: Uint8Array): boolean {
   return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-}
-
-function clientKey(request: Request): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-}
-
-function uploadRateLimited(key: string): boolean {
-  const now = Date.now();
-  const recent = (uploadHits.get(key) ?? []).filter((time) => now - time < PUT_RATE_LIMIT.windowMs);
-  recent.push(now);
-  uploadHits.set(key, recent);
-  if (uploadHits.size > 5_000) {
-    for (const [other, times] of uploadHits) {
-      if (times.every((time) => now - time >= PUT_RATE_LIMIT.windowMs)) uploadHits.delete(other);
-    }
-  }
-  return recent.length > PUT_RATE_LIMIT.max;
 }
 
 function parsePreviewParams(params: { readonly version: string; readonly file: string }): string | null {
@@ -67,7 +51,7 @@ export function getPreviewImage(
 export async function putPreviewImage(
   request: Request & { readonly params: { readonly version: string; readonly file: string } },
 ): Promise<Response> {
-  if (uploadRateLimited(clientKey(request))) return new Response("Too many requests", { status: 429 });
+  if (uploads.isExceededBy(request)) return new Response("Too many requests", { status: 429 });
   const hash = parsePreviewParams(request.params);
   if (!hash) return new Response("Invalid preview key", { status: 400 });
   const contentLength = Number(request.headers.get("content-length") ?? "0");

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Vec3 } from "../catalog";
 import { CUBE_FACES } from "./cubeFaces";
 import { MESH_PATCHES } from "./depthMesh";
-import { LARGEST_TILE, Refinement, stagesFor, type RefinementTile } from "./refinement";
+import { bakingStages, LARGEST_TILE, Refinement, stagesFor, type RefinementTile } from "./refinement";
 
 const AHEAD: Vec3 = [0, 0, 1];
 const LONG_ENOUGH_S = 60;
@@ -78,6 +78,24 @@ describe("Refinement", () => {
   test("never needs a tile larger than the largest", () => {
     const tiles = lookEverywhere(new Refinement(stagesFor("desktop")));
     expect(Math.max(...tiles.map(({ edge }) => edge))).toBe(LARGEST_TILE);
+  });
+});
+
+describe("bakingStages", () => {
+  test("can be traced one whole sphere at a time", () => {
+    const refinement = new Refinement(bakingStages("mobile"));
+    for (const mostStages of [1, 2, 3]) {
+      for (const { forward } of CUBE_FACES) {
+        for (let tile = refinement.next(forward, mostStages); tile; tile = refinement.next(forward, mostStages)) refinement.complete(tile);
+      }
+      expect(refinement.finishedStages).toBe(mostStages);
+    }
+  });
+
+  test("begins with the distances and ends with the finest picture", () => {
+    const stages = bakingStages("desktop");
+    expect(stages[0]).toMatchObject({ faceSize: 256, lod: 3 });
+    expect(stages.at(-1)).toMatchObject({ faceSize: 2048, lod: 0, sample: stages.length - 2 });
   });
 });
 

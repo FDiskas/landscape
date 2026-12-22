@@ -2,7 +2,8 @@ import type { CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import type { Frame, Quality, Region } from "./frame";
 import type { ResolvedScene } from "./settings";
-import type { Panorama } from "./vr/panorama";
+import type { BakeOptions } from "./vr/panoramaBaker";
+import type { VrPicture } from "./vr/vrPicture";
 
 export type RenderBackend = "webgpu" | "webgl2";
 
@@ -52,8 +53,10 @@ export interface VrRendering {
   readonly gl: WebGL2RenderingContext;
   /** Builds the shaders VR needs in the background; true once a panorama can be traced. */
   isReady(scene: ResolvedScene): boolean;
-  /** Reserves the memory of a panorama of this view, with at most this many stages. The view's terrain must be baked. */
-  createPanorama(frame: Frame, mostStages: number): Panorama;
+  /** Starts a picture of this view that gets sharper in at most this many stages. The view's terrain must be baked. */
+  paint(frame: Frame, mostStages: number): VrPicture;
+  /** Traces this view in full quality into a file for `BakedPicture`. That takes a computer's GPU about a minute. */
+  bake(frame: Frame, options?: BakeOptions): Promise<Blob>;
 }
 
 /** What the viewport needs from a graphics backend. Implemented once for WebGL 2 and once for WebGPU. */

@@ -32,6 +32,7 @@ const FINEST: Readonly<Record<DeviceClass, { readonly faceSize: number; readonly
   mobile: { faceSize: 1024, samples: 2 },
   desktop: { faceSize: 2048, samples: 4 },
 };
+const BAKED_SAMPLES = 12;
 /** Edge (px) of the largest tile: one mesh patch of the finest panorama. */
 export const LARGEST_TILE = FINEST.desktop.faceSize / PATCHES_PER_SIDE;
 /** Up to this size the whole sphere is traced; beyond it only what is seen, so that the headset can rest. */
@@ -63,6 +64,14 @@ export function stagesFor(deviceClass: DeviceClass, limit = Number.POSITIVE_INFI
     const detail = faceSize === largest ? { quality: QUALITY.final, waterDetail: 1 } : { quality: QUALITY.low, waterDetail: 0.55 };
     return { faceSize, sample, lod: Math.log2(finest / faceSize), ...detail };
   });
+}
+
+/** The stages of a picture that is stored: distances first, then as many rays per pixel as a still deserves. */
+export function bakingStages(deviceClass: DeviceClass): Stage[] {
+  const { faceSize } = FINEST[deviceClass];
+  const detail = { quality: QUALITY.final, waterDetail: 1 };
+  const distances: Stage = { faceSize: EVERYWHERE_FACE_SIZE, lod: Math.log2(faceSize / EVERYWHERE_FACE_SIZE), sample: 0, ...detail };
+  return [distances, ...Array.from({ length: BAKED_SAMPLES }, (_, sample): Stage => ({ faceSize, lod: 0, sample, ...detail }))];
 }
 
 const angleBetween = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.max(-1, dot(a, b))));
@@ -111,14 +120,14 @@ export class Refinement {
     return seen.reduce((sum, stages) => sum + stages, 0) / (seen.length * this.stages.length);
   }
 
-  /** The coarsest unfinished tile near the gaze; null when there is nothing to do for this gaze. */
-  next(gaze: Vec3): RefinementTile | null {
+  /** The coarsest unfinished tile near the gaze; null when its first `mostStages` stages are finished. */
+  next(gaze: Vec3, mostStages = Number.POSITIVE_INFINITY): RefinementTile | null {
     let best: number | null = null;
     let lowestCost = Number.POSITIVE_INFINITY;
     MESH_PATCHES.forEach(({ direction }, patch) => {
       const finished = this.finished[patch]!;
       const stage = this.stages[finished];
-      if (!stage || (stage.faceSize > EVERYWHERE_FACE_SIZE && !this.isSeen(patch, gaze))) return;
+      if (!stage || finished >= mostStages || (stage.faceSize > EVERYWHERE_FACE_SIZE && !this.isSeen(patch, gaze))) return;
       const priority = finished === 0 ? BEFORE_ALL_ELSE : finished * ANGLE_PER_STAGE;
       const cost = priority + angleBetween(direction, gaze);
       if (cost >= lowestCost) return;

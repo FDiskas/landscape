@@ -17,11 +17,13 @@ The page starts with WebGPU. It changes to WebGL 2 by itself when the browser ha
 
 WebGL 2 needs the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari). At start-up that renderer draws into each float format it relies on, because a listed extension does not prove the format works (`src/engine/capabilities.ts`). Its running image average is half-float (RGBA16F); it falls back to RGBA32F, then to RGBA8 with a log-encoded, randomly rounded average (the save panel says when precision is reduced).
 
-Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics interface (`webgpu` still falls back), `?accum=f16|f32|u8` forces the WebGL accumulation format, `?device=mobile|desktop` forces the device class (mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
+Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics interface (`webgpu` still falls back; the preview quality menu sets the same switch), `?accum=f16|f32|u8` forces the WebGL accumulation format, `?device=mobile|desktop` forces the device class (mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
 
 ## VR on a Meta Quest
 
 Open the page in the Quest browser, choose a view and press the headset icon. VR opens at once. A ring in front of you shows how far the first, soft picture is. Then the picture gets sharper while you look around, first where you look; a small ring below shows how far that part is. When everything you see is sharp the ring disappears and the headset rests, until you turn to a part that is still soft.
+
+A gallery scene that you have not changed needs no waiting: its finished picture comes with the site, and the headset only shows it. Turn the camera, move the sun or change any setting, and the headset paints the new view itself as described above.
 
 The work is cut into pieces that fit beside each frame, so a slow headset sharpens the picture more slowly instead of stuttering. If you leave and return without changing the view, the picture goes on where it stopped.
 
@@ -32,6 +34,16 @@ You stand where the page's camera stands, facing the same way, and can look arou
 WebXR needs an `https://` address. To reach your computer through [ngrok](https://ngrok.com), run `bun start` and then `ngrok http 3000`. The development server (`bun dev`) refuses unknown host names; with it, use `ngrok http 3000 --host-header=rewrite`.
 
 A page that finds a headset starts with WebGL 2, because WebXR draws through it.
+
+### Sending a scene to a Quest
+
+**Share**, then **Send to Meta Quest**: the browser of the person who shares traces the VR picture (up to about a minute; keep the tab open), stores it with the share and opens Meta's [Web Launch](https://developers.meta.com/horizon/documentation/web/web-launch/) page, which sends the link to the headset of the same Meta account. Browsers block that new tab after a long wait; the dialog then has a button for it. The site needs a public `https://` address.
+
+In a headset a shared link opens a light page with **Enter VR** and **Render in the browser instead**; nothing is rendered in 3D there. `/s/<id>/vr` opens that page in any browser that has a headset. The pictures lie beside the shares in `DATA_DIR` (`<id>.vrp`, usually 1 to 3 MB, at most 12 MB, 20 uploads an hour for each client). Nothing deletes them.
+
+### Finished VR pictures
+
+`bun run vr-scenes` traces every gallery scene into `src/assets/vr/<version>/` (0.6 to 2.5 MB each, under a minute each on an Apple M4 Pro). `bun run vr-scenes <scene id>` makes one, `--force` makes existing ones again. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` gives the files new names: run the command again and delete the old files. Until then VR paints those scenes itself.
 
 ## Use
 
@@ -52,7 +64,8 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 - `src/engine/` — renderer. `rendererChoice.ts` picks the graphics interface behind `landscapeRenderer.ts`. `webglRenderer.ts` runs the progressive accumulation on WebGL 2, with `glTerrain.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts` and `accumulationTarget.ts` beside it. `webgpu/` holds the same for WebGPU: `webgpuRenderer.ts`, its bakes, `liveView.ts` (rebuilds moving views from few rays) and `glsl/`, which translates the shared GLSL to WGSL at start-up. `terrainBake.ts`, `sceneRenderer.ts` and `frameUniforms.ts` serve both; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
 - `scripts/build-star-map.ts` — downloads the pinned 16K NASA Deep Star Maps 2020 EXR (verified by SHA-256, cached in `.cache/star-map/`), writes the 8K runtime cube bundle `src/assets/stars-8k.bin`, and generates optional 16K detail faces during `bun run build`.
-- `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes.
+- `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `panoramaBaker.ts` stores a finished picture, `bakedPicture.ts` shows it. `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes. `bakePace.ts` decides how many rays a bake can afford. `src/app/useQuestShare.ts` sends a shared scene to a Quest, `src/app/useVrLanding.ts` opens it there.
+- `scripts/prerender-previews.ts`, `scripts/prerender-vr-scenes.ts` — make the preview images and the finished VR pictures with the page itself, in a headless Chrome (`scripts/prerenderPage.ts`).
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
 

@@ -220,6 +220,10 @@ button {
   letter-spacing: -0.01em;
 }
 
+.quality-subtitle {
+  margin-top: 14px;
+}
+
 .quality-choices {
   padding: 3px;
   border-radius: 13px;
@@ -1651,6 +1655,108 @@ button {
   color: var(--text);
   font: inherit;
   font-size: 12px;
+}
+
+.quest-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--hover);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.quest-button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.quest-button svg,
+.vr-landing-enter svg {
+  width: 20px;
+  height: 20px;
+}
+
+.quest-share {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  line-height: 1.45;
+}
+
+.quest-share .quest-button {
+  margin: 0 0 8px;
+}
+
+.quest-share small,
+.vr-landing-card small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.quest-error {
+  display: block;
+  color: #ffb4a8;
+}
+
+.vr-landing {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100vw;
+  height: 100dvh;
+}
+
+.vr-landing-card {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+  width: min(420px, calc(100vw - 32px));
+  padding: 28px;
+  border-radius: 24px;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.vr-landing-card h1,
+.vr-landing-card p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.vr-landing-card .progress {
+  width: 100%;
+  margin: 0;
+}
+
+.vr-landing-card .text-button {
+  padding: 12px 18px;
+  font-size: 15px;
+}
+
+.vr-landing-enter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 72px;
+  border-radius: 18px;
+  background: var(--accent);
+  color: var(--active-text);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.vr-landing-enter:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .water-editor {

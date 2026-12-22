@@ -6,6 +6,7 @@ import {
   type QualitySnapshot,
   type RendererInfo,
 } from "../engine/qualityTier";
+import { BACKEND_OPTIONS, type BackendChoice } from "../engine/rendererChoice";
 import { ChevronIcon } from "./icons";
 
 export interface QualityMenuProps {
@@ -14,6 +15,34 @@ export interface QualityMenuProps {
   readonly rendererInfo: RendererInfo;
   readonly onToggle: () => void;
   readonly onSelect: (choice: PreviewTierChoice) => void;
+  readonly backendChoice: BackendChoice;
+  readonly onSelectBackend: (choice: BackendChoice) => void;
+}
+
+interface ChoiceRowProps<Id extends string> {
+  readonly label: string;
+  readonly options: readonly { readonly id: Id; readonly label: string }[];
+  readonly value: Id;
+  readonly onSelect: (id: Id) => void;
+}
+
+function ChoiceRow<Id extends string>({ label, options, value, onSelect }: ChoiceRowProps<Id>) {
+  return (
+    <div className="segmented quality-choices" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          role="radio"
+          aria-checked={value === option.id}
+          className={value === option.id ? "active" : ""}
+          onClick={() => onSelect(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function summaryLabel(quality: QualitySnapshot | null): string {
@@ -23,7 +52,8 @@ function summaryLabel(quality: QualitySnapshot | null): string {
   return tierLabel(quality.activeTier);
 }
 
-export const QualityMenu = memo(function QualityMenu({ open, quality, rendererInfo, onToggle, onSelect }: QualityMenuProps) {
+export const QualityMenu = memo(function QualityMenu(props: QualityMenuProps) {
+  const { open, quality, rendererInfo, onToggle, onSelect, backendChoice, onSelectBackend } = props;
   const choice: PreviewTierChoice = quality?.choice ?? "auto";
   return (
     <div className="quality-menu">
@@ -45,23 +75,13 @@ export const QualityMenu = memo(function QualityMenu({ open, quality, rendererIn
           <p className="picker-note">
             Changes preview speed and detail only. Same place, light, weather and composition.
           </p>
-          <div className="segmented quality-choices" role="radiogroup" aria-label="Preview quality tier">
-            {PREVIEW_TIER_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={choice === option.id}
-                className={choice === option.id ? "active" : ""}
-                onClick={() => onSelect(option.id)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <ChoiceRow label="Preview quality tier" options={PREVIEW_TIER_OPTIONS} value={choice} onSelect={onSelect} />
+          <h3 className="quality-title quality-subtitle">Renderer</h3>
+          <p className="picker-note">Starts the view again. VR needs WebGL.</p>
+          <ChoiceRow label="Renderer" options={BACKEND_OPTIONS} value={backendChoice} onSelect={onSelectBackend} />
           <dl className="quality-meta">
             <div className="quality-meta-row">
-              <dt className="quality-meta-label">Renderer</dt>
+              <dt className="quality-meta-label">In use</dt>
               <dd className="quality-meta-value">{rendererInfo.renderer}</dd>
             </div>
             {rendererInfo.adapter && (

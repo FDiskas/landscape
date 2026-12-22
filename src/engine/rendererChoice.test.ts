@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GpuContextLostError, WebGpuFailureError } from "./gl";
-import { RendererChoice, requestedBackend, backendForPage } from "./rendererChoice";
+import { addressWithBackend, BACKEND_OPTIONS, backendChoiceIn, backendForPage, RendererChoice, requestedBackend } from "./rendererChoice";
 
 describe("requestedBackend", () => {
   test("reads the renderer named in the page address", () => {
@@ -11,6 +11,18 @@ describe("requestedBackend", () => {
   test("ignores a missing or unknown name", () => {
     expect(requestedBackend("")).toBeNull();
     expect(requestedBackend("?renderer=metal")).toBeNull();
+  });
+});
+
+describe("addressWithBackend", () => {
+  const address = "https://example.com/?tier=low&renderer=webgpu#seed=7";
+
+  test("is read back as the same choice", () => {
+    for (const { id } of BACKEND_OPTIONS) expect(backendChoiceIn(new URL(addressWithBackend(address, id)).search)).toBe(id);
+  });
+
+  test("keeps the rest of the address", () => {
+    expect(addressWithBackend(address, "auto")).toBe("https://example.com/?tier=low#seed=7");
   });
 });
 

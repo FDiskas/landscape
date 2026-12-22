@@ -1,14 +1,16 @@
 import type { Vec3 } from "../engine/catalog";
 import { GpuContextLostError } from "../engine/gl";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
-import type { PanoramaPainter } from "../engine/vr/panoramaPainter";
 import { ProgressSign } from "../engine/vr/progressSign";
 import { multiply, RoomAnchor, type HeadPose, type Matrix4, type Outlook } from "../engine/vr/roomAnchor";
+import type { VrPicture } from "../engine/vr/vrPicture";
 
 /** The calmest rate a Quest offers. */
 const TARGET_FRAME_RATE = 72;
 /** What surrounds the person until the first picture is there. */
 const EMPTY_ROOM = [0.02, 0.026, 0.04] as const;
+/** The ring stays until there is a picture: a file that has arrived must still be opened. */
+const MOST_LOADING_PROGRESS = 0.99;
 /** A pause of the headset must not turn into one long step. */
 const LONGEST_STEP_S = 0.1;
 
@@ -17,8 +19,10 @@ export interface VrStage {
   readonly gl: WebGL2RenderingContext;
   /** What lies straight ahead of the person at the start. */
   readonly outlook: Outlook;
-  /** Asked in each frame until the scene is ready to be painted; null until then. */
-  readonly findPainter: () => PanoramaPainter | null;
+  /** Asked in each frame until there is a picture to show or to paint; null until then. */
+  readonly findPicture: () => VrPicture | null;
+  /** How far a picture that is still on its way has come, 0 to 1. */
+  readonly loadingProgress: () => number;
   /** Told in each frame which step of the picture is being painted (from 1), and how far what is seen has come. */
   readonly onProgress: (step: number, percent: number) => void;
 }
@@ -50,7 +54,7 @@ const gazeOf = ({ matrix }: HeadPose): Vec3 => [-matrix[8]!, -matrix[9]!, -matri
  */
 class VrSession {
   private anchor: RoomAnchor | null = null;
-  private painter: PanoramaPainter | null = null;
+  private picture: VrPicture | null = null;
   private readonly sign: ProgressSign;
   private sharpnessPercent = 0;
   private startedAt = 0;
@@ -107,23 +111,23 @@ class VrSession {
     if (!pose) return;
     this.startedAt ||= now;
     this.anchor ??= new RoomAnchor(pose.transform, outlook);
-    this.painter ??= this.stage.findPainter();
+    this.picture ??= this.stage.findPicture();
     const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
     this.updateSign(pose.transform, gaze, Math.min(LONGEST_STEP_S, frameMs / 1000));
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.clearColor(...EMPTY_ROOM, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.drawEyes(pose, this.anchor);
-    this.painter?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
-    if (this.painter?.panorama.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+    this.picture?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
+    if (this.picture?.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
   }
 
   private updateSign(head: HeadPose, gaze: Vec3, seconds: number): void {
-    const { panorama } = this.painter ?? {};
-    const progress = panorama?.progressAt(gaze) ?? 0;
+    const { picture } = this;
+    const progress = picture?.progressAt(gaze) ?? Math.min(MOST_LOADING_PROGRESS, this.stage.loadingProgress());
     this.sharpnessPercent = Math.floor(progress * 100);
-    this.stage.onProgress((panorama?.finishedStages ?? 0) + 1, this.sharpnessPercent);
-    if (this.isSignShown) this.sign.update(head, { progress, place: panorama?.canBeShown ? "below" : "ahead" }, seconds);
+    this.stage.onProgress((picture?.finishedStages ?? 0) + 1, this.sharpnessPercent);
+    if (this.isSignShown) this.sign.update(head, { progress, place: picture?.canBeShown ? "below" : "ahead" }, seconds);
   }
 
   private get isSignShown(): boolean {
@@ -145,8 +149,7 @@ class VrSession {
 
   private drawEye(clipFromRoom: Matrix4, clipFromScene: Matrix4, viewport: XRViewport): void {
     const { framebuffer } = this.stage.layer;
-    const { panorama } = this.painter ?? {};
-    if (panorama?.canBeShown) panorama.drawEye({ framebuffer, viewport, clipFromScene });
+    if (this.picture?.canBeShown) this.picture.drawEye({ framebuffer, viewport, clipFromScene });
     if (this.isSignShown) this.sign.drawEye({ framebuffer, viewport, clipFromRoom });
   }
 }

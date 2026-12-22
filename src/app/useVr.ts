@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ViewportController } from "./viewport";
-import type { VrRun } from "./vrSafety";
-import type { VrReport } from "./vrSession";
+import { describeCrash, describeVisit, reasonOf } from "./vrMessages";
 import { detectVrSupport, type VrSupport } from "./vrSupport";
 
-const WEBGPU_REASON = "VR needs the WebGL 2 renderer. Reload this page with ?renderer=webgl in the address.";
+const WEBGPU_REASON = "VR needs WebGL. Open the preview quality menu and choose WebGL as the renderer.";
 
 export interface VrControl {
   /** Whether a headset is here. */
@@ -15,18 +14,6 @@ export interface VrControl {
   readonly press: () => void;
   readonly dismissMessage: () => void;
 }
-
-function describeVisit({ pace, pictureAfterSeconds, sharpnessPercent }: VrReport): string {
-  if (pictureAfterSeconds === null) return "VR closed before the first picture was finished.";
-  const { framesPerSecond, displayRate, lateFrames, frames, eyeDetail } = pace;
-  const rate = displayRate === null ? "too short a visit to measure" : `${framesPerSecond.toFixed(1)} of ${displayRate} frames per second`;
-  return `VR: ${rate}, ${lateFrames} late of ${frames}. First picture after ${pictureAfterSeconds.toFixed(1)} s, ${sharpnessPercent}% sharp at the end. Eye pictures at ${Math.round(eyeDetail.scale * 100)}%.`;
-}
-
-const describeCrash = ({ step, percent }: VrRun) =>
-  `The page closed unexpectedly in VR, in step ${step} at ${percent}%. VR now stops at a softer picture.`;
-
-const reasonOf = (problem: unknown) => (problem instanceof Error ? problem.message : String(problem));
 
 /** Finds out whether VR can start, and opens the view in the headset when asked. */
 export function useVr(controller: ViewportController | null, pause: () => void): VrControl {

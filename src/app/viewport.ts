@@ -45,8 +45,11 @@ import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
-import { PanoramaPainter } from "../engine/vr/panoramaPainter";
 import { outlookFor } from "../engine/vr/roomAnchor";
+import type { VrPicture } from "../engine/vr/vrPicture";
+import type { BakeOptions } from "../engine/vr/panoramaBaker";
+import { StoredVrScene } from "./storedVrScene";
+import { vrSceneUrl } from "./vrScenes";
 import { VrSafety } from "./vrSafety";
 import { runVrSession, type VrReport } from "./vrSession";
 import type { BirdView } from "./birds";
@@ -128,6 +131,8 @@ function normalizeWheelPixels(event: WheelEvent): number {
 
 const FENCE_POLL_MS = 2;
 const VR_WARM_UP_POLL_MS = 400;
+/** Asks for the sharpest stars there are: a stored VR picture is made once. */
+const VR_BAKE_STAR_EDGE_PX = 8192;
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 
@@ -227,6 +232,22 @@ export interface ViewportHost {
   readonly renderer: LandscapeRenderer;
 }
 
+/** A view that needs the GPU for itself, and the renderer that works on it. */
+interface GpuRequest extends ViewState {
+  readonly renderer: LandscapeRenderer;
+  readonly longEdgePx: number;
+  readonly signal?: AbortSignal;
+}
+
+/** What VR shows for one view of the page. */
+interface VrView {
+  readonly frame: Frame;
+  /** The finished picture of an unchanged gallery scene. */
+  readonly stored: StoredVrScene | null;
+  /** The picture that the headset paints itself when there is no stored one. */
+  painted: VrPicture | null;
+}
+
 /**
  * Connects the renderer to a canvas: adaptive preview tiers, input-first camera
  * control, GPU-fence-paced refinement, hidden-tab pausing, context-loss recovery,
@@ -257,8 +278,10 @@ export class ViewportController {
   private busy = false;
   private stillRequests = 0;
   readonly vrSafety = new VrSafety(() => localStorage);
-  /** The picture for VR and the view it shows. It stays after a visit, so that the next one goes on with it. */
-  private vrPicture: { readonly painter: PanoramaPainter; readonly frame: Frame } | null = null;
+  /** The view that VR would show and its picture. It stays after a visit, so that the next one goes on with it. */
+  private vrView: VrView | null = null;
+  /** Whether a headset is here, so that stored pictures are worth loading. */
+  private isVrExpected = false;
   /** From the click that opens VR until the person is back; the page's own view waits. */
   private vrActive = false;
   private traceVersion = 0;
@@ -696,6 +719,9 @@ export class ViewportController {
     if (!rendering) return;
     // Connecting the context to the headset may reset it, so it happens before anything can be lost.
     await rendering.gl.makeXRCompatible();
+    if (this.disposed) return;
+    this.isVrExpected = true;
+    this.followVrView(rendering);
     while (!this.disposed && (this.isMainViewPending() || !rendering.isReady(this.scene))) await yieldToMain(VR_WARM_UP_POLL_MS);
   }
 
@@ -713,7 +739,8 @@ export class ViewportController {
       return await runVrSession(xr, {
         gl: rendering.gl,
         outlook: outlookFor(this.cameraState),
-        findPainter: () => this.findVrPainter(rendering),
+        findPicture: () => this.findVrPicture(rendering),
+        loadingProgress: () => (this.vrView?.stored?.isLoading ? this.vrView.stored.progress : 0),
         onProgress: (step, percent) => this.vrSafety.note({ step, percent }),
       });
     } finally {
@@ -727,28 +754,50 @@ export class ViewportController {
     }
   }
 
-  /** The painter of the current view; null while its terrain or the shaders are still being made. */
-  private findVrPainter(rendering: VrRendering): PanoramaPainter | null {
-    this.discardStaleVr();
-    if (this.vrPicture) return this.vrPicture.painter;
-    if (!rendering.isReady(this.scene) || !this.preparePreview()) return null;
-    if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(this.scene)) return null;
-    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
-    const panorama = rendering.createPanorama(frame, this.vrSafety.allowedSteps);
-    this.vrPicture = { painter: new PanoramaPainter(rendering.gl, panorama), frame };
-    return this.vrPicture.painter;
+  /** The picture of the current view; null while it is loaded, or while its terrain or the shaders are still being made. */
+  private findVrPicture(rendering: VrRendering): VrPicture | null {
+    const view = this.followVrView(rendering);
+    if (view.stored?.isLoading) return null;
+    return view.stored?.picture ?? (view.painted ??= this.paintVrPicture(rendering));
   }
 
-  /** A panorama belongs to one view: after any change it would show the wrong place. */
-  private discardStaleVr(): void {
-    if (!this.vrPicture) return;
-    const { scene, camera, time } = this.vrPicture.frame;
-    if (scene !== this.scene || camera !== this.cameraState || time !== this.clock) this.discardVr();
+  private paintVrPicture(rendering: VrRendering): VrPicture | null {
+    if (!rendering.isReady(this.scene) || !this.preparePreview()) return null;
+    if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(this.scene)) return null;
+    // The new terrain may have moved the camera.
+    if (!this.isVrViewCurrent) return null;
+    return rendering.paint(this.currentFrame, this.vrSafety.allowedSteps);
+  }
+
+  /** Keeps to the page's view. A gallery scene that nobody changed starts to load its stored picture. */
+  private followVrView(rendering: VrRendering): VrView {
+    if (this.vrView && this.isVrViewCurrent) return this.vrView;
+    this.discardVr();
+    const { settings, cameraState: camera, clock: time } = this;
+    const url = vrSceneUrl({ settings: { ...settings, time }, camera });
+    this.vrView = {
+      frame: this.currentFrame,
+      stored: url === null ? null : new StoredVrScene({ gl: rendering.gl, urls: [url] }),
+      painted: null,
+    };
+    return this.vrView;
+  }
+
+  private get currentFrame(): Frame {
+    return { scene: this.scene, camera: this.cameraState, time: this.clock };
+  }
+
+  /** A picture belongs to one view: after any change it would show the wrong place. */
+  private get isVrViewCurrent(): boolean {
+    if (!this.vrView) return false;
+    const { scene, camera, time } = this.vrView.frame;
+    return scene === this.scene && camera === this.cameraState && time === this.clock;
   }
 
   private discardVr(): void {
-    this.vrPicture?.painter.dispose();
-    this.vrPicture = null;
+    this.vrView?.stored?.dispose();
+    this.vrView?.painted?.dispose();
+    this.vrView = null;
   }
 
   private isMainViewPending(): boolean {
@@ -859,39 +908,70 @@ export class ViewportController {
   }
 
   private async runExport(request: StillRequest): Promise<RenderedStill> {
+    const { settings, camera, width, height, signal } = request;
+    const isLarge = width * height > TILED_EXPORT_MIN_PIXELS;
+    return this.withWholeGpu({ renderer: this.renderer, settings, camera, longEdgePx: Math.max(width, height), signal }, (scene) => {
+      if (isLarge) this.discardVr();
+      return isLarge ? this.renderBoundedTiledStill(scene, request) : this.renderSmallStill(scene, request);
+    });
+  }
+
+  /** Traces the surroundings of a view in full quality into a file that VR shows at once. */
+  async bakeVrScene({ settings, camera }: ViewState, options: BakeOptions = {}): Promise<Blob> {
+    // Only WebGL traces panoramas. A page that draws with WebGPU borrows a second renderer.
+    const borrowed = this.renderer.vr ? null : WebGlRenderer.create(document.createElement("canvas"), this.earthDem);
+    const renderer = borrowed ?? this.renderer;
+    const { signal } = options;
+    try {
+      return await this.withWholeGpu({ renderer, settings, camera, longEdgePx: VR_BAKE_STAR_EDGE_PX, signal }, async (scene) => {
+        const { vr } = renderer;
+        if (!vr) throw new Error("This browser cannot draw for a headset.");
+        while (!renderer.isReady(scene) || !vr.isReady(scene)) {
+          signal?.throwIfAborted();
+          await nextFrame();
+        }
+        return vr.bake({ scene, camera, time: settings.time }, options);
+      });
+    } finally {
+      borrowed?.dispose();
+      borrowed?.vr?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  }
+
+  /** Stops the page's own view, prepares the terrain and the stars of another one, and works with them. */
+  private async withWholeGpu<Result>(
+    { renderer, settings, camera, longEdgePx, signal }: GpuRequest,
+    work: (scene: ResolvedScene) => Promise<Result>,
+  ): Promise<Result> {
     const location =
-      request.camera.lat !== undefined &&
-      request.camera.lon !== undefined &&
-      this.earthCache?.key === `c:${request.camera.lat},${request.camera.lon}`
+      camera.lat !== undefined && camera.lon !== undefined && this.earthCache?.key === `c:${camera.lat},${camera.lon}`
         ? this.earthCache.location
-        : resolveEarthLocation(this.earthDem, request.settings, request.camera);
-    const scene = resolveScene(request.settings, location);
-    await this.waitUntilSceneReady(scene, request.signal);
+        : resolveEarthLocation(this.earthDem, settings, camera);
+    const scene = resolveScene(settings, location);
+    const stopIfCancelled = () => {
+      if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+    };
+    await this.waitUntilSceneReady(scene, signal);
     while (this.busy) {
-      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      stopIfCancelled();
       await nextFrame();
     }
-    if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+    stopIfCancelled();
     this.busy = true;
     this.clearPreviewFence();
-    if (request.width * request.height > TILED_EXPORT_MIN_PIXELS) this.discardVr();
     try {
       this.releasePreviewTarget();
-      await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
-      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-      if (scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey) {
-        this.liveTerrainStale = true;
-      }
-      while (request.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
-        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      await renderer.prepareStillStarMap(scene, camera.altitude, longEdgePx);
+      stopIfCancelled();
+      const isAnotherTerrain = scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey;
+      if (renderer === this.renderer && isAnotherTerrain) this.liveTerrainStale = true;
+      while (camera.altitude < ORBITAL_SKIP_BAKE_KM && !renderer.prepare(scene)) {
+        stopIfCancelled();
         await nextFrame();
       }
-      if (request.width * request.height <= TILED_EXPORT_MIN_PIXELS) {
-        return await this.renderSmallStill(scene, request);
-      }
-      return await this.renderBoundedTiledStill(scene, request);
+      return await work(scene);
     } finally {
-      this.renderer.releaseStillStarMap();
+      renderer.releaseStillStarMap();
       this.busy = false;
       if (!this.contextLost && (this.isMainViewPending() || this.gradeDirty)) this.scheduleTick();
     }
@@ -1220,12 +1300,11 @@ export class ViewportController {
     if (this.disposed || this.contextLost || document.hidden) return;
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
     this.lastTick = now;
-    if (!this.vrActive) this.discardStaleVr();
-
     if (this.busy || this.vrActive) {
       this.scheduleTick();
       return;
     }
+    if ((this.isVrExpected || this.vrView) && this.renderer.vr) this.followVrView(this.renderer.vr);
 
     try {
       if (!this.rendererReady()) {

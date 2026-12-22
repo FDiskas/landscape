@@ -6,6 +6,12 @@ import { GRADE } from "./finish";
 const glslVectors = (axis: "forward" | "right" | "up") =>
   CUBE_FACES.map((face) => `vec3(${face[axis].map((value) => value.toFixed(1)).join(",")})`).join(",");
 
+const FACE_AXES = /* glsl */ `
+const vec3 FACE_FORWARD[6]=vec3[6](${glslVectors("forward")});
+const vec3 FACE_RIGHT[6]=vec3[6](${glslVectors("right")});
+const vec3 FACE_UP[6]=vec3[6](${glslVectors("up")});
+`;
+
 /**
  * Moves a finished tile into the panorama. Its small format keeps 6 bits of red and green and 5 of blue below the
  * leading one, too few for a smooth sky, so noise as large as one step hides the steps.
@@ -27,7 +33,7 @@ void main(){
 `;
 
 /** Places the panorama's points at their real distances, so each eye sees them from where it is. */
-export const DEPTH_MESH_VERTEX = /* glsl */ `
+const MESH_PLACEMENT = /* glsl */ `
 precision highp float;
 precision highp int;
 precision highp samplerCube;
@@ -35,16 +41,12 @@ precision highp samplerCube;
 layout(location=0) in vec3 meshPatch;
 /** Mipmap level that the lower left, lower right, upper left and upper right corner of the patch may show. */
 layout(location=1) in vec4 cornerLods;
-uniform samplerCube panoramaTex, distanceTex;
+uniform samplerCube distanceTex;
 uniform mat4 clipFromScene;
-uniform float glowLod, distanceLod;
+uniform float distanceLod;
 out vec3 position;
-out float sharpestLod;
-out vec3 midGlow, wideGlow;
 
-const vec3 FACE_FORWARD[6]=vec3[6](${glslVectors("forward")});
-const vec3 FACE_RIGHT[6]=vec3[6](${glslVectors("right")});
-const vec3 FACE_UP[6]=vec3[6](${glslVectors("up")});
+${FACE_AXES}
 const float CELLS_PER_HALF_FACE=${(PATCHES_PER_SIDE * PATCH_CELLS) / 2}.;
 const float NEAREST_KM=.0002;
 /** Beyond this both eyes see the same. */
@@ -68,10 +70,11 @@ float nearestAround(vec3 direction){
   return clamp(nearest,NEAREST_KM,FARTHEST_KM);
 }
 
-void main(){
+/** Sets the corner's place; returns its direction and, as the fourth number, the sharpest level it may show. */
+vec4 placeCorner(){
   ivec2 corner=ivec2(gl_VertexID%${PATCH_CELLS + 1},gl_VertexID/${PATCH_CELLS + 1});
   vec2 inPatch=vec2(corner)/${PATCH_CELLS}.;
-  sharpestLod=mix(mix(cornerLods.x,cornerLods.y,inPatch.x),mix(cornerLods.z,cornerLods.w,inPatch.x),inPatch.y);
+  float lod=mix(mix(cornerLods.x,cornerLods.y,inPatch.x),mix(cornerLods.z,cornerLods.w,inPatch.x),inPatch.y);
   vec2 at=(meshPatch.yz*${PATCH_CELLS}.+vec2(corner))/CELLS_PER_HALF_FACE-1.;
   int face=int(meshPatch.x);
   vec3 direction=FACE_FORWARD[face]+at.x*FACE_RIGHT[face]+at.y*FACE_UP[face];
@@ -79,18 +82,65 @@ void main(){
   gl_Position=clipFromScene*vec4(position,1.);
   // No far plane: the sky lies thousands of kilometres away.
   gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M;
-  midGlow=textureLod(panoramaTex,direction,max(sharpestLod,glowLod+2.)).rgb;
-  wideGlow=textureLod(panoramaTex,direction,max(sharpestLod,glowLod+4.)).rgb*.24
-          +textureLod(panoramaTex,direction,max(sharpestLod,glowLod+6.)).rgb*.18;
+  return vec4(direction,lod);
+}
+`;
+
+/** Blurred light for bloom and local contrast, at a corner of the mesh or at a pixel. */
+const WIDE_GLOW = /* glsl */ `
+vec3 midGlowAt(vec3 direction,float sharpest){return textureLod(panoramaTex,direction,max(sharpest,glowLod+2.)).rgb;}
+vec3 wideGlowAt(vec3 direction,float sharpest){
+  return textureLod(panoramaTex,direction,max(sharpest,glowLod+4.)).rgb*.24
+        +textureLod(panoramaTex,direction,max(sharpest,glowLod+6.)).rgb*.18;
+}
+`;
+
+export const LIVE_MESH_VERTEX = /* glsl */ `
+${MESH_PLACEMENT}
+uniform samplerCube panoramaTex;
+uniform float glowLod;
+out float sharpestLod;
+out vec3 midGlow, wideGlow;
+${WIDE_GLOW}
+void main(){
+  vec4 corner=placeCorner();
+  sharpestLod=corner.w;
+  midGlow=midGlowAt(corner.xyz,sharpestLod);
+  wideGlow=wideGlowAt(corner.xyz,sharpestLod);
+}
+`;
+
+export const BAKED_MESH_VERTEX = /* glsl */ `
+${MESH_PLACEMENT}
+void main(){placeCorner();}
+`;
+
+/** A stored picture has its final colours already. */
+export const BAKED_MESH_FRAGMENT = /* glsl */ `
+precision highp float;
+precision highp samplerCube;
+uniform samplerCube panoramaTex;
+in vec3 position;
+out vec4 frag;
+void main(){frag=vec4(textureLod(panoramaTex,position,0.).rgb,1);}
+`;
+
+/** Light to final colours: the same grade as the lens pass, without what belongs to a flat screen. */
+const FINISH_LIGHT = /* glsl */ `
+${GRADE}
+vec3 finished(vec3 hdr,vec3 nearGlow,vec3 midGlow,vec3 wideGlow){
+  hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
+  hdr=withBloom(hdr,nearGlow*.3+midGlow*.28+wideGlow);
+  float dither=hashCell(ivec3(gl_FragCoord.xy,3),503u).x-.5;
+  return graded(hdr)+dither/255.;
 }
 `;
 
 /**
  * Looks the light up along the line from the panorama's centre to the surface point, so the picture stays exact
- * however coarse the mesh is. Same grade as the lens pass, without what belongs to a flat screen: light shafts,
- * vignette and grain.
+ * however coarse the mesh is.
  */
-export const DEPTH_MESH_FRAGMENT = /* glsl */ `
+export const LIVE_MESH_FRAGMENT = /* glsl */ `
 ${COMMON}
 precision highp samplerCube;
 uniform samplerCube panoramaTex;
@@ -99,14 +149,32 @@ in vec3 position;
 in vec3 midGlow, wideGlow;
 in float sharpestLod;
 out vec4 frag;
-${GRADE}
+${FINISH_LIGHT}
 void main(){
   vec3 hdr=textureLod(panoramaTex,position,sharpestLod).rgb;
   vec3 nearGlow=textureLod(panoramaTex,position,max(sharpestLod,glowLod)).rgb;
-  hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
-  hdr=withBloom(hdr,nearGlow*.3+midGlow*.28+wideGlow);
-  float dither=hashCell(ivec3(gl_FragCoord.xy,3),503u).x-.5;
-  frag=vec4(graded(hdr)+dither/255.,1);
+  frag=vec4(finished(hdr,nearGlow,midGlow,wideGlow),1);
+}
+`;
+
+/** One face of a panorama in its final colours, to be stored. */
+export const FINISH_FACE = /* glsl */ `
+${COMMON}
+precision highp samplerCube;
+uniform samplerCube panoramaTex;
+uniform float glowLod;
+uniform vec2 faceResolution;
+uniform int face;
+out vec4 frag;
+${FACE_AXES}
+${WIDE_GLOW}
+${FINISH_LIGHT}
+void main(){
+  vec2 at=gl_FragCoord.xy/faceResolution*2.-1.;
+  vec3 direction=FACE_FORWARD[face]+at.x*FACE_RIGHT[face]+at.y*FACE_UP[face];
+  vec3 hdr=textureLod(panoramaTex,direction,0.).rgb;
+  vec3 nearGlow=textureLod(panoramaTex,direction,max(0.,glowLod)).rgb;
+  frag=vec4(finished(hdr,nearGlow,midGlowAt(direction,0.),wideGlowAt(direction,0.)),1);
 }
 `;
 

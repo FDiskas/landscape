@@ -138,6 +138,11 @@ describe("describeRendererInfo", () => {
     expect(info.fallbackWarning).toBeNull();
   });
 
+  test("says so when the renderer that was chosen could not start", () => {
+    expect(describeRendererInfo(makeCapabilities(), false, "webgpu").fallbackWarning).toContain("WebGPU could not start");
+    expect(describeRendererInfo(makeCapabilities({ backend: "webgpu" }), false, "webgpu").fallbackWarning).toBeNull();
+  });
+
   test("reports explicit software fallback warning for SwiftShader", () => {
     const info = describeRendererInfo(makeCapabilities({ gpu: "Google SwiftShader" }), false);
     expect(isSoftwareGpu(info.adapterFull ?? undefined)).toBe(true);

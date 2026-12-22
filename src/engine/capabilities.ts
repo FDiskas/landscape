@@ -111,8 +111,10 @@ export function exportReadoutEnabled(): boolean {
 
 /** Whether the page runs in the browser of a standalone headset, which has less memory left than a phone. */
 export function isHeadsetBrowser(): boolean {
-  return HEADSET_USER_AGENT.test(navigator.userAgent);
+  return isHeadsetUserAgent(navigator.userAgent);
 }
+
+export const isHeadsetUserAgent = (userAgent: string) => HEADSET_USER_AGENT.test(userAgent);
 
 export function detectDeviceClass(): DeviceClass {
   const forced = readDebugFlags().deviceClass;

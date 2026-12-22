@@ -2,6 +2,7 @@ import type { Vec3 } from "../catalog";
 import type { Panorama, RayKind } from "./panorama";
 import { RayBudget } from "./rayBudget";
 import { FEWEST_RAYS } from "./tileCursor";
+import type { EyeView, PaintMoment, VrPicture } from "./vrPicture";
 
 /** A frame this many times longer than the display's own is one the wearer missed. */
 export const LATE_FACTOR = 1.5;
@@ -12,17 +13,8 @@ const USUAL_SHARE = 0.1;
 /** Longer than this many frames of the display is a pause, not the usual time. */
 const LONGEST_USUAL_FRAMES = 4;
 
-export interface PaintMoment {
-  /** The way the person looks, seen from the scene. */
-  readonly gaze: Vec3;
-  /** Time since the frame before. */
-  readonly frameMs: number;
-  /** Time that the display gives each frame. */
-  readonly displayMs: number;
-}
-
 /** Makes a panorama sharper beside the eye pictures: never more than one piece of work waits for the GPU. */
-export class PanoramaPainter {
+export class PanoramaPainter implements VrPicture {
   private readonly budgets = new Map<RayKind, RayBudget>();
   /** The one that chose the last rays, and gets the blame for a late frame. */
   private budget = new RayBudget();
@@ -32,8 +24,24 @@ export class PanoramaPainter {
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
-    readonly panorama: Panorama,
+    private readonly panorama: Panorama,
   ) {}
+
+  get finishedStages(): number {
+    return this.panorama.finishedStages;
+  }
+
+  get canBeShown(): boolean {
+    return this.panorama.canBeShown;
+  }
+
+  progressAt(gaze: Vec3): number {
+    return this.panorama.progressAt(gaze);
+  }
+
+  drawEye(view: EyeView): void {
+    this.panorama.drawEye(view);
+  }
 
   /** Does this frame's share of the work, if there is time and anything to do. */
   paint({ gaze, frameMs, displayMs }: PaintMoment): void {

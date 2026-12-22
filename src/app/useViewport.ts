@@ -5,7 +5,7 @@ import { GpuCapabilityError } from "../engine/capabilities";
 import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
 import type { ViewState } from "./urlState";
-import { backendForPage, RendererChoice } from "../engine/rendererChoice";
+import { addressWithBackend, backendChoiceIn, backendForPage, RendererChoice, type BackendChoice } from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
 import { prefersVrRenderer } from "./vrSupport";
 
@@ -31,8 +31,11 @@ export interface ViewportHandle {
   readonly error: string | null;
   /** True when the browser genuinely lacks WebGL 2 support (shows still poster fallback). */
   readonly fatalWebGlError: boolean;
-  /** Remount key incremented when recovering from a hard GPU context loss (`exit_on_context_lost`). */
-  readonly canvasKey: number;
+  /** Changes when the page needs a fresh canvas: after a hard GPU context loss, or for another renderer. */
+  readonly canvasKey: string;
+  readonly backendChoice: BackendChoice;
+  /** Starts the view again with another graphics interface. */
+  readonly setBackendChoice: (choice: BackendChoice) => void;
   readonly quality: QualitySnapshot | null;
   readonly setPreviewTier: (choice: PreviewTierChoice) => void;
   readonly refinementStore: RefinementStore;
@@ -52,7 +55,10 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
   const [baking, setBaking] = useState(false);
   const [mainRefined, setMainRefined] = useState(false);
   const [quality, setQuality] = useState<QualitySnapshot | null>(null);
-  const [canvasKey, setCanvasKey] = useState(0);
+  const [remounts, setRemounts] = useState(0);
+  const [backendChoice, setBackendChoiceState] = useState(() => backendChoiceIn(location.search));
+  // A canvas keeps its graphics interface for life.
+  const canvasKey = `${backendChoice}-${remounts}`;
   const demRef = useRef<EarthDem | null>(null);
   const rendererChoiceRef = useRef<RendererChoice | null>(null);
   const refinementRef = useRef<Refinement | null>(null);
@@ -78,6 +84,20 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
       controller?.setPreviewTier(choice);
     },
     [controller],
+  );
+
+  const setBackendChoice = useCallback(
+    (choice: BackendChoice) => {
+      if (choice === backendChoice) return;
+      history.replaceState(history.state, "", addressWithBackend(location.href, choice));
+      rendererChoiceRef.current = null;
+      refinementRef.current = null;
+      setController(null);
+      setMainRefined(false);
+      setRemounts(0);
+      setBackendChoiceState(choice);
+    },
+    [backendChoice],
   );
 
   useEffect(() => {
@@ -123,7 +143,7 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
           onContextRecoveryNeeded: (problem) => {
             if (cancelled) return;
             if (renderer.backend === "webgpu") rendererChoice.recordWebGpuFailure(problem);
-            setCanvasKey((current) => {
+            setRemounts((current) => {
               if (current >= MAX_CONTEXT_REMOUNTS) {
                 setError("Graphics context could not be restored automatically. Showing still preview.");
                 setFatalWebGlError(true);
@@ -159,6 +179,8 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
     error,
     fatalWebGlError,
     canvasKey,
+    backendChoice,
+    setBackendChoice,
     quality,
     setPreviewTier,
     refinementStore,

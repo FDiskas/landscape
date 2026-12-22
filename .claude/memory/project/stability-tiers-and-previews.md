@@ -16,7 +16,7 @@ updated: 2026-12-21
 Synchronous constructor volume bakes, 600-pass synchronous erosion, unstripped wave/cloud-shadow bakes, leaked WebGL resources, and 373 MB 5K full-frame still allocations caused Chrome GPU watchdog crashes (`GL_CONTEXT_LOST_KHR`, `exit_on_context_lost`) on mobile Adreno 840 and main-thread stalls on desktop.
 
 ### How to apply
-- Bump `PREVIEW_RENDERER_VERSION` in `src/app/previewKey.ts` and re-run `bun run previews` whenever shader appearance or preset defaults change.
+- Bump `PREVIEW_RENDERER_VERSION` in `src/app/previewKey.ts` and re-run `bun run previews` and `bun run vr-scenes` whenever shader appearance or preset defaults change.
 - Never overload `.gallery-toggle` on non-gallery buttons; `.quality-toggle` is distinct.
 - macOS headless Chrome 159 (`--headless=new`) auto-exits with code 0 at ~30.3s even on `about:blank`; keep headless CDP verification phases under ~25s per Chrome instance or use a full browser session for multi-minute 5K exports.
 

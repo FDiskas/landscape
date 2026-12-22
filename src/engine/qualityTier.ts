@@ -1,3 +1,4 @@
+import type { BackendChoice } from "./rendererChoice";
 import type { DeviceClass, GpuCapabilities } from "./capabilities";
 import type { RenderBackend } from "./landscapeRenderer";
 import { QUALITY, type Quality } from "./frame";
@@ -211,6 +212,7 @@ export function shortAdapterName(rawGpu: string): string {
 export function describeRendererInfo(
   capabilities: GpuCapabilities | null,
   fatalWebGlError: boolean,
+  requested: BackendChoice = "auto",
 ): RendererInfo {
   const adapterFull = capabilities?.gpu.trim() || null;
   const adapter = adapterFull ? shortAdapterName(adapterFull) : null;
@@ -231,6 +233,7 @@ export function describeRendererInfo(
     };
   }
   const warnings: string[] = [];
+  if (requested === "webgpu" && capabilities.backend !== "webgpu") warnings.push("WebGPU could not start in this browser.");
   if (isSoftwareGpu(capabilities.gpu)) {
     warnings.push("Software renderer fallback active; frames may run slower.");
   }
