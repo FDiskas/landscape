@@ -54,6 +54,12 @@ describe("RoomAnchor", () => {
   });
 });
 
+describe("RoomAnchor.sceneDirection", () => {
+  test("turns the way the person looks into the way the camera looks", () => {
+    expectClose(new RoomAnchor(head(0), LEVEL).sceneDirection([0, 0, -1]), basis.forward);
+  });
+});
+
 describe("outlookFor", () => {
   test("keeps the horizon level near the Earth, even when the camera looks down", () => {
     expect(outlookFor({ altitude: 100, yaw: 1, pitch: -1.2 })).toEqual({ yaw: 1, pitch: 0 });

@@ -6,15 +6,6 @@ import { GRADE } from "./finish";
 const glslVectors = (axis: "forward" | "right" | "up") =>
   CUBE_FACES.map((face) => `vec3(${face[axis].map((value) => value.toFixed(1)).join(",")})`).join(",");
 
-/** Adds freshly traced rows to the tile's average; the GPU blends them. */
-export const MERGE_TILE = /* glsl */ `
-precision highp float;
-precision highp sampler2D;
-uniform sampler2D tileColorTex;
-out vec4 frag;
-void main(){frag=texelFetch(tileColorTex,ivec2(gl_FragCoord.xy),0);}
-`;
-
 /**
  * Moves a finished tile into the panorama. Its small format keeps 6 bits of red and green and 5 of blue below the
  * leading one, too few for a smooth sky, so noise as large as one step hides the steps.
@@ -42,10 +33,13 @@ precision highp int;
 precision highp samplerCube;
 /** Face, column and row of a patch. */
 layout(location=0) in vec3 meshPatch;
+/** Mipmap level that the lower left, lower right, upper left and upper right corner of the patch may show. */
+layout(location=1) in vec4 cornerLods;
 uniform samplerCube panoramaTex, distanceTex;
 uniform mat4 clipFromScene;
-uniform float glowLod;
+uniform float glowLod, distanceLod;
 out vec3 position;
+out float sharpestLod;
 out vec3 midGlow, wideGlow;
 
 const vec3 FACE_FORWARD[6]=vec3[6](${glslVectors("forward")});
@@ -57,18 +51,18 @@ const float NEAREST_KM=.0002;
 const float FARTHEST_KM=1000.;
 const float NEAR_PLANE_M=.05;
 
-float distanceAt(vec3 direction){return textureLod(distanceTex,direction,0.).r;}
+float distanceAt(vec3 direction){return textureLod(distanceTex,direction,distanceLod).r;}
 
 /**
  * The nearest thing close to a direction. An outline then moves as one piece with what it belongs to, and the
  * stretch falls on what is behind it. It depends on the direction alone, so faces meet without a gap.
  */
 float nearestAround(vec3 direction){
-  const float REACH=.5/CELLS_PER_HALF_FACE;
+  float reach=.5/CELLS_PER_HALF_FACE*exp2(distanceLod);
   float nearest=distanceAt(direction);
   for(int axis=0;axis<3;axis++){
     vec3 aside=vec3(0);
-    aside[axis]=REACH;
+    aside[axis]=reach;
     nearest=min(nearest,min(distanceAt(direction+aside),distanceAt(direction-aside)));
   }
   return clamp(nearest,NEAREST_KM,FARTHEST_KM);
@@ -76,6 +70,8 @@ float nearestAround(vec3 direction){
 
 void main(){
   ivec2 corner=ivec2(gl_VertexID%${PATCH_CELLS + 1},gl_VertexID/${PATCH_CELLS + 1});
+  vec2 inPatch=vec2(corner)/${PATCH_CELLS}.;
+  sharpestLod=mix(mix(cornerLods.x,cornerLods.y,inPatch.x),mix(cornerLods.z,cornerLods.w,inPatch.x),inPatch.y);
   vec2 at=(meshPatch.yz*${PATCH_CELLS}.+vec2(corner))/CELLS_PER_HALF_FACE-1.;
   int face=int(meshPatch.x);
   vec3 direction=FACE_FORWARD[face]+at.x*FACE_RIGHT[face]+at.y*FACE_UP[face];
@@ -83,9 +79,9 @@ void main(){
   gl_Position=clipFromScene*vec4(position,1.);
   // No far plane: the sky lies thousands of kilometres away.
   gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M;
-  midGlow=textureLod(panoramaTex,direction,max(0.,glowLod+2.)).rgb;
-  wideGlow=textureLod(panoramaTex,direction,max(0.,glowLod+4.)).rgb*.24
-          +textureLod(panoramaTex,direction,max(0.,glowLod+6.)).rgb*.18;
+  midGlow=textureLod(panoramaTex,direction,max(sharpestLod,glowLod+2.)).rgb;
+  wideGlow=textureLod(panoramaTex,direction,max(sharpestLod,glowLod+4.)).rgb*.24
+          +textureLod(panoramaTex,direction,max(sharpestLod,glowLod+6.)).rgb*.18;
 }
 `;
 
@@ -101,14 +97,38 @@ uniform samplerCube panoramaTex;
 uniform float glowLod;
 in vec3 position;
 in vec3 midGlow, wideGlow;
+in float sharpestLod;
 out vec4 frag;
 ${GRADE}
 void main(){
-  vec3 hdr=textureLod(panoramaTex,position,0.).rgb;
-  vec3 nearGlow=textureLod(panoramaTex,position,max(0.,glowLod)).rgb;
+  vec3 hdr=textureLod(panoramaTex,position,sharpestLod).rgb;
+  vec3 nearGlow=textureLod(panoramaTex,position,max(sharpestLod,glowLod)).rgb;
   hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
   hdr=withBloom(hdr,nearGlow*.3+midGlow*.28+wideGlow);
   float dither=hashCell(ivec3(gl_FragCoord.xy,3),503u).x-.5;
   frag=vec4(graded(hdr)+dither/255.,1);
 }
+`;
+
+/** A flat sign that floats in the room, turned to the person. */
+export const SIGN_VERTEX = /* glsl */ `
+precision highp float;
+precision highp int;
+uniform mat4 clipFromRoom;
+uniform vec3 signCentre, signRight, signUp;
+out vec2 uv;
+void main(){
+  uv=vec2(gl_VertexID&1,gl_VertexID>>1);
+  vec2 at=uv*2.-1.;
+  gl_Position=clipFromRoom*vec4(signCentre+at.x*signRight+at.y*signUp,1.);
+}
+`;
+
+export const SIGN_FRAGMENT = /* glsl */ `
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D signTex;
+in vec2 uv;
+out vec4 frag;
+void main(){frag=texture(signTex,vec2(uv.x,1.-uv.y));}
 `;

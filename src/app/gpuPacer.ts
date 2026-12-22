@@ -1,3 +1,5 @@
+import type { DeviceClass } from "../engine/capabilities";
+
 /** Pieces of work the GPU may hold at once: one running and one waiting, so it neither idles nor falls behind the input. */
 const MAX_WAITING = 2;
 /** Frame time (ms) a moving view aims for, and the band around it that changes nothing. */
@@ -6,7 +8,8 @@ const LIVE_SLOW_MS = 29;
 const LIVE_FAST_MS = 16;
 /** Share of the rays kept by each step down. */
 const LIVE_STEP = 0.8;
-const LIVE_FEWEST_PIXELS = 150_000;
+/** The smallest usable moving picture: of a large GPU, and of a phone or headset, where fluid matters more than sharp. */
+export const LIVE_FEWEST_PIXELS: Readonly<Record<DeviceClass, number>> = { desktop: 150_000, mobile: 30_000 };
 /** Steps down taken before anything is measured, so the first moving frame never stalls the input. */
 const LIVE_CAUTIOUS_STEPS = 6;
 const SLOW_FRAMES_TO_STEP_DOWN = 3;
@@ -15,8 +18,8 @@ const FAST_FRAMES_TO_STEP_UP = 8;
 const STALL_FACTOR = 1.6;
 /** GPU time (ms) one strip of a still sample should take, so input waits no longer than that. */
 const STRIP_TARGET_MS = 20;
-const SHORTEST_STRIP = 16;
-const FIRST_STRIP_SHARE = 0.25;
+const SHORTEST_STRIP = 4;
+export const FIRST_STRIP_SHARE: Readonly<Record<DeviceClass, number>> = { desktop: 0.25, mobile: 0.05 };
 const LARGEST_STRIP_GROWTH = 2;
 
 /** Keeps the GPU's queue short and measures how long each piece of work took. */
@@ -48,17 +51,19 @@ export class LiveResolution {
   private slowFrames = 0;
   private fastFrames = 0;
 
+  constructor(private readonly fewestPixels: number) {}
+
   pixels(most: number): number {
-    return Math.max(Math.min(most, LIVE_FEWEST_PIXELS), Math.round(most * LIVE_STEP ** this.steps));
+    return Math.max(Math.min(most, this.fewestPixels), Math.round(most * LIVE_STEP ** this.steps));
   }
 
   record(milliseconds: number, most: number): void {
     this.slowFrames = milliseconds > LIVE_SLOW_MS ? this.slowFrames + 1 : 0;
     this.fastFrames = milliseconds < LIVE_FAST_MS ? this.fastFrames + 1 : 0;
     const mustStepDown = this.slowFrames >= SLOW_FRAMES_TO_STEP_DOWN || milliseconds > LIVE_SLOW_MS * STALL_FACTOR;
-    if (mustStepDown && this.pixels(most) > LIVE_FEWEST_PIXELS) {
+    if (mustStepDown && this.pixels(most) > this.fewestPixels) {
       const stepsToTarget = Math.log(LIVE_TARGET_MS / milliseconds) / Math.log(LIVE_STEP);
-      const stepsToFewest = Math.ceil(Math.log(LIVE_FEWEST_PIXELS / most) / Math.log(LIVE_STEP));
+      const stepsToFewest = Math.ceil(Math.log(this.fewestPixels / most) / Math.log(LIVE_STEP));
       this.steps = Math.min(stepsToFewest, this.steps + Math.max(1, Math.round(stepsToTarget)));
       this.slowFrames = 0;
     } else if (this.fastFrames >= FAST_FRAMES_TO_STEP_UP && this.steps > 0) {
@@ -72,8 +77,10 @@ export class LiveResolution {
 export class StripSize {
   private strip = 0;
 
+  constructor(private readonly firstShare: number) {}
+
   rows(height: number, remaining: number): number {
-    this.strip ||= height * FIRST_STRIP_SHARE;
+    this.strip ||= height * this.firstShare;
     return Math.min(remaining, Math.max(SHORTEST_STRIP, Math.ceil(this.strip)));
   }
 

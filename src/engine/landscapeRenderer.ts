@@ -50,12 +50,10 @@ export interface StreamingSupport {
 export interface VrRendering {
   /** The context a headset session draws with. */
   readonly gl: WebGL2RenderingContext;
-  /** How many pictures a panorama goes through, each sharper than the one before. */
-  readonly levelCount: number;
   /** Builds the shaders VR needs in the background; true once a panorama can be traced. */
   isReady(scene: ResolvedScene): boolean;
-  /** Reserves the memory of a panorama of this view. The view's terrain must be baked. */
-  createPanorama(frame: Frame): Panorama;
+  /** Reserves the memory of a panorama of this view, with at most this many stages. The view's terrain must be baked. */
+  createPanorama(frame: Frame, mostStages: number): Panorama;
 }
 
 /** What the viewport needs from a graphics backend. Implemented once for WebGL 2 and once for WebGPU. */

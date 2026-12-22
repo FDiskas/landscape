@@ -21,8 +21,8 @@ export interface TierBudget {
   readonly previewSamples: number;
   readonly waterDetail: number;
   readonly quality: Quality;
-  /** Non-zero splits each idle refinement sample into horizontal strips of this height so slow GPUs yield cleanly. */
-  readonly idleStripHeight: number;
+  /** Whether each sample of a still view is drawn in strips, so that a slow GPU never holds up the input for long. */
+  readonly idlesInStrips: boolean;
 }
 
 export interface QualitySnapshot {
@@ -44,7 +44,7 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 16,
     waterDetail: 0.55,
     quality: QUALITY.low,
-    idleStripHeight: 0,
+    idlesInStrips: false,
   },
   medium: {
     tier: "medium",
@@ -55,7 +55,7 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 28,
     waterDetail: 0.8,
     quality: QUALITY.medium,
-    idleStripHeight: 0,
+    idlesInStrips: false,
   },
   high: {
     tier: "high",
@@ -66,7 +66,7 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 40,
     waterDetail: 1,
     quality: QUALITY.high,
-    idleStripHeight: 0,
+    idlesInStrips: false,
   },
 };
 
@@ -80,7 +80,7 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 12,
     waterDetail: 0.5,
     quality: QUALITY.low,
-    idleStripHeight: 192,
+    idlesInStrips: true,
   },
   medium: {
     tier: "medium",
@@ -91,7 +91,7 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 20,
     waterDetail: 0.72,
     quality: QUALITY.medium,
-    idleStripHeight: 160,
+    idlesInStrips: true,
   },
   high: {
     tier: "high",
@@ -102,18 +102,17 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 28,
     waterDetail: 0.9,
     quality: QUALITY.high,
-    idleStripHeight: 128,
+    idlesInStrips: true,
   },
 };
 
 /** In a headset's browser the page only helps to choose a view, and leaves the GPU to VR. */
 const HEADSET_LOW: TierBudget = {
   ...MOBILE_TIERS.low,
-  idlePixelBudget: 200_000,
-  motionPixelBudget: 100_000,
-  playPixelBudget: 140_000,
-  previewSamples: 6,
-  idleStripHeight: 96,
+  idlePixelBudget: 160_000,
+  motionPixelBudget: 90_000,
+  playPixelBudget: 90_000,
+  previewSamples: 4,
 };
 
 const TIER_ORDER: readonly ResolvedPreviewTier[] = ["low", "medium", "high"];
@@ -274,7 +273,7 @@ function scaleBudget(base: TierBudget, stabilityScale: number, forceStrip: boole
     idlePixelBudget: Math.max(160_000, Math.round(base.idlePixelBudget * areaScale)),
     motionPixelBudget: Math.max(100_000, Math.round(base.motionPixelBudget * areaScale)),
     playPixelBudget: Math.max(140_000, Math.round(base.playPixelBudget * areaScale)),
-    idleStripHeight: base.idleStripHeight > 0 ? Math.min(base.idleStripHeight, 128) : forceStrip ? 384 : 0,
+    idlesInStrips: base.idlesInStrips || forceStrip,
   };
 }
 

@@ -21,11 +21,13 @@ Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics i
 
 ## VR on a Meta Quest
 
-Open the page in the Quest browser, choose a view and press the headset icon. The page draws everything around you in three steps, first small, then sharper. A ring around the icon and a message show the step, the percentage and the time left. After the first step the icon turns gold: press it to enter VR, now or after a sharper step. Changing the view discards the picture.
+Open the page in the Quest browser, choose a view and press the headset icon. VR opens at once. A ring in front of you shows how far the first, soft picture is. Then the picture gets sharper while you look around, first where you look; a small ring below shows how far that part is. When everything you see is sharp the ring disappears and the headset rests, until you turn to a part that is still soft.
 
-In a headset's browser the page itself stays at a light quality, so that VR gets the memory. If the page crashes while it prepares or shows VR, it says where on the next start, and stops one step earlier for a day.
+The work is cut into pieces that fit beside each frame, so a slow headset sharpens the picture more slowly instead of stuttering. If you leave and return without changing the view, the picture goes on where it stopped.
 
-You stand where the page's camera stands, facing the same way, and can look around. The horizon is level; only in space, where it lies far below, the middle of the page's view is straight ahead. Nothing is drawn anew in VR, so the scene stands still. Leave with the headset's own menu; the page then says which frame rate it held.
+In a headset's browser the page itself stays at a light quality. If the page crashes in VR, it says where on the next start, and stops at a softer picture for a day.
+
+You stand where the page's camera stands, facing the same way, and can look around. The horizon is level; only in space, where it lies far below, the middle of the page's view is straight ahead. The scene stands still in VR. Leave with the headset's own menu; the page then says which frame rate it held.
 
 WebXR needs an `https://` address. To reach your computer through [ngrok](https://ngrok.com), run `bun start` and then `ngrok http 3000`. The development server (`bun dev`) refuses unknown host names; with it, use `ngrok http 3000 --host-header=rewrite`.
 
@@ -50,7 +52,7 @@ The whole view is stored in the URL hash, so you can bookmark or share a scene.
 - `src/engine/` — renderer. `rendererChoice.ts` picks the graphics interface behind `landscapeRenderer.ts`. `webglRenderer.ts` runs the progressive accumulation on WebGL 2, with `glTerrain.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts` and `accumulationTarget.ts` beside it. `webgpu/` holds the same for WebGPU: `webgpuRenderer.ts`, its bakes, `liveView.ts` (rebuilds moving views from few rays) and `glsl/`, which translates the shared GLSL to WGSL at start-up. `terrainBake.ts`, `sceneRenderer.ts` and `frameUniforms.ts` serve both; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
 - `scripts/build-star-map.ts` — downloads the pinned 16K NASA Deep Star Maps 2020 EXR (verified by SHA-256, cached in `.cache/star-map/`), writes the 8K runtime cube bundle `src/assets/stars-8k.bin`, and generates optional 16K detail faces during `bun run build`.
-- `src/engine/vr/` — VR. `panoramaLevels.ts` lists the steps, `panoramaPlan.ts` and `batchSize.ts` split them into short pieces of work, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `comfortPacer.ts` protects the frame rate. `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes.
+- `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
 

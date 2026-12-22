@@ -18,6 +18,11 @@ const MOBILE_WIDTH = 512;
 export const WAVE_CASCADES = DESKTOP_SPACING_KM.length;
 export const WAVE_STRIP_ROWS = 128;
 const SNAP_KM = 0.006;
+/**
+ * How far (km) the camera may move before the cascades follow. Drawing them again costs a phone or headset more than
+ * it can spare in every frame of a flight. The finest cascade it uses while moving reaches 0.128 km to each side.
+ */
+const DRIFT_KM: Readonly<Record<DeviceClass, number>> = { desktop: 0, mobile: 0.03 };
 /** Above this altitude (km) breaking waves are finer than a pixel. */
 const WAVE_VISIBLE_ALTITUDE_KM = 0.48;
 
@@ -47,6 +52,8 @@ export class WaveSchedule {
   private centre: readonly number[] = [];
   private layers = 0;
 
+  constructor(private readonly deviceClass: DeviceClass) {}
+
   next(frame: Frame, detail: number): WaveUpdate {
     const { camera, scene, time } = frame;
     const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
@@ -59,13 +66,17 @@ export class WaveSchedule {
       this.layers < layers ||
       camera.offsetX !== this.previous.camera.offsetX ||
       camera.offsetZ !== this.previous.camera.offsetZ ||
-      centre[0] !== this.centre[0] ||
-      centre[1] !== this.centre[1];
-    if (!dirty) return { centre, visible: true, layers: 0 };
+      centre.some((km, axis) => Math.abs(km - this.centre[axis]!) > this.allowedDrift(layers));
+    if (!dirty) return { centre: this.centre, visible: true, layers: 0 };
     this.layers = layers;
     this.previous = frame;
     this.centre = centre;
     return { centre, visible: true, layers };
+  }
+
+  /** The finest cascade of all is too small to stay behind. */
+  private allowedDrift(layers: number): number {
+    return layers < WAVE_CASCADES ? DRIFT_KM[this.deviceClass] : 0;
   }
 
   reset(): void {
@@ -98,7 +109,7 @@ export class WavePatch {
   private texture: WebGLTexture | null = null;
   private framebuffer: WebGLFramebuffer | null = null;
   private readonly grid: WaveGrid;
-  private readonly schedule = new WaveSchedule();
+  private readonly schedule: WaveSchedule;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -106,6 +117,7 @@ export class WavePatch {
     private readonly config: { readonly surfaceFormat: number; readonly deviceClass: DeviceClass },
   ) {
     this.grid = waveGrid(config.deviceClass);
+    this.schedule = new WaveSchedule(config.deviceClass);
     this.placeholder = createWaveArray(gl, config.surfaceFormat, 1);
   }
 

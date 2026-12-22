@@ -1,16 +1,15 @@
 import type { DeviceClass } from "../capabilities";
 import type { CrownModel, Vec3 } from "../catalog";
-import type { Frame } from "../frame";
+import type { Frame, Region } from "../frame";
 import { cameraUniforms, sampleSequenceUniforms, subpixelOffset } from "../frameUniforms";
 import { createMeshProgram, createProgram, type ShaderProgram, type UniformValues } from "../gl";
 import type { AccumulateOptions, ImageTarget, VrRendering } from "../landscapeRenderer";
 import type { ResolvedScene } from "../settings";
 import { panoramaShader } from "../shaders/trace";
-import { DEPTH_MESH_FRAGMENT, DEPTH_MESH_VERTEX, MERGE_TILE, STORE_TILE } from "../shaders/vr";
+import { DEPTH_MESH_FRAGMENT, DEPTH_MESH_VERTEX, STORE_TILE } from "../shaders/vr";
 import { CUBE_FACES } from "./cubeFaces";
-import { Panorama, rowsOf, type PanoramaPrograms } from "./panorama";
-import { PANORAMA_LEVELS, type PanoramaLevel } from "./panoramaLevels";
-import type { TraceStep } from "./panoramaPlan";
+import { Panorama, type PanoramaPrograms } from "./panorama";
+import { stagesFor, type RefinementTile } from "./refinement";
 import { TraceTile } from "./traceTile";
 
 /** What the panorama needs from the renderer that owns the terrain, the weather and their textures. */
@@ -36,25 +35,21 @@ export class PanoramaRenderer implements VrRendering {
     private readonly tracer: SceneTracer,
   ) {}
 
-  get levelCount(): number {
-    return PANORAMA_LEVELS[this.tracer.deviceClass].length;
-  }
-
   isReady(scene: ResolvedScene): boolean {
     if (!this.tracer.isReady(scene)) return false;
     const programs = [this.traceProgram(scene.crowns), ...Object.values(this.programs)];
     return programs.map((program) => program.isReady()).every(Boolean);
   }
 
-  createPanorama(frame: Frame): Panorama {
+  createPanorama(frame: Frame, mostStages: number): Panorama {
     const eye = this.tracer.eye(frame);
     return new Panorama(this.gl, {
       frame,
-      levels: PANORAMA_LEVELS[this.tracer.deviceClass],
+      stages: stagesFor(this.tracer.deviceClass, mostStages),
       colorFormat: this.gl.getExtension("EXT_color_buffer_float") ? this.gl.R11F_G11F_B10F : this.gl.RGBA16F,
       programs: this.programs,
       tile: this.tile,
-      trace: (step, level) => this.trace({ frame, eye, level }, step),
+      trace: (tile, region) => this.trace({ frame, eye }, tile, region),
     });
   }
 
@@ -67,20 +62,20 @@ export class PanoramaRenderer implements VrRendering {
   }
 
   private trace(
-    { frame, eye, level }: { readonly frame: Frame; readonly eye: Vec3; readonly level: PanoramaLevel },
-    step: TraceStep,
+    { frame, eye }: { readonly frame: Frame; readonly eye: Vec3 },
+    { stage, face, origin }: RefinementTile,
+    region: Region,
   ): void {
-    const { faceSize, quality, waterDetail } = level;
-    const { face, sample, tileOrigin } = step;
+    const { faceSize, sample, quality, waterDetail } = stage;
     const image: ImageTarget = { width: faceSize, height: faceSize, samples: sample };
     const uniforms = {
-      ...this.tracer.sceneUniforms(image, frame, { quality, waterDetail, tileOrigin }),
+      ...this.tracer.sceneUniforms(image, frame, { quality, waterDetail, tileOrigin: origin }),
       ...cameraUniforms({ eye, ...CUBE_FACES[face]!, tanHalfFov: FACE_TAN_HALF_FOV }, frame.camera.altitude),
       ...sampleSequenceUniforms(sample * CUBE_FACES.length + face),
       // Every face shifts by the same share of a pixel, so that they still meet.
       subpixel: subpixelOffset(sample),
     };
-    this.tile.trace(this.traceProgram(frame.scene.crowns), uniforms, rowsOf(step));
+    this.tile.trace(this.traceProgram(frame.scene.crowns), uniforms, region);
   }
 
   private get tile(): TraceTile {
@@ -97,7 +92,6 @@ export class PanoramaRenderer implements VrRendering {
 
   private get programs(): PanoramaPrograms {
     return (this.smallPrograms ??= {
-      merge: createProgram(this.gl, MERGE_TILE, "VR merge"),
       store: createProgram(this.gl, STORE_TILE, "VR store"),
       mesh: createMeshProgram(this.gl, { vertex: DEPTH_MESH_VERTEX, fragment: DEPTH_MESH_FRAGMENT }, "VR eye"),
     });

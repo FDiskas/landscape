@@ -13,6 +13,7 @@ import { readViewState, type ViewState } from "./app/urlState";
 import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, landscapeCamera, type CameraState } from "./engine/camera";
+import { isHeadsetBrowser } from "./engine/capabilities";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS, type LandscapeId, type LightingId } from "./engine/catalog";
 import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMode } from "./engine/cloudLayers";
 import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
@@ -511,10 +512,7 @@ export function App() {
     [panel, quality, rendererInfo, toggleQuality, selectPreviewTier],
   );
 
-  const vrButton = useMemo(
-    () => ({ available: vr.available, status: controller?.vrStatus ?? null, onPress: vr.press }),
-    [vr.available, controller, vr.press],
-  );
+  const vrButton = useMemo(() => ({ available: vr.available, onPress: vr.press }), [vr.available, vr.press]);
 
   const posterUrl = useMemo(() => fallbackPosterUrl(settings, camera), [settings, camera]);
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
@@ -525,6 +523,7 @@ export function App() {
       data-refined={mainRefined}
       data-baking={baking}
       data-tier={quality?.activeTier ?? "auto"}
+      data-headset={isHeadsetBrowser()}
     >
       {fatalWebGlError && <img className="poster-fallback" src={posterUrl} alt="Landscape still preview" />}
       <canvas key={canvasKey} ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
@@ -554,7 +553,7 @@ export function App() {
           </button>
         </div>
       )}
-      <VrNotice message={vr.message} onDismissMessage={vr.dismissMessage} status={controller?.vrStatus ?? null} />
+      {vr.message && <VrNotice message={vr.message} onDismiss={vr.dismissMessage} />}
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
 
       <div className="chrome">

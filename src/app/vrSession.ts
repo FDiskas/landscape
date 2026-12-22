@@ -1,16 +1,34 @@
+import type { Vec3 } from "../engine/catalog";
+import { GpuContextLostError } from "../engine/gl";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
-import type { Panorama } from "../engine/vr/panorama";
-import { multiply, RoomAnchor, type Outlook } from "../engine/vr/roomAnchor";
+import type { PanoramaPainter } from "../engine/vr/panoramaPainter";
+import { ProgressSign } from "../engine/vr/progressSign";
+import { multiply, RoomAnchor, type HeadPose, type Matrix4, type Outlook } from "../engine/vr/roomAnchor";
 
 /** The calmest rate a Quest offers. */
 const TARGET_FRAME_RATE = 72;
+/** What surrounds the person until the first picture is there. */
+const EMPTY_ROOM = [0.02, 0.026, 0.04] as const;
+/** A pause of the headset must not turn into one long step. */
+const LONGEST_STEP_S = 0.1;
 
-/** A finished panorama, and what is needed to show it. */
+/** What a stay in the headset shows. */
 export interface VrStage {
   readonly gl: WebGL2RenderingContext;
-  readonly panorama: Panorama;
   /** What lies straight ahead of the person at the start. */
   readonly outlook: Outlook;
+  /** Asked in each frame until the scene is ready to be painted; null until then. */
+  readonly findPainter: () => PanoramaPainter | null;
+  /** Told in each frame which step of the picture is being painted (from 1), and how far what is seen has come. */
+  readonly onProgress: (step: number, percent: number) => void;
+}
+
+export interface VrReport {
+  readonly pace: PaceReport;
+  /** Seconds in the headset until there was a picture; null when the person left before. */
+  readonly pictureAfterSeconds: number | null;
+  /** How far the sharpness of what the person saw last had come, 0 to 100. */
+  readonly sharpnessPercent: number;
 }
 
 /** Asks for the target rate where the headset lets a page choose. Never wait for it: some headsets do not answer. */
@@ -24,12 +42,21 @@ async function requestTargetRate(session: XRSession, pacer: ComfortPacer): Promi
   }
 }
 
-/** One stay in the headset. Nothing is traced here: each frame only looks at the finished panorama. */
+const gazeOf = ({ matrix }: HeadPose): Vec3 => [-matrix[8]!, -matrix[9]!, -matrix[10]!];
+
+/**
+ * One stay in the headset. Every frame draws the picture as far as it is finished, and uses the time that is left
+ * to make it sharper. The page's own frames stop meanwhile, so all work happens here.
+ */
 class VrSession {
   private anchor: RoomAnchor | null = null;
+  private painter: PanoramaPainter | null = null;
+  private readonly sign: ProgressSign;
+  private sharpnessPercent = 0;
+  private startedAt = 0;
   private lastFrameAt = 0;
+  private pictureAfterSeconds: number | null = null;
   private problem: unknown = null;
-  private drawnFrames = 0;
 
   constructor(
     private readonly session: XRSession,
@@ -39,6 +66,7 @@ class VrSession {
       readonly pacer: ComfortPacer;
     },
   ) {
+    this.sign = new ProgressSign(stage.gl);
     // After a recentre, the way the person faces is again the way the scene's camera looks.
     stage.space.addEventListener("reset", () => {
       this.anchor = null;
@@ -50,9 +78,12 @@ class VrSession {
   }
 
   /** Call it after the session has ended. */
-  assertPictureWasShown(): void {
+  finish(): VrReport {
+    this.sign.dispose();
     if (this.problem) throw this.problem;
-    if (this.drawnFrames === 0) throw new Error("the headset did not show any picture.");
+    if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
+    const { pictureAfterSeconds, sharpnessPercent } = this;
+    return { pace: this.stage.pacer.report, pictureAfterSeconds, sharpnessPercent };
   }
 
   private readonly onFrame = (now: number, xrFrame: XRFrame): void => {
@@ -68,34 +99,60 @@ class VrSession {
 
   private drawFrame(now: number, xrFrame: XRFrame): void {
     const { gl, layer, space, pacer, outlook } = this.stage;
-    if (this.lastFrameAt > 0) pacer.record(now - this.lastFrameAt);
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    const frameMs = this.lastFrameAt > 0 ? now - this.lastFrameAt : 0;
     this.lastFrameAt = now;
+    if (this.pictureAfterSeconds !== null) pacer.record(frameMs);
     const pose = xrFrame.getViewerPose(space);
     if (!pose) return;
+    this.startedAt ||= now;
     this.anchor ??= new RoomAnchor(pose.transform, outlook);
+    this.painter ??= this.stage.findPainter();
+    const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
+    this.updateSign(pose.transform, gaze, Math.min(LONGEST_STEP_S, frameMs / 1000));
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-    gl.clearColor(0, 0, 0, 1);
+    gl.clearColor(...EMPTY_ROOM, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.drawEyes(pose, this.anchor);
-    this.drawnFrames += 1;
+    this.painter?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
+    if (this.painter?.panorama.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+  }
+
+  private updateSign(head: HeadPose, gaze: Vec3, seconds: number): void {
+    const { panorama } = this.painter ?? {};
+    const progress = panorama?.progressAt(gaze) ?? 0;
+    this.sharpnessPercent = Math.floor(progress * 100);
+    this.stage.onProgress((panorama?.finishedStages ?? 0) + 1, this.sharpnessPercent);
+    if (this.isSignShown) this.sign.update(head, { progress, place: panorama?.canBeShown ? "below" : "ahead" }, seconds);
+  }
+
+  private get isSignShown(): boolean {
+    return this.sharpnessPercent < 100;
   }
 
   private drawEyes(pose: XRViewerPose, anchor: RoomAnchor): void {
-    const { layer, panorama, pacer } = this.stage;
+    const { layer, pacer } = this.stage;
     const { scale, foveation } = pacer.eyeDetail;
     if (layer.fixedFoveation !== undefined && layer.fixedFoveation !== null) layer.fixedFoveation = foveation;
     for (const eye of pose.views) {
       eye.requestViewportScale?.(scale);
       const viewport = layer.getViewport(eye);
       if (!viewport) continue;
-      const eyeFromScene = multiply(eye.transform.inverse.matrix, anchor.roomFromScene);
-      panorama.drawEye({ framebuffer: layer.framebuffer, viewport, clipFromScene: multiply(eye.projectionMatrix, eyeFromScene) });
+      const clipFromRoom = multiply(eye.projectionMatrix, eye.transform.inverse.matrix);
+      this.drawEye(clipFromRoom, multiply(clipFromRoom, anchor.roomFromScene), viewport);
     }
+  }
+
+  private drawEye(clipFromRoom: Matrix4, clipFromScene: Matrix4, viewport: XRViewport): void {
+    const { framebuffer } = this.stage.layer;
+    const { panorama } = this.painter ?? {};
+    if (panorama?.canBeShown) panorama.drawEye({ framebuffer, viewport, clipFromScene });
+    if (this.isSignShown) this.sign.drawEye({ framebuffer, viewport, clipFromRoom });
   }
 }
 
-/** Shows a finished panorama in the headset until the person leaves. Browsers allow it only shortly after a click. */
-export async function runVrSession(xr: XRSystem, stage: VrStage): Promise<PaceReport> {
+/** Shows the stage in the headset until the person leaves. Browsers allow it only right after a click. */
+export async function runVrSession(xr: XRSystem, stage: VrStage): Promise<VrReport> {
   const { gl } = stage;
   const session = await xr.requestSession("immersive-vr");
   // From the start, so that leaving VR always gives the page back, whatever the headset still owes an answer.
@@ -108,6 +165,7 @@ export async function runVrSession(xr: XRSystem, stage: VrStage): Promise<PaceRe
       }),
     ]);
   try {
+    await unlessEnded(gl.makeXRCompatible());
     const layer = new XRWebGLLayer(session, gl, { alpha: false, antialias: false, depth: true, stencil: false });
     await unlessEnded(Promise.resolve(session.updateRenderState({ baseLayer: layer })));
     const space = await unlessEnded(session.requestReferenceSpace("local"));
@@ -116,8 +174,7 @@ export async function runVrSession(xr: XRSystem, stage: VrStage): Promise<PaceRe
     visit.start();
     void requestTargetRate(session, pacer);
     await ended;
-    visit.assertPictureWasShown();
-    return pacer.report;
+    return visit.finish();
   } catch (problem) {
     // Never leave the person in an empty headset. The session may have ended by itself already.
     await session.end().catch(() => undefined);

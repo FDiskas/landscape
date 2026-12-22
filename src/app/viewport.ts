@@ -45,14 +45,10 @@ import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
-import type { PaceReport } from "../engine/vr/comfortPacer";
-import { BatchSize } from "../engine/vr/batchSize";
-import type { Panorama } from "../engine/vr/panorama";
-import type { PanoramaSize } from "../engine/vr/panoramaPlan";
-import { outlookFor, type Outlook } from "../engine/vr/roomAnchor";
+import { PanoramaPainter } from "../engine/vr/panoramaPainter";
+import { outlookFor } from "../engine/vr/roomAnchor";
 import { VrSafety } from "./vrSafety";
-import { runVrSession } from "./vrSession";
-import { secondsLeft, VrStatusStore } from "./vrStatus";
+import { runVrSession, type VrReport } from "./vrSession";
 import type { BirdView } from "./birds";
 import {
   encodeCanvasJpeg,
@@ -61,7 +57,7 @@ import {
   sampleBufferBrightness,
   type RenderedStill,
 } from "./exportImage";
-import { GpuPacer, LiveResolution, StripSize } from "./gpuPacer";
+import { FIRST_STRIP_SHARE, GpuPacer, LIVE_FEWEST_PIXELS, LiveResolution, StripSize } from "./gpuPacer";
 import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
@@ -131,19 +127,9 @@ function normalizeWheelPixels(event: WheelEvent): number {
 }
 
 const FENCE_POLL_MS = 2;
-/** An image edge too short for the extra star detail: a cube face has fewer pixels than the standard map. */
-const STANDARD_STAR_MAP = 0;
+const VR_WARM_UP_POLL_MS = 400;
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
-
-/** Settles with the promise, or rejects as soon as the signal aborts. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    promise.then(resolve, reject);
-  });
-}
 
 async function yieldToMain(delayMs = 0): Promise<void> {
   if (delayMs > 0) {
@@ -156,23 +142,6 @@ async function yieldToMain(delayMs = 0): Promise<void> {
     return;
   }
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-}
-
-/** Why preparing a view for VR ended. */
-export type VrPreparation = "ready" | "cancelled" | "view-changed" | "graphics-lost";
-
-/** What one stay in VR was like, for the person to read afterwards. */
-export interface VrVisit {
-  readonly pace: PaceReport;
-  readonly picture: PanoramaSize | null;
-  /** Time until VR could open. */
-  readonly preparationSeconds: number;
-}
-
-interface PreparedVr {
-  readonly panorama: Panorama;
-  readonly outlook: Outlook;
-  readonly preparationSeconds: number;
 }
 
 /** No still of a useful size fits in the device's graphics memory. */
@@ -287,12 +256,9 @@ export class ViewportController {
   private boost = false;
   private busy = false;
   private stillRequests = 0;
-  readonly vrStatus = new VrStatusStore();
   readonly vrSafety = new VrSafety(() => localStorage);
-  private vrJob: AbortController | null = null;
-  /** The view that is or was prepared for VR. */
-  private vrFrame: Frame | null = null;
-  private preparedVr: PreparedVr | null = null;
+  /** The picture for VR and the view it shows. It stays after a visit, so that the next one goes on with it. */
+  private vrPicture: { readonly painter: PanoramaPainter; readonly frame: Frame } | null = null;
   /** From the click that opens VR until the person is back; the page's own view waits. */
   private vrActive = false;
   private traceVersion = 0;
@@ -309,9 +275,11 @@ export class ViewportController {
   private previewFence: GpuFence | null = null;
   private previewFenceStart = 0;
   private previewFenceIsSample = false;
+  /** Rows that the fenced strip has; 0 when it was a whole sample. */
+  private previewFenceRows = 0;
   private readonly pacer = new GpuPacer();
-  private readonly liveResolution = new LiveResolution();
-  private readonly stripSize = new StripSize();
+  private readonly liveResolution: LiveResolution;
+  private readonly stripSize: StripSize;
   private idleSampleMs = 0;
   private idleStripRow = 0;
   private idleStripTargetKey = "";
@@ -335,6 +303,8 @@ export class ViewportController {
     this.canvas = canvas;
     this.earthDem = earthDem;
     this.renderer = this.adoptRenderer(renderer);
+    this.liveResolution = new LiveResolution(LIVE_FEWEST_PIXELS[this.deviceClass]);
+    this.stripSize = new StripSize(FIRST_STRIP_SHARE[this.deviceClass]);
     this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
       initialChoice: loadSavedPreviewTier(),
       gpuName: this.renderer.capabilities.gpu,
@@ -696,7 +666,6 @@ export class ViewportController {
    */
   renderStill(request: StillRequest): Promise<RenderedStill> {
     const frozen = { ...request, aspect: this.aspect };
-    this.cancelVrPreparation();
     this.stillRequests++;
     const result = this.stillQueue
       .then(() => this.runExport(frozen))
@@ -721,69 +690,35 @@ export class ViewportController {
     return this.renderer.vr !== null;
   }
 
-  /** Whether a finished picture of this view is waiting for the headset. */
-  get canEnterVr(): boolean {
-    return this.preparedVr !== null;
+  /** Builds what VR needs while the page is idle, so that little is left to do in the headset. */
+  async warmUpVr(): Promise<void> {
+    const rendering = this.renderer.vr;
+    if (!rendering) return;
+    // Connecting the context to the headset may reset it, so it happens before anything can be lost.
+    await rendering.gl.makeXRCompatible();
+    while (!this.disposed && (this.isMainViewPending() || !rendering.isReady(this.scene))) await yieldToMain(VR_WARM_UP_POLL_MS);
   }
 
   /**
-   * Traces everything around the camera, so that VR only has to show it: first a small picture, then sharper ones.
-   * VR can open once the first is finished. Settles after the last one; the page's view waits until then.
+   * Opens the current view in the headset at once and paints it there, coarse first. Call it straight from a click.
+   * The scene and its clock wait until the person is back.
    */
-  async prepareVr(): Promise<VrPreparation> {
+  async enterVr(xr: XRSystem): Promise<VrReport> {
     const rendering = this.renderer.vr;
     if (!rendering) throw new Error("This renderer cannot draw for a headset.");
-    if (this.vrJob || this.vrActive) return "cancelled";
-    if (this.stillRequests > 0) throw new Error("A picture is being saved. Wait until it is done.");
-    const job = new AbortController();
-    this.vrJob = job;
-    const steps = Math.min(rendering.levelCount, this.vrSafety.allowedSteps);
-    this.vrStatus.show({ phase: "working", step: 1, steps, percent: 0, secondsLeft: null, canEnter: false });
-    try {
-      await this.traceSurroundings(rendering, job.signal);
-      return "ready";
-    } catch (problem) {
-      if (!job.signal.aborted) throw problem;
-      return job.signal.reason as VrPreparation;
-    } finally {
-      this.vrJob = null;
-      this.vrSafety.clear();
-      const { panorama } = this.preparedVr ?? {};
-      if (panorama) this.vrStatus.show({ phase: "ready", step: panorama.finishedLevels, steps: panorama.levelCount });
-      else this.vrStatus.showIdle();
-      if (!this.disposed) {
-        this.resize();
-        this.scheduleTick();
-      }
-    }
-  }
-
-  cancelVrPreparation(): void {
-    this.vrJob?.abort("cancelled" satisfies VrPreparation);
-  }
-
-  /** Shows the prepared view in the headset. The scene, its clock and any further preparation wait meanwhile. */
-  async enterVr(xr: XRSystem): Promise<VrVisit> {
-    const rendering = this.renderer.vr;
-    const prepared = this.preparedVr;
-    if (!rendering || !prepared) throw new Error("This view is not prepared for VR yet.");
     if (this.vrActive) throw new Error("VR is already running.");
     if (this.stillRequests > 0) throw new Error("A picture is being saved. Wait until it is done.");
     this.vrActive = true;
-    const isGpuReserved = this.vrJob !== null;
     try {
-      // A thumbnail gives way between two of its samples. The page draws no frames in VR, so it must finish first.
-      while (this.busy && !isGpuReserved) await nextFrame();
-      this.busy = true;
-      this.clearPreviewFence();
-      const { panorama, outlook, preparationSeconds } = prepared;
-      this.vrSafety.note({ step: panorama.finishedLevels, percent: 100, inHeadset: true });
-      const pace = await runVrSession(xr, { gl: rendering.gl, panorama, outlook });
-      return { pace, picture: panorama.shownLevel, preparationSeconds };
+      return await runVrSession(xr, {
+        gl: rendering.gl,
+        outlook: outlookFor(this.cameraState),
+        findPainter: () => this.findVrPainter(rendering),
+        onProgress: (step, percent) => this.vrSafety.note({ step, percent }),
+      });
     } finally {
       this.vrSafety.clear();
       this.vrActive = false;
-      if (!isGpuReserved) this.busy = false;
       this.lastTick = 0;
       if (!this.disposed) {
         this.resize();
@@ -792,114 +727,32 @@ export class ViewportController {
     }
   }
 
-  private async traceSurroundings(rendering: VrRendering, signal: AbortSignal): Promise<void> {
-    const startedAt = performance.now();
-    this.vrSafety.note({ step: 1, percent: 0, inHeadset: false });
-    // Connecting the context to the headset may reset it, so it comes before the work that would be lost.
-    await untilAborted(rendering.gl.makeXRCompatible(), signal);
-    // At least one frame: the click may also have paused the animation, which changes the scene's time.
-    do await this.nextJobFrame(signal);
-    while (this.busy || this.baking || this.recenterElevation !== undefined || !this.rendererReady());
-    this.busy = true;
-    this.clearPreviewFence();
+  /** The painter of the current view; null while its terrain or the shaders are still being made. */
+  private findVrPainter(rendering: VrRendering): PanoramaPainter | null {
+    this.discardStaleVr();
+    if (this.vrPicture) return this.vrPicture.painter;
+    if (!rendering.isReady(this.scene) || !this.preparePreview()) return null;
+    if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(this.scene)) return null;
     const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
-    this.vrFrame = frame;
-    let panorama: Panorama | null = null;
-    try {
-      await this.prepareVrScene(rendering, frame, signal);
-      panorama = rendering.createPanorama(frame);
-      const steps = Math.min(panorama.levelCount, this.vrSafety.allowedSteps);
-      while (panorama.finishedLevels < steps) {
-        if (!this.startNextVrLevel(panorama)) break;
-        await this.traceVrLevel(panorama, steps, signal);
-        this.preparedVr ??= { panorama, outlook: outlookFor(frame.camera), preparationSeconds: (performance.now() - startedAt) / 1000 };
-      }
-    } finally {
-      panorama?.dropUnfinishedLevel();
-      if (this.preparedVr?.panorama !== panorama) panorama?.dispose();
-      this.renderer.releaseStillStarMap();
-      this.busy = false;
-      this.lastTick = 0;
-    }
-  }
-
-  /** False when there is no memory for a sharper picture than the finished one. */
-  private startNextVrLevel(panorama: Panorama): boolean {
-    try {
-      panorama.startNextLevel();
-      return true;
-    } catch (problem) {
-      if (problem instanceof GpuAllocationError && panorama.finishedLevels > 0) return false;
-      throw problem;
-    }
-  }
-
-  private async traceVrLevel(panorama: Panorama, steps: number, signal: AbortSignal): Promise<void> {
-    const batch = new BatchSize();
-    const step = panorama.finishedLevels + 1;
-    let workedMs = 0;
-    for (let isFinished = false; !isFinished; ) {
-      const roundStart = performance.now();
-      // The frame between two batches belongs to the browser.
-      await this.nextJobFrame(signal);
-      if (this.vrActive) continue;
-      const percent = Math.floor(panorama.progress * 100);
-      this.vrSafety.note({ step, percent, inHeadset: false });
-      this.vrStatus.show({ phase: "working", step, steps, percent, secondsLeft: secondsLeft(workedMs, panorama.progress), canEnter: step > 1 });
-      const batchStart = performance.now();
-      isFinished = panorama.trace(batch.pixels);
-      await this.untilGpuDone(signal);
-      batch.record(performance.now() - batchStart);
-      workedMs += performance.now() - roundStart;
-    }
-  }
-
-  /** Looks more often than once per frame, because the batches of VR are shorter than one. */
-  private async untilGpuDone(signal: AbortSignal): Promise<void> {
-    const fence = this.renderer.createFence();
-    if (!fence) return;
-    try {
-      while (!this.renderer.isFenceDone(fence)) {
-        await yieldToMain(FENCE_POLL_MS);
-        signal.throwIfAborted();
-      }
-    } finally {
-      this.renderer.deleteFence(fence);
-    }
-  }
-
-  private async prepareVrScene(rendering: VrRendering, { scene, camera }: Frame, signal: AbortSignal): Promise<void> {
-    while (!rendering.isReady(scene)) await this.nextJobFrame(signal);
-    await untilAborted(this.renderer.prepareStillStarMap(scene, camera.altitude, STANDARD_STAR_MAP), signal);
-    while (camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) await this.nextJobFrame(signal);
-  }
-
-  private async nextJobFrame(signal: AbortSignal): Promise<void> {
-    await nextFrame();
-    signal.throwIfAborted();
+    const panorama = rendering.createPanorama(frame, this.vrSafety.allowedSteps);
+    this.vrPicture = { painter: new PanoramaPainter(rendering.gl, panorama), frame };
+    return this.vrPicture.painter;
   }
 
   /** A panorama belongs to one view: after any change it would show the wrong place. */
   private discardStaleVr(): void {
-    if (!this.vrFrame || this.vrActive) return;
-    const { scene, camera, time } = this.vrFrame;
-    const isViewSame = scene === this.scene && camera === this.cameraState && time === this.clock;
-    // The keys cannot move the camera before the preparation gives the page back.
-    const wantsToMove = this.vrJob !== null && this.hasSteeringKey();
-    if (!isViewSame || wantsToMove) this.discardVr("view-changed");
+    if (!this.vrPicture) return;
+    const { scene, camera, time } = this.vrPicture.frame;
+    if (scene !== this.scene || camera !== this.cameraState || time !== this.clock) this.discardVr();
   }
 
-  private discardVr(reason: VrPreparation): void {
-    this.vrFrame = null;
-    this.vrJob?.abort(reason);
-    if (!this.preparedVr) return;
-    this.preparedVr.panorama.dispose();
-    this.preparedVr = null;
-    this.vrStatus.showIdle();
+  private discardVr(): void {
+    this.vrPicture?.painter.dispose();
+    this.vrPicture = null;
   }
 
   private isMainViewPending(): boolean {
-    if (this.vrActive || this.vrJob || document.hidden || this.baking || this.contextLost || !this.rendererReady()) return true;
+    if (this.vrActive || document.hidden || this.baking || this.contextLost || !this.rendererReady()) return true;
     if (this.isInteracting(performance.now())) return true;
     if (this.playing) return true;
     const budget = this.quality.getSnapshot().budget;
@@ -1021,7 +874,7 @@ export class ViewportController {
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
     this.clearPreviewFence();
-    if (request.width * request.height > TILED_EXPORT_MIN_PIXELS) this.discardVr("cancelled");
+    if (request.width * request.height > TILED_EXPORT_MIN_PIXELS) this.discardVr();
     try {
       this.releasePreviewTarget();
       await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
@@ -1242,7 +1095,7 @@ export class ViewportController {
 
   dispose(): void {
     this.disposed = true;
-    this.discardVr("cancelled");
+    this.discardVr();
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     if (this.notifyFrame !== 0) {
@@ -1288,8 +1141,8 @@ export class ViewportController {
     const nextHeight = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
     const rect = this.canvas.getBoundingClientRect();
     this.canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-    // A new size empties the canvas, and nothing is drawn on the page while VR needs the GPU.
-    if (this.vrJob || this.vrActive) return;
+    // A new size empties the canvas, and nothing is drawn on the page during VR.
+    if (this.vrActive) return;
     if (nextWidth === this.canvas.width && nextHeight === this.canvas.height) return;
     this.canvas.width = nextWidth;
     this.canvas.height = nextHeight;
@@ -1336,7 +1189,7 @@ export class ViewportController {
     if (this.contextLost) return;
     this.contextLost = true;
     this.vrSafety.recordCrash();
-    this.discardVr("graphics-lost");
+    this.discardVr();
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     this.previewFence = null;
@@ -1367,9 +1220,9 @@ export class ViewportController {
     if (this.disposed || this.contextLost || document.hidden) return;
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
     this.lastTick = now;
-    this.discardStaleVr();
+    if (!this.vrActive) this.discardStaleVr();
 
-    if (this.busy) {
+    if (this.busy || this.vrActive) {
       this.scheduleTick();
       return;
     }
@@ -1394,6 +1247,11 @@ export class ViewportController {
         this.drawStreamed(this.renderer.streaming, { moving, deltaSeconds: dt });
         return;
       }
+      if ((moving || this.playing) && this.pacer.isFull) {
+        // More frames would only wait in the GPU's queue, and the view would trail behind the input.
+        this.scheduleTick();
+        return;
+      }
       // Input wins immediately: drop any idle GPU fence wait and draw the latest camera right now.
       if (this.previewFence) {
         if (moving) {
@@ -1404,6 +1262,7 @@ export class ViewportController {
         } else {
           const sampleElapsedMs = now - this.previewFenceStart;
           const recordSample = this.previewFenceIsSample;
+          if (this.previewFenceRows > 0) this.stripSize.record(sampleElapsedMs, this.previewFenceRows, this.target?.height ?? this.canvas.height);
           this.clearPreviewFence();
           if (recordSample && this.quality.recordSampleTime(sampleElapsedMs)) {
             this.listener.onQualityChange(this.quality.getSnapshot());
@@ -1416,24 +1275,26 @@ export class ViewportController {
       const animating = this.playing && !moving;
       const snapshot = this.quality.getSnapshot();
       const budget = snapshot.budget;
-      const pixelBudget = moving
-        ? budget.motionPixelBudget
-        : animating
-          ? budget.playPixelBudget
-          : budget.idlePixelBudget;
+      const livePixels = moving ? budget.motionPixelBudget : budget.playPixelBudget;
+      const isLive = moving || animating;
+      const pixelBudget = !isLive
+        ? budget.idlePixelBudget
+        : this.deviceClass === "mobile"
+          ? this.liveResolution.pixels(livePixels)
+          : livePixels;
       const pixels = this.canvas.width * this.canvas.height;
       const scale = Math.min(1, Math.sqrt(pixelBudget / Math.max(1, pixels)));
       const width = Math.max(1, Math.round(this.canvas.width * scale));
       const height = Math.max(1, Math.round(this.canvas.height * scale));
       const quality = moving ? QUALITY.motion : budget.quality;
       const target = this.ensureTarget(width, height, moving, quality);
-      const total = moving || animating ? 1 : budget.previewSamples;
+      const total = isLive ? 1 : budget.previewSamples;
       const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
       if (this.playing) target.samples = 0;
 
       if (!animating && target.samples >= total) {
         if (this.gradeDirty) {
-          this.renderer.present(target, frame, moving || animating ? "live" : "still");
+          this.renderer.present(target, frame, isLive ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
         }
@@ -1443,16 +1304,18 @@ export class ViewportController {
         return;
       }
 
-      const useStrips = !moving && !animating && budget.idleStripHeight > 0 && target.samples > 0;
+      const isFirstSampleLight = !isLive && target.samples === 0 && this.deviceClass === "mobile";
+      const sampleQuality = isFirstSampleLight ? QUALITY.low : quality;
+      const useStrips = !isLive && budget.idlesInStrips;
       if (useStrips) {
         if (this.idleStripTargetKey !== this.targetKey) {
           this.idleStripRow = 0;
           this.idleStripTargetKey = this.targetKey;
         }
-        const stripHeight = Math.min(budget.idleStripHeight, target.height - this.idleStripRow);
+        const stripHeight = this.stripSize.rows(target.height, target.height - this.idleStripRow);
         const region: Region = { x: 0, y: this.idleStripRow, width: target.width, height: stripHeight };
         this.renderer.accumulate(target, frame, {
-          quality,
+          quality: sampleQuality,
           waterDetail: budget.waterDetail,
           region,
           adaptive: true,
@@ -1461,7 +1324,9 @@ export class ViewportController {
         if (this.idleStripRow >= target.height) {
           this.idleStripRow = 0;
           this.renderer.completeSample(target);
-          this.renderer.present(target, frame, moving || animating ? "live" : "still");
+          this.liveTerrainStale = false;
+          this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
+          this.renderer.present(target, frame, isLive ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
           this.listener.onConverge(target.samples, total);
@@ -1473,21 +1338,24 @@ export class ViewportController {
           this.previewFenceStart = now;
           this.previewFenceIsSample = false;
         }
+        this.previewFenceRows = stripHeight;
       } else {
         this.idleStripRow = 0;
-        const firstSampleFast = !moving && !animating && target.samples === 0 && this.deviceClass === "mobile";
         this.renderer.accumulate(target, frame, {
-          quality: firstSampleFast ? QUALITY.low : quality,
+          quality: sampleQuality,
           waterDetail: moving ? 0.5 : budget.waterDetail,
-          adaptive: !moving && !animating,
+          adaptive: !isLive,
         });
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-        this.renderer.present(target, frame, moving || animating ? "live" : "still");
+        this.renderer.present(target, frame, isLive ? "live" : "still");
         this.rememberFrame(frame);
         this.gradeDirty = false;
         this.listener.onConverge(animating ? total : target.samples, total);
-        if (!moving && !animating) {
+        if (isLive) {
+          this.pacer.track(this.afterLiveFrame(), (milliseconds) => this.liveResolution.record(milliseconds, livePixels));
+        } else {
+          this.previewFenceRows = 0;
           this.previewFence = this.renderer.createFence();
           this.previewFenceStart = now;
           // Ignore samples 1..2 which include one-time wave, tree-grid, and cloud-shadow bakes.
@@ -1495,7 +1363,7 @@ export class ViewportController {
         }
       }
 
-      if (animating || moving || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
+      if (isLive || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
         this.scheduleTick();
       }
     } catch (problem) {
@@ -1518,6 +1386,14 @@ export class ViewportController {
       this.listener.onError(problem instanceof Error ? problem.message : String(problem), fatal);
     }
   };
+
+  /** Settles once the GPU has drawn the frame just sent. Looks more often than once per frame, to measure it well. */
+  private async afterLiveFrame(): Promise<void> {
+    const fence = this.renderer.createFence();
+    if (!fence) return;
+    while (!this.contextLost && !this.disposed && !this.renderer.isFenceDone(fence)) await yieldToMain(FENCE_POLL_MS);
+    this.renderer.deleteFence(fence);
+  }
 
   /** One tick on a renderer that takes work ahead: a live frame, or as many strips of the still average as fit. */
   private drawStreamed(streaming: StreamingSupport, { moving, deltaSeconds }: { readonly moving: boolean; readonly deltaSeconds: number }): void {

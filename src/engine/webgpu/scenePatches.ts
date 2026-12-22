@@ -31,7 +31,7 @@ function drawStrips(gpu: GpuDevice, { pass, inputs, view, size, stripRows }: Str
 /** Breaking-wave cascades around the camera, drawn again only when they go out of date. */
 export class GpuWavePatch {
   private readonly grid: WaveGrid;
-  private readonly schedule = new WaveSchedule();
+  private readonly schedule: WaveSchedule;
   private readonly placeholder: GpuTexture;
   private cascades: GpuTexture | null = null;
 
@@ -41,6 +41,7 @@ export class GpuWavePatch {
     deviceClass: DeviceClass,
   ) {
     this.grid = waveGrid(deviceClass);
+    this.schedule = new WaveSchedule(deviceClass);
     this.placeholder = this.createCascades(1);
   }
 

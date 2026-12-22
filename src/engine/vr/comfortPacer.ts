@@ -1,3 +1,5 @@
+import { LATE_FACTOR } from "./panoramaPainter";
+
 /** How much of the headset's own picture quality is kept. Later steps cost less. */
 export interface EyeDetail {
   /** Share of each side of the eye picture that is drawn. */
@@ -15,11 +17,11 @@ const EYE_DETAIL_STEPS: readonly [EyeDetail, ...EyeDetail[]] = [
 
 /** Rates of the displays that browsers show VR on, for browsers that do not name theirs. */
 const COMMON_RATES = [60, 72, 80, 90, 120] as const;
+/** The rate of a Quest, until the real one is known. */
+const USUAL_RATE = 72;
 const FRAMES_TO_LEARN_RATE = 30;
 /** Position in the sorted frame times that slow frames do not reach. */
 const FAST_SHARE = 0.25;
-/** A frame this many times longer than the display's own is one the wearer missed. */
-const LATE_FACTOR = 1.5;
 /** Longer gaps are the headset's menu or a pause, not slow drawing. */
 const PAUSE_MS = 400;
 const WINDOW_FRAMES = 72;
@@ -58,6 +60,11 @@ export class ComfortPacer {
 
   constructor(private displayRate: number | null) {}
 
+  /** Time (ms) that the display gives each frame. */
+  get displayMs(): number {
+    return 1000 / (this.displayRate ?? USUAL_RATE);
+  }
+
   get eyeDetail(): EyeDetail {
     return EYE_DETAIL_STEPS[this.detailStep] ?? EYE_DETAIL_STEPS[0];
   }
@@ -85,7 +92,7 @@ export class ComfortPacer {
       if (this.firstFrames.length >= FRAMES_TO_LEARN_RATE) this.displayRate = likelyDisplayRate(this.firstFrames);
       return;
     }
-    const isLate = frameMs > (1000 / this.displayRate) * LATE_FACTOR;
+    const isLate = frameMs > this.displayMs * LATE_FACTOR;
     this.frames += 1;
     this.elapsedMs += frameMs;
     if (isLate) this.lateFrames += 1;

@@ -67,4 +67,11 @@ export class RoomAnchor {
     const { x, y, z } = head.position;
     this.roomFromScene = [...column(0), ...column(1), ...column(2), x, y, z, 1];
   }
+
+  /** A direction (unit length) in the headset's space, seen from the scene. */
+  sceneDirection(room: Vec3): Vec3 {
+    const along = (axis: 0 | 1 | 2) =>
+      room.reduce((sum, value, row) => sum + value * this.roomFromScene[axis * 4 + row]!, 0) / METRES_PER_KM;
+    return [along(0), along(1), along(2)];
+  }
 }

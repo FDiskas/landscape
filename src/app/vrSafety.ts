@@ -1,9 +1,8 @@
 /** What VR was doing when the page last wrote it down. */
 export interface VrRun {
-  /** The level of the picture, counted from 1. */
+  /** The step of the picture that was being painted, counted from 1. */
   readonly step: number;
   readonly percent: number;
-  readonly inHeadset: boolean;
 }
 
 type Notes = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -20,6 +19,8 @@ const RUN_KEY = "landscape-lab-vr-activity";
 const LIMIT_KEY = "landscape-lab-vr-step-limit";
 const LIMIT_MS = 24 * 60 * 60 * 1000;
 const NOTED_PERCENT = 10;
+/** With fewer steps the picture is too blurred to be worth a visit. */
+const FEWEST_STEPS = 3;
 
 function read<T>(notes: NotesAccess, key: string): T | null {
   try {
@@ -39,7 +40,7 @@ function write(notes: NotesAccess, key: string, value: unknown): void {
 
 /**
  * Remembers what VR is doing. A headset closes a page that takes too much without telling it, so a note that is still
- * there when the page starts means a crash, and VR then stops one level earlier.
+ * there when the page starts means a crash, and VR then stops one step earlier.
  */
 export class VrSafety {
   private noted: VrRun | null = null;
@@ -53,7 +54,7 @@ export class VrSafety {
     this.crash = this.recordCrash();
   }
 
-  /** The most levels that VR may prepare on this device; at least one. */
+  /** The most steps that VR may paint on this device. */
   get allowedSteps(): number {
     const limit = read<Limit>(this.notes, LIMIT_KEY);
     return limit && limit.until > this.now() ? limit.steps : Number.POSITIVE_INFINITY;
@@ -61,8 +62,7 @@ export class VrSafety {
 
   note(run: VrRun): void {
     const { noted } = this;
-    const isSame =
-      noted?.step === run.step && noted.inHeadset === run.inHeadset && Math.abs(noted.percent - run.percent) < NOTED_PERCENT;
+    const isSame = noted?.step === run.step && Math.abs(noted.percent - run.percent) < NOTED_PERCENT;
     if (isSame) return;
     this.noted = run;
     write(this.notes, RUN_KEY, run);
@@ -82,7 +82,7 @@ export class VrSafety {
   recordCrash(): VrRun | null {
     const run = read<VrRun>(this.notes, RUN_KEY);
     if (!run) return null;
-    write(this.notes, LIMIT_KEY, { steps: Math.max(1, run.step - 1), until: this.now() + LIMIT_MS } satisfies Limit);
+    write(this.notes, LIMIT_KEY, { steps: Math.max(FEWEST_STEPS, run.step - 1), until: this.now() + LIMIT_MS } satisfies Limit);
     this.clear();
     return run;
   }

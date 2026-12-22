@@ -14,32 +14,32 @@ function createNotes() {
 }
 
 describe("VrSafety", () => {
-  test("allows every level at first", () => {
+  test("allows every step at first", () => {
     expect(new VrSafety(createNotes()).allowedSteps).toBe(Number.POSITIVE_INFINITY);
   });
 
-  test("stops one level earlier after a crash", () => {
+  test("stops one step earlier after a crash", () => {
     const notes = createNotes();
-    new VrSafety(notes).note({ step: 3, percent: 40, inHeadset: false });
-    expect(new VrSafety(notes).allowedSteps).toBe(2);
+    new VrSafety(notes).note({ step: 5, percent: 40 });
+    expect(new VrSafety(notes).allowedSteps).toBe(4);
   });
 
   test("tells what VR was doing when the page crashed", () => {
     const notes = createNotes();
-    new VrSafety(notes).note({ step: 2, percent: 70, inHeadset: true });
-    expect(new VrSafety(notes).crash).toEqual({ step: 2, percent: 70, inHeadset: true });
+    new VrSafety(notes).note({ step: 2, percent: 70 });
+    expect(new VrSafety(notes).crash).toEqual({ step: 2, percent: 70 });
   });
 
-  test("still allows the first level after it crashed", () => {
+  test("still allows a usable picture after a crash at the start", () => {
     const notes = createNotes();
-    new VrSafety(notes).note({ step: 1, percent: 0, inHeadset: false });
-    expect(new VrSafety(notes).allowedSteps).toBe(1);
+    new VrSafety(notes).note({ step: 1, percent: 0 });
+    expect(new VrSafety(notes).allowedSteps).toBe(3);
   });
 
   test("does not take a normal end for a crash", () => {
     const notes = createNotes();
     const safety = new VrSafety(notes);
-    safety.note({ step: 3, percent: 40, inHeadset: false });
+    safety.note({ step: 3, percent: 40 });
     safety.clear();
     expect(new VrSafety(notes).crash).toBeNull();
   });
@@ -49,13 +49,13 @@ describe("VrSafety", () => {
       throw new Error("blocked");
     };
     const safety = new VrSafety(blocked);
-    safety.note({ step: 1, percent: 0, inHeadset: false });
+    safety.note({ step: 1, percent: 0 });
     expect(safety.allowedSteps).toBe(Number.POSITIVE_INFINITY);
   });
 
-  test("tries every level again after a day", () => {
+  test("tries every step again after a day", () => {
     const notes = createNotes();
-    new VrSafety(notes, () => 0).note({ step: 2, percent: 0, inHeadset: false });
+    new VrSafety(notes, () => 0).note({ step: 2, percent: 0 });
     new VrSafety(notes, () => 0);
     expect(new VrSafety(notes, () => DAY_MS + 1).allowedSteps).toBe(Number.POSITIVE_INFINITY);
   });

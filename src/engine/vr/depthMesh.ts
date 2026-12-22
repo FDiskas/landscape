@@ -9,6 +9,8 @@ export const PATCH_CELLS = 32;
 const PARALLAX_MARGIN = 0.1;
 
 export interface MeshPatch {
+  /** Its place in the list of all patches. */
+  readonly index: number;
   readonly face: number;
   readonly column: number;
   readonly row: number;
@@ -26,7 +28,7 @@ function createPatches(): MeshPatch[] {
         const direction = faceDirection(cubeFace, edge(column + 0.5), edge(row + 0.5));
         const corners = [0, 1].flatMap((x) => [0, 1].map((y) => faceDirection(cubeFace, edge(column + x), edge(row + y))));
         const farthest = Math.min(...corners.map((corner) => dot(corner, direction)));
-        patches.push({ face, column, row, direction, reach: Math.sqrt(1 - farthest * farthest) });
+        patches.push({ index: patches.length, face, column, row, direction, reach: Math.sqrt(1 - farthest * farthest) });
       }
     }
   });

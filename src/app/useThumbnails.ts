@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CameraState } from "../engine/camera";
+import { isHeadsetBrowser } from "../engine/capabilities";
 import { LANDSCAPE_IDS, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import type { SceneSettings } from "../engine/settings";
 import { GALLERY } from "./gallery";
@@ -235,7 +236,8 @@ export function useThumbnails(controller: ViewportController | null, request: Th
   }, []);
 
   useEffect(() => {
-    if (!controller || !mainRefined || !category) return;
+    // A headset has no GPU time to spare; without a stored preview the plain placeholder stays.
+    if (!controller || !mainRefined || !category || isHeadsetBrowser()) return;
     const abort = new AbortController();
 
     const tasks: PreviewTask[] = [];
