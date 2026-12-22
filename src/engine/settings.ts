@@ -371,6 +371,8 @@ export interface ErosionParams {
 export interface ResolvedScene {
   readonly terrainKey: string;
   readonly reliefKey: string;
+  /** The settings that shape the land everywhere on Earth: with the same key, two places belong to the same planet. */
+  readonly shapeKey: string;
   readonly weatherAnchor: Vec3;
   readonly waterModel: WaterModel;
   readonly seed: number;
@@ -419,6 +421,7 @@ const ARID_WATER_DROP_KM = 0.25;
 const CANYON_WATER_DROP_KM = 1.4;
 const ARCHIPELAGO_WATER_LIFT_KM = 0.08;
 const VALLEY_LAKE_LIFT_KM = 0.18;
+const VALLEY_LAKE_LANDSCAPES: ReadonlySet<LandscapeId> = new Set(["alpine", "highlands", "dolomites"]);
 const NO_SNOW_THRESHOLD = 1.5;
 const NO_SNOW_LIFT_KM = 2.4;
 
@@ -468,8 +471,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       : land.shape.basinDepth * smoothstep(0.22, 0.52, earth.localReliefKm)
     : 0;
   const hasValleyLake =
-    presetBasinStrength > 0.15 &&
-    (settings.landscape === "alpine" || settings.landscape === "highlands" || settings.landscape === "dolomites");
+    presetBasinStrength > 0.15 && VALLEY_LAKE_LANDSCAPES.has(settings.landscape);
   const valleyLakeFloorKm = earth.patchMinElevationKm + VALLEY_LAKE_LIFT_KM;
   const baseWaterLevelKm = localBaseWaterLevelKm({
     earth,
@@ -522,11 +524,13 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     canyonStrength: effectiveCanyon,
     presetBasinStrength,
     hasValleyLake: hasValleyLake ? 1 : 0,
+    valleyLakePreset: VALLEY_LAKE_LANDSCAPES.has(settings.landscape) ? 1 : 0,
     isArchipelago: isArchipelago ? 1 : 0,
   };
   const erosionStrength = land.fluvial * settings.erosion * (1 - biome.duneStrength * 0.85);
   const erosion = { strength: erosionStrength, baseLevel: baseWaterLevelKm };
   const reliefKey = JSON.stringify({ terrain, erosion, originLat, originLon });
+  const shapeKey = JSON.stringify([settings.landscape, settings.seed, settings.relief, settings.erosion]);
   const waterModel = settings.waterModel ?? deriveWater({
     earth, biome, fjord: effectiveFjord, season: settings.season, lighting: settings.lighting,
     storminess: settings.cloudStorminess, snow: settings.snow, seed: settings.seed,
@@ -599,7 +603,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   ];
 
   return {
-    terrainKey, reliefKey, waterModel, seed: settings.seed, weatherAnchor: enu.up,
+    terrainKey, reliefKey, shapeKey, waterModel, seed: settings.seed, weatherAnchor: enu.up,
     crowns: settings.crowns,
     earth,
     shadowKey: `${terrainKey}|${sunDir.join()}|${waterLevel.toFixed(4)}`,

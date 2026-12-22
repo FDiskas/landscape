@@ -1,6 +1,6 @@
-import { cloudShadowMapSize, ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
+import { cloudShadowMapSize, UNIT } from "./bakeLayout";
 import type { DeviceClass } from "./capabilities";
-import type { Frame } from "./frame";
+import { showsPatch, type Frame } from "./frame";
 import {
   bindTexture,
   createFramebuffer,
@@ -17,8 +17,9 @@ export const CLOUD_SHADOW_STRIP_ROWS = 128;
 const MIN_SHADOWING_COVER = 0.004;
 
 /** Whether the light field drawn for `last` no longer fits this frame. */
-export function needsCloudShadow({ scene, camera, time }: Frame, last: Frame | undefined): boolean {
-  if (camera.altitude >= ORBITAL_SKIP_BAKE_KM) return false;
+export function needsCloudShadow(frame: Frame, last: Frame | undefined): boolean {
+  const { scene, camera, time } = frame;
+  if (!showsPatch(frame)) return false;
   if (scene.cloudSystem.overallCover <= MIN_SHADOWING_COVER) return false;
   return (
     last?.scene !== scene ||

@@ -2,7 +2,7 @@ import { ORBITAL_SKIP_BAKE_KM } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import { sampleEarthDem, type EarthDem } from "./earthDem";
-import { QUALITY, type Frame } from "./frame";
+import { QUALITY, showsPatch, type Frame } from "./frame";
 import { viewOrigin } from "./frameUniforms";
 import type { AccumulateOptions, ImageTarget } from "./landscapeRenderer";
 import type { ResolvedScene } from "./settings";
@@ -45,14 +45,11 @@ export abstract class SceneRenderer<StarCube> {
   surfaceLevelForFrame(frame: Frame): number {
     const { lat, lon } = viewOrigin(frame);
     const globalSurface = Math.max(sampleEarthDem(this.earthDem, lat, lon).elevationKm, frame.scene.waterLevel);
-    if (!this.hasBakedTerrain || frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
-      return globalSurface;
-    }
+    if (!this.hasBakedTerrain || !showsPatch(frame)) return globalSurface;
     const localSurface = this.surfaceLevel(frame.scene, frame.camera.x, frame.camera.z);
-    if (frame.camera.altitude <= SURFACE_BLEND_START_KM) return localSurface;
-    const t = (frame.camera.altitude - SURFACE_BLEND_START_KM) / (ORBITAL_SKIP_BAKE_KM - SURFACE_BLEND_START_KM);
-    const blend = t * t * (3 - 2 * t);
-    return localSurface * (1 - blend) + globalSurface * blend;
+    const t = Math.max(0, (frame.camera.altitude - SURFACE_BLEND_START_KM) / (ORBITAL_SKIP_BAKE_KM - SURFACE_BLEND_START_KM));
+    const localShare = (1 - t * t * (3 - 2 * t)) * (frame.patchShare ?? 1);
+    return localSurface * localShare + globalSurface * (1 - localShare);
   }
 
   basis(frame: Frame): CameraBasis {

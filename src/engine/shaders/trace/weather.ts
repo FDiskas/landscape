@@ -18,12 +18,6 @@ vec3 localDirToEcef(vec3 uLocal){
   return uLocal.x*earthEast+uLocal.y*earthUp+uLocal.z*earthNorth;
 }
 
-vec2 ecefToEarthUv(vec3 ecef){
-  float lat=asin(clamp(ecef.y,-1.,1.));
-  float lon=atan(ecef.z,ecef.x);
-  return vec2(lon/TAU+.5,.5-lat/PI);
-}
-
 /** Continuous, pole-safe orthonormal tangent basis on the unit sphere (no discontinuity near poles). */
 void sphereTangents(vec3 n,out vec3 t1,out vec3 t2){
   float s=n.z>=0.?1.:-1.;

@@ -1,6 +1,6 @@
-import { ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
+import { UNIT } from "./bakeLayout";
 import type { DeviceClass } from "./capabilities";
-import type { Frame } from "./frame";
+import { showsPatch, type Frame } from "./frame";
 import {
   bindTexture,
   drawInStrips,
@@ -58,7 +58,7 @@ export class WaveSchedule {
     const { camera, scene, time } = frame;
     const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
     const centre = [snap(camera.x), snap(camera.z)];
-    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM) return { centre, visible: false, layers: 0 };
+    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM || !showsPatch(frame)) return { centre, visible: false, layers: 0 };
     const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : WAVE_CASCADES;
     const dirty =
       this.previous?.scene !== scene ||
@@ -126,7 +126,7 @@ export class WavePatch {
     const { centre, visible, layers } = this.schedule.next(frame, detail);
     const uniforms = { waveCentre: centre, waveTex: UNIT.wave };
     if (!visible) {
-      if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) this.releaseFull();
+      if (!showsPatch(frame)) this.releaseFull();
       bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.texture ?? this.placeholder);
       return uniforms;
     }

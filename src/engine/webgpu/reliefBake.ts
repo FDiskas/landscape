@@ -9,7 +9,6 @@ import { readTexture } from "./readback";
 
 export interface ReliefInputs {
   readonly earthDem: GpuTexture;
-  readonly noiseVolume: GpuTexture;
 }
 
 export interface ReliefConfig extends ReliefInputs {
@@ -107,10 +106,10 @@ export class ReliefBake {
   }
 
   private drawSource(job: ReliefJob, scene: ResolvedScene): void {
-    const { size, passes, earthDem, noiseVolume } = this.config;
+    const { size, passes, earthDem } = this.config;
     const inputs = {
-      uniforms: { ...scene.terrain, texSize: [size, size], tileSize: TILE_KM, noiseTileSize: NOISE_TILE_KM },
-      textures: { earthDemTex: earthDem, noiseTex: noiseVolume },
+      uniforms: { ...scene.terrain, texSize: [size, size], tileSize: TILE_KM, noiseTileSize: NOISE_TILE_KM, regional: 0 },
+      textures: { earthDemTex: earthDem },
     };
     const done = this.nextStrip(job, (region) => {
       this.gpu.submit((encoder) => passes.terrain.draw(encoder, inputs, { views: [job.scratch.source.levelView(0)], region }));

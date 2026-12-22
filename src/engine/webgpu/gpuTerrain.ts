@@ -78,7 +78,7 @@ export class GpuTerrainTextures implements TerrainTextures {
     const { gpu, size } = this;
     const { copier, passes } = this.config;
     this.height.write(gpu, fields.heights);
-    this.coast.write(gpu, fields.coast, COAST_LAYERS);
+    this.coast.write(gpu, fields.coast, { layers: COAST_LAYERS });
     this.valleyFloor.write(gpu, valleyFloorFromMinima(fields.minima));
     // Uploading needs full floats; the camera pass reads half floats, which filter faster.
     const fullFlow = new GpuTexture(gpu, {

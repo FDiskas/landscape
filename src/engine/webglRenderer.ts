@@ -1,10 +1,10 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
-import { ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
+import { UNIT } from "./bakeLayout";
 import { GpuCapabilityError, isHeadsetBrowser, probeCapabilities, type WebGlCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
 import { CloudShadowMap } from "./cloudShadowMap";
 import { uploadEarthDemTexture, type EarthDem } from "./earthDem";
-import type { Frame, Region } from "./frame";
+import { showsPatch, type Frame, type Region } from "./frame";
 import {
   cameraUniforms,
   environmentUniforms,
@@ -46,6 +46,8 @@ import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
 import { WavePatch } from "./wavePatch";
 import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
+import { earthTextureRows, regionMapSize, RegionRelief } from "./regionRelief";
+import { GlRegionTextures } from "./glRegionTextures";
 import { TerrainBake } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
 import { TreeVolumeBaker } from "./treeTextures";
@@ -94,6 +96,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   private readonly treeBaker: TreeVolumeBaker;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
+  private readonly region: RegionRelief;
   protected readonly starMap: StarMapLoader<WebGLTexture>;
   private readonly readyCrowns = new Set<CrownModel>();
   private readonly startupSliceBudget: number;
@@ -132,7 +135,17 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       treeGrid: createProgram(gl, TREE_GRID_PASS, "Tree grid"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
-    this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
+    const { deviceClass } = this.capabilities;
+    this.earthDemTexture = uploadEarthDemTexture(gl, earthDem, earthTextureRows(earthDem.height, deviceClass));
+    this.region = new RegionRelief(
+      new GlRegionTextures(gl, {
+        terrain: this.programs.terrain,
+        earthTexture: this.earthDemTexture,
+        earthRows: earthDem.height,
+        size: regionMapSize(deviceClass),
+      }),
+      deviceClass,
+    );
     this.noiseBaker = new NoiseVolumeBaker(gl, this.programs.noise);
     this.treeBaker = new TreeVolumeBaker(gl, this.programs.tree, this.capabilities.deviceClass);
     this.terrainTextures = new GlTerrainTextures(gl, {
@@ -140,7 +153,6 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       deviceClass: this.capabilities.deviceClass,
       programs: this.programs,
       earthDemTexture: this.earthDemTexture,
-      noiseVolume: this.noiseBaker.texture,
     });
     this.terrain = new TerrainBake(this.terrainTextures);
     this.treeGrid = new TreeGrid(gl, this.programs.treeGrid);
@@ -200,6 +212,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     this.waves.dispose();
     this.cloudShadow.dispose();
     this.starMap.dispose();
+    this.region.dispose();
     this.noiseBaker.dispose();
     this.treeBaker.dispose();
     if (!this.gl.isContextLost()) {
@@ -230,10 +243,13 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       return false;
     }
     if (this.readyCrowns.has(scene.crowns)) return true;
-    const programs: ShaderProgram[] = [...Object.values(this.programs), traceProgram];
-    if (!programs.every((program) => program.isReady())) return false;
+    if (!this.canPrepare || !traceProgram.isReady()) return false;
     this.readyCrowns.add(scene.crowns);
     return true;
+  }
+
+  get canPrepare(): boolean {
+    return Object.values(this.programs).every((program) => program.isReady());
   }
 
   private trace(crowns: CrownModel): ShaderProgram {
@@ -325,7 +341,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   accumulate(target: AccumulationTarget, frame: Frame, options: AccumulateOptions): void {
     const gl = this.gl;
     if (gl.isContextLost()) throw new GpuContextLostError();
-    if (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.prepare(frame.scene)) {
+    if (showsPatch(frame) && !this.prepare(frame.scene)) {
       throw new Error("Terrain bake is still in progress");
     }
     const write = slot(target.samples);
@@ -357,8 +373,9 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   /** Brings the scene's textures up to date, binds them, and returns the inputs that every ray of a frame shares. */
   private sceneUniforms(target: ImageTarget, frame: Frame, options: AccumulateOptions): UniformValues {
     const stars = this.starsFor(target, frame, options);
+    const region = options.live ? this.region.advance(frame) : this.region.complete(frame);
     this.bindBakedTextures();
-    const environment = { ...environmentUniforms(frame, this.terrain.peakHeight), ...ENVIRONMENT_UNITS };
+    const environment = { ...environmentUniforms(frame, this.terrain.peakHeight), ...region, ...ENVIRONMENT_UNITS };
     const waterDetail = this.waterDetailFor(options);
     const waves = this.waves.prepare(frame, environment, waterDetail);
     const hasLandAboveWater = this.terrain.peakHeight > frame.scene.waterLevel;

@@ -10,8 +10,6 @@ import {
   BOOST_SPEED_SCALE,
   MAX_SPEED_ALTITUDE_KM,
   normalizeCursorOffset,
-  ORBITAL_RECENTER_ALTITUDE_KM,
-  recenterCameraOnEarth,
   stepCameraFlight,
   type CursorOffset,
   type FlightControls,
@@ -31,7 +29,7 @@ import {
   type EarthLocation,
 } from "../engine/earthDem";
 import { GpuAllocationError, GpuContextLostError } from "../engine/gl";
-import { QUALITY, type Frame, type Quality, type Region } from "../engine/frame";
+import { QUALITY, showsPatch, type Frame, type Quality, type Region } from "../engine/frame";
 import {
   loadSavedPreviewTier,
   QualityGovernor,
@@ -49,6 +47,7 @@ import { outlookFor } from "../engine/vr/roomAnchor";
 import type { VrPicture } from "../engine/vr/vrPicture";
 import type { BakeOptions } from "../engine/vr/panoramaBaker";
 import { StoredVrScene } from "./storedVrScene";
+import { TerrainPatches, type PatchView } from "./terrainPatches";
 import { vrSceneUrl } from "./vrScenes";
 import { VrSafety } from "./vrSafety";
 import { runVrSession, type VrReport } from "./vrSession";
@@ -292,7 +291,7 @@ export class ViewportController {
   private activeFrame?: Frame;
   private activeSettings?: SceneSettings;
   private baking = false;
-  private recenterElevation?: number;
+  private readonly patches: TerrainPatches;
   private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
   private previewFence: GpuFence | null = null;
@@ -337,7 +336,12 @@ export class ViewportController {
     });
     this.settings = settings;
     this.cameraState = camera;
-    this.scene = resolveScene(settings, this.resolveLocation(settings, camera));
+    this.scene = this.resolveCurrentScene(settings, camera);
+    this.patches = new TerrainPatches({
+      renderer: this.renderer,
+      resolveScene: (origin) => this.resolveCurrentScene(this.settings, origin),
+      hasRoom: () => !this.pacer.isFull,
+    });
     this.clock = settings.time;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame({ scene: this.scene, camera, time: 0 });
     this.listener.onQualityChange(this.quality.getSnapshot());
@@ -383,7 +387,7 @@ export class ViewportController {
   }
 
   private ensureLiveTerrain(): void {
-    if (this.busy || !this.liveTerrainStale || this.contextLost || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM || !this.rendererReady()) {
+    if (this.busy || !this.liveTerrainStale || this.contextLost || !showsPatch(this.currentFrame) || !this.rendererReady()) {
       return;
     }
     if (this.renderer.prepare(this.scene)) this.liveTerrainStale = false;
@@ -449,11 +453,7 @@ export class ViewportController {
   /** Ground or water surface elevation (km ASL) directly beneath the camera. */
   get surfaceElevationKm(): number {
     if (this.liveTerrainStale || this.baking) return this.cachedSurfaceElevationKm;
-    this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame({
-      scene: this.scene,
-      camera: this.cameraState,
-      time: this.clock,
-    });
+    this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(this.currentFrame);
     return this.cachedSurfaceElevationKm;
   }
 
@@ -546,7 +546,12 @@ export class ViewportController {
 
   private changeScene(settings: SceneSettings, camera: CameraState): void {
     const next = this.resolveCurrentScene(settings, camera);
-    if (next.terrainKey !== this.scene.terrainKey) this.beginBake();
+    if (next.terrainKey === this.scene.terrainKey) {
+      this.patches.refresh();
+    } else {
+      this.patches.reset();
+      this.beginBake();
+    }
     this.scene = next;
   }
 
@@ -586,7 +591,6 @@ export class ViewportController {
     this.pendingCameraNotify = false;
     this.pendingSunNotify = null;
     this.clearHeldInput();
-    this.recenterElevation = undefined;
     const gradeOnly = settingsChanged && !cameraChanged && isGradeOnlyChange(this.settings, settings);
     this.settings = settings;
     this.cameraState = clamped;
@@ -645,42 +649,42 @@ export class ViewportController {
   }
 
   setCamera(camera: CameraState): void {
-    this.recenterElevation = undefined;
     const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
     const originChanged = clamped.lat !== this.cameraState.lat || clamped.lon !== this.cameraState.lon;
     this.cameraState = clamped;
     this.cameraVersion += 1;
-    if (originChanged) {
-      this.changeScene(this.settings, clamped);
-    }
+    if (originChanged) this.changeScene(this.settings, clamped);
+    else if (!this.renderer.hasTerrain(this.scene)) this.patches.reset();
     this.touch();
     this.notifyViewListeners();
   }
 
-  /** Applies flight movement, recentering seamlessly onto Earth while keeping world altitude and cloud phase intact. */
-  private applyFlightCamera(camera: CameraState): void {
+  /** Applies flight movement. `seconds` is how long it took, or 0 when it was a single step. */
+  private applyFlightCamera(camera: CameraState, seconds = 0): void {
     const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
-    const recentered = recenterCameraOnEarth(clamped, this.scene.earth);
-    const originChanged = recentered.lat !== this.cameraState.lat || recentered.lon !== this.cameraState.lon;
-    if (!originChanged) {
-      this.cameraState = recentered;
-      this.cameraVersion += 1;
-      this.touch();
-      this.notifyViewListeners();
-      return;
-    }
-    if (recentered.altitude < ORBITAL_SKIP_BAKE_KM) {
-      this.recenterElevation = this.renderer.surfaceLevel(this.scene, clamped.x, clamped.z) + clamped.altitude;
-    }
-    this.scene = this.resolveCurrentScene(this.settings, recentered);
-    this.cameraState = {
-      ...recentered,
-      offsetX: (clamped.offsetX ?? 0) + clamped.x,
-      offsetZ: (clamped.offsetZ ?? 0) + clamped.z,
-    };
-    this.cameraVersion += 1;
+    this.applyPatchView(this.patches.move(this.currentFrame, clamped, seconds));
     this.touch();
+  }
+
+  /** Makes the terrain that the view will need next, and moves onto it when it is done. */
+  private followPatches(seconds: number): void {
+    const { scene, cameraState } = this;
+    this.applyPatchView(this.patches.advance(this.currentFrame, seconds));
+    if (this.scene === scene && this.cameraState === cameraState) return;
+    this.pendingCameraNotify = true;
+    this.scheduleUiNotify();
+  }
+
+  private applyPatchView({ scene, camera }: PatchView): void {
+    if (scene === this.scene && camera === this.cameraState) return;
+    this.scene = scene;
+    this.cameraState = camera;
+    this.cameraVersion += 1;
     this.notifyViewListeners();
+  }
+
+  private surfaceLevelAt(x: number, z: number): number {
+    return this.renderer.surfaceLevelForFrame({ ...this.currentFrame, camera: { ...this.cameraState, x, z } });
   }
 
   /**
@@ -766,7 +770,7 @@ export class ViewportController {
     if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(this.scene)) return null;
     // The new terrain may have moved the camera.
     if (!this.isVrViewCurrent) return null;
-    return rendering.paint(this.currentFrame, this.vrSafety.allowedSteps);
+    return rendering.paint({ ...this.currentFrame, patchShare: 1 }, this.vrSafety.allowedSteps);
   }
 
   /** Keeps to the page's view. A gallery scene that nobody changed starts to load its stored picture. */
@@ -784,7 +788,7 @@ export class ViewportController {
   }
 
   private get currentFrame(): Frame {
-    return { scene: this.scene, camera: this.cameraState, time: this.clock };
+    return { scene: this.scene, camera: this.cameraState, time: this.clock, patchShare: this.patches.share };
   }
 
   /** A picture belongs to one view: after any change it would show the wrong place. */
@@ -1242,25 +1246,25 @@ export class ViewportController {
     this.notifyViewListeners();
   }
 
+  /** Bakes a piece of the terrain, or on a GPU that takes work ahead as many as keep it busy: no picture is waiting. */
+  private prepareTerrain(streaming: StreamingSupport | null): boolean {
+    let ready = this.renderer.prepare(this.scene, "preview");
+    while (streaming && !ready && !this.pacer.isFull) {
+      this.pacer.track(streaming.afterWork(), () => {});
+      ready = this.renderer.prepare(this.scene, "preview");
+    }
+    return ready;
+  }
+
   private preparePreview(): boolean {
-    const camera = this.cameraState;
-    const ready = camera.altitude >= ORBITAL_SKIP_BAKE_KM || this.renderer.prepare(this.scene, "preview");
+    const ready = !showsPatch(this.currentFrame) || this.prepareTerrain(this.renderer.streaming);
     if (!ready) {
       if (this.activeFrame?.scene.terrainKey !== this.scene.terrainKey) this.beginBake();
       return false;
     }
-    if (this.recenterElevation !== undefined) {
-      const surface = this.renderer.surfaceLevel(this.scene, camera.x, camera.z);
-      this.cameraState = { ...camera, altitude: clampAltitude(this.recenterElevation - surface) };
-    }
-    this.recenterElevation = undefined;
     if (this.baking) {
       this.baking = false;
       this.listener.onBaking(false);
-    }
-    if (this.cameraState !== camera) {
-      this.cameraVersion++;
-      this.listener.onCameraChange(this.cameraState);
     }
     return true;
   }
@@ -1308,6 +1312,7 @@ export class ViewportController {
 
     try {
       if (!this.rendererReady()) {
+        if (this.renderer.canPrepare) this.preparePreview();
         this.scheduleTick();
         return;
       }
@@ -1316,12 +1321,13 @@ export class ViewportController {
         return;
       }
       this.flyWithKeys(dt);
-      if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.hasTerrain(this.scene)) {
+      this.followPatches(dt);
+      if (showsPatch(this.currentFrame) && !this.renderer.hasTerrain(this.scene)) {
         this.scheduleTick();
         return;
       }
 
-      const moving = this.isInteracting(now);
+      const moving = this.isInteracting(now) || this.patches.isSettling(this.currentFrame);
       if (this.renderer.streaming) {
         this.drawStreamed(this.renderer.streaming, { moving, deltaSeconds: dt });
         return;
@@ -1368,7 +1374,7 @@ export class ViewportController {
       const quality = moving ? QUALITY.motion : budget.quality;
       const target = this.ensureTarget(width, height, moving, quality);
       const total = isLive ? 1 : budget.previewSamples;
-      const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+      const frame = this.currentFrame;
       if (this.playing) target.samples = 0;
 
       if (!animating && target.samples >= total) {
@@ -1424,6 +1430,7 @@ export class ViewportController {
           quality: sampleQuality,
           waterDetail: moving ? 0.5 : budget.waterDetail,
           adaptive: !isLive,
+          live: isLive,
         });
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
@@ -1482,7 +1489,7 @@ export class ViewportController {
       return;
     }
     const { budget } = this.quality.getSnapshot();
-    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+    const frame = this.currentFrame;
     if (moving || this.playing) this.drawLiveFrame(streaming, frame, budget);
     else this.refineStill(streaming, frame, budget);
   }
@@ -1600,9 +1607,9 @@ export class ViewportController {
     };
     const nextCamera = stepCameraFlight(this.cameraState, controls, {
       deltaSeconds: dt,
-      surfaceLevel: (x, z) => this.renderer.surfaceLevel(this.scene, x, z),
+      surfaceLevel: (x, z) => this.surfaceLevelAt(x, z),
     });
-    this.applyFlightCamera(nextCamera);
+    this.applyFlightCamera(nextCamera, dt);
     this.pendingCameraNotify = true;
     this.scheduleUiNotify();
   }
@@ -1617,10 +1624,7 @@ export class ViewportController {
     const nextX = camera.x + deltaX;
     const nextZ = camera.z + deltaZ;
     // Compensate for terrain slope change so scrolling horizontally over hills stays level instead of drifting vertically.
-    const surfaceDelta =
-      camera.altitude < ORBITAL_RECENTER_ALTITUDE_KM && this.renderer.hasTerrain(this.scene)
-        ? this.renderer.surfaceLevel(this.scene, nextX, nextZ) - this.renderer.surfaceLevel(this.scene, camera.x, camera.z)
-        : 0;
+    const surfaceDelta = this.surfaceLevelAt(nextX, nextZ) - this.surfaceLevelAt(camera.x, camera.z);
     this.applyFlightCamera({
       ...camera,
       x: nextX,

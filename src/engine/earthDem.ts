@@ -505,11 +505,11 @@ export function cameraEarthCoords(origin: EarthCoords, offset: LocalCameraOffset
   return offsetEarthCoords(origin, [offset.x * surfaceScale, offset.z * surfaceScale]);
 }
 
-/** Uploads the global Earth DEM (R = elevation in km, G = inland water mask) as a repeating RG32F texture. */
-export function uploadEarthDemTexture(gl: WebGL2RenderingContext, dem: EarthDem): WebGLTexture {
+/** Uploads the global Earth DEM (R = elevation in km, G = inland water mask) into the first of `rows` rows of an RG32F texture. */
+export function uploadEarthDemTexture(gl: WebGL2RenderingContext, dem: EarthDem, rows: number): WebGLTexture {
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, dem.width, dem.height);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, dem.width, rows);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, dem.width, dem.height, gl.RG, gl.FLOAT, dem.gpuData);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);

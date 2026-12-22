@@ -22,7 +22,7 @@ float frontalMoisture(vec3 ecef,float fp){
   float moisture=(front.g-.48)*.82+(belt.g-.48)*.54+(belt.b-.48)*.28;
   float dry=1.-smoothstep(.02,.22,abs(latitude-.43));
   vec2 uv=ecefToEarthUv(ecef);
-  vec2 dem=textureLod(earthDemTex,uv,0.).rg;
+  vec2 dem=earthMap(uv);
   float arid=globeAridity(ecef,90.-uv.y*180.,uv.x*360.-180.,dem.x,dem.y);
   return moisture-.09*pressure+.020*stormTrack+.05*tropics-.09*dry-.26*arid*smoothstep(-.02,.08,dem.x);
 }

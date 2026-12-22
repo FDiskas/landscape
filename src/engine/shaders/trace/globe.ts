@@ -1,4 +1,5 @@
 import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
+import { REGION_KM } from "../../regionRelief";
 import { ORBITAL_ATMOSPHERE } from "./orbitalAtmosphere";
 import { ORBITAL_CLOUDS } from "./orbitalClouds";
 
@@ -9,15 +10,20 @@ ${ORBITAL_CLOUDS}
 // ---------------------------------------------------------------- globe
 const float GLOBE_ATMO_KM=110.;
 const float GLOBE_MAX_PEAK_KM=10.5;
+// Altitudes between which the region map gives way to the global one.
+const vec2 REGION_FADE_KM=vec2(60.,170.);
+// Where that map ends, as a share of its edge: a wide belt, so that no rim shows.
+const vec2 REGION_RIM=vec2(.26,.49);
+const float REGION_KM=${REGION_KM.toFixed(1)};
 const float ORBITAL_BLEND_START_KM=12.,ORBITAL_VIEW_KM=22.;
 
-float orbitalBlend(){return smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm);}
+float orbitalBlend(){return max(smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm),1.-patchShare);}
 
 // Preserve the local relief visible through cloud gaps until the terrain bake ends.
 float localReliefShare(vec2 xz){
   if(cameraAltitudeKm<=ORBITAL_BLEND_START_KM||cameraAltitudeKm>=${ORBITAL_SKIP_BAKE_KM}.)return 0.;
   float local=1.-smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,length(xz));
-  return orbitalBlend()*local*(1.-smoothstep(20.,${ORBITAL_SKIP_BAKE_KM}.,cameraAltitudeKm));
+  return patchShare*orbitalBlend()*local*(1.-smoothstep(20.,${ORBITAL_SKIP_BAKE_KM}.,cameraAltitudeKm));
 }
 
 vec3 spaceStars(vec3 rd,float aSun){
@@ -27,56 +33,58 @@ vec3 spaceStars(vec3 rd,float aSun){
   return sampleStarMap(rd,pixelAngle)*1.45*visibility*exp(-2.8*exp(-16.*aSun));
 }
 
-/** Smooth Catmull-Rom sample of the global DEM so continents and islands never show blocky bilinear facets. */
-vec2 cubicGlobalDem(vec2 uv){
-  vec2 size=vec2(textureSize(earthDemTex,0));
-  vec2 p=uv*size-.5;
-  vec2 i=floor(p);
-  vec2 f=p-i;
-  vec2 f2=f*f,f3=f2*f;
-  vec4 wx=vec4(-.5*f3.x+f2.x-.5*f.x,1.5*f3.x-2.5*f2.x+1.,-1.5*f3.x+2.*f2.x+.5*f.x,.5*f3.x-.5*f2.x);
-  vec4 wy=vec4(-.5*f3.y+f2.y-.5*f.y,1.5*f3.y-2.5*f2.y+1.,-1.5*f3.y+2.*f2.y+.5*f.y,.5*f3.y-.5*f2.y);
-  vec2 sum=vec2(0);
-  for(int y=-1;y<=2;y++){
-    float ty=clamp((i.y+float(y)+.5)/size.y,.5/size.y,1.-.5/size.y);
-    vec2 row=vec2(0);
-    for(int x=-1;x<=2;x++){
-      float tx=fract((i.x+float(x)+.5)/size.x);
-      row+=textureLod(earthDemTex,vec2(tx,ty),0.).rg*wx[x+1];
-    }
-    sum+=row*wy[y+1];
-  }
-  return vec2(sum.x,sat(sum.y));
-}
-
 vec2 sampleGlobalDem(vec3 ecef){
   vec2 uv=ecefToEarthUv(ecef);
   // Use cubic filtering whenever DEM texels are resolved; bilinear suffices from far space.
-  if(cameraAltitudeKm>5000.)return textureLod(earthDemTex,uv,0.).rg;
-  return cubicGlobalDem(uv);
+  return cameraAltitudeKm>5000.?earthMap(uv):cubicEarthMap(uv);
 }
 
-/** Global elevation (km) at an ECEF direction: matches BAKE_TERRAIN's rim relief below 80 km so distant horizons show jagged peaks. */
-float globeElevationKm(vec3 ecef,out float inlandWater){
-  vec2 dem=sampleGlobalDem(ecef);
-  inlandWater=dem.y;
-  float elev=dem.x;
-  float land=smoothstep(-.05,.12,elev);
+/** The land of the region around the view: height (km), water level (km), and how far it replaces the global map here. */
+vec3 regionRelief(vec3 ecef){
+  float share=regionReady*(1.-smoothstep(REGION_FADE_KM.x,REGION_FADE_KM.y,cameraAltitudeKm));
+  if(share<=0.||dot(ecef,regionUp)<.9)return vec3(0);
+  vec2 place=vec2(dot(ecef,regionEast),dot(ecef,regionNorth))*(EARTH_RADIUS/REGION_KM);
+  share*=1.-smoothstep(REGION_RIM.x,REGION_RIM.y,length(place));
+  if(share<=0.)return vec3(0);
+  vec2 size=vec2(textureSize(earthDemTex,0));
+  vec2 texel=clamp((place+.5)*regionTexels,.5,regionTexels-.5)+vec2(0.,size.x*.5);
+  vec2 land=textureLod(earthDemTex,texel/size,0.).rg;
+  return vec3(land.x,land.y+seaLevel,share);
+}
+
+/** Land at an ECEF direction. */
+struct GlobeLand{
+  float height;      // km
+  float water;       // level of the water that would cover it, km
+  float inland;      // mapped rivers and lakes, 0..1
+  float region;      // share taken from the region map
+};
+
+/** Ridges that stand in for the relief that the global map is too coarse to hold. */
+float globeRidgesKm(vec3 ecef,float elev){
   float mount=smoothstep(.18,1.8,elev);
   float r1=1.-abs(sphereNoise(ecef,26.)*2.-1.);
   float highFreqFade=1.-smoothstep(180.,600.,cameraAltitudeKm);
   float r2=highFreqFade>.01?1.-abs(sphereNoise(ecef,68.)*2.-1.):.5;
   float ridges=mix(r1*r1,r1*r1*.62+r2*r2*.38,highFreqFade);
   float peakAmp=mix(.95,.32,smoothstep(80.,400.,cameraAltitudeKm));
-  float detail=(ridges-.34)*mix(.04,peakAmp,mount);
-  return elev+detail*reliefScale*land*(1.-smoothstep(.45,.82,inlandWater));
+  return (ridges-.34)*mix(.04,peakAmp,mount)*reliefScale*smoothstep(-.05,.12,elev);
+}
+
+GlobeLand globeLand(vec3 ecef){
+  vec3 region=regionRelief(ecef);
+  if(region.z>=1.)return GlobeLand(region.x,region.y,earthMap(ecefToEarthUv(ecef)).y,1.);
+  vec2 dem=sampleGlobalDem(ecef);
+  float far=dem.x+globeRidgesKm(ecef,dem.x)*(1.-smoothstep(.45,.82,dem.y));
+  return GlobeLand(mix(far,region.x,region.z),mix(seaLevel,region.y,region.z),dem.y,region.z);
 }
 
 /** Higher-frequency ridge elevation used only for normal shading (3 taps per pixel instead of inside the raymarch). */
 float globeShadedElevationKm(vec3 ecef){
-  float inlandWater;
-  float elev=globeElevationKm(ecef,inlandWater);
-  float midFade=1.-smoothstep(100.,350.,cameraAltitudeKm);
+  GlobeLand ground=globeLand(ecef);
+  float elev=ground.height;
+  float inlandWater=ground.inland;
+  float midFade=(1.-smoothstep(100.,350.,cameraAltitudeKm))*(1.-ground.region);
   float land=smoothstep(-.05,.12,elev)*(1.-smoothstep(.45,.82,inlandWater));
   if(midFade>.01&&land>.01){
     float mount=smoothstep(.18,1.8,elev);
@@ -112,8 +120,9 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
   vec3 v=p-center;
   vec3 uLocal=normalize(v);
   vec3 ecef=localDirToEcef(uLocal);
-  float inlandWater;
-  float elevKm=globeElevationKm(ecef,inlandWater);
+  GlobeLand ground=globeLand(ecef);
+  float inlandWater=ground.inland;
+  float elevKm=ground.height;
   float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
   float lonDeg=atan(ecef.z,ecef.x)*(180./PI);
   float absLat=abs(latDeg);
@@ -133,14 +142,13 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
     cloudVis*=mix(1.,textureLod(shadowTex,p.xz/tileSize,0.).r,relief);
   }
 
-  // Treat below-sea-level mapped lakes or open ocean cleanly using global seaLevel.
-  float level=seaLevel;
-  float fresh=0.;
+  float level=ground.water;
+  float fresh=smoothstep(.002,.02,level-seaLevel);
   if(relief>0.){
-    level=mix(seaLevel,waterAt(p.xz),relief);
-    fresh=relief*max(1.-isOcean,textureLod(flowTex,p.xz/tileSize,0.).b);
+    level=mix(level,waterAt(p.xz),relief);
+    fresh=mix(fresh,max(1.-isOcean,textureLod(flowTex,p.xz/tileSize,0.).b),relief);
   }
-  bool isSea=elevKm<=level&&(inlandWater<.45||relief>.5);
+  bool isSea=elevKm<=level&&(inlandWater<.45||max(relief,ground.region)>.5);
   vec3 surfaceColor;
   if(isSea){
     surfaceColor=distantWater(uLocal,rd,max(level-elevKm,.001),cloudVis,sunLit,ambient,orbitalShare,fresh);
@@ -166,6 +174,14 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
     vec3 boreal=vec3(.036,.060,.034);
     vec3 veg=mix(boreal,mix(temperate,rainforest,1.-smoothstep(8.,26.,absLat)),lushLat);
     veg*=.78+.44*micro;
+    if(nearGlobe>.01){
+      // Close to the ground the mosaic splits into the turf, crops and woods that the local patch will show.
+      float parcels=sphereNoise(ecef,2100.)*.4+sphereNoise(ecef,5200.)*.6;
+      float farmed=1.-smoothstep(treeLine*.42,treeLine*.82,elevKm-level);
+      vec3 turf=mix(vec3(.024,.050,.018),vec3(.050,.082,.028),smoothstep(.50,.68,parcels));
+      turf=mix(turf,vec3(.130,.126,.056),smoothstep(.67,.75,parcels)*farmed);
+      veg=mix(veg,turf,nearGlobe*.85*smoothstep(8.,26.,absLat));
+    }
     // Greenery slider controls vegetation across its full 0..2 range (0 = bare soil/rock, 1 = natural, 2 = lush).
     float vegAmount=sat(greenerySetting)*mix(1.,1.25,sat(greenerySetting-1.));
     vec3 bareSoil=vec3(.14,.12,.085)*(.82+.36*micro);
@@ -175,8 +191,10 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
 
     // Mountain bare rock at steep slopes and high elevations.
     vec3 rockCol=vec3(.20,.19,.17)*rockTint*(.8+.4*micro);
-    float slopeRock=1.-smoothstep(.70,.92,dot(n,uLocal));
-    float rockShare=sat(max(smoothstep(1.2,2.6,elevKm),slopeRock*.9));
+    vec2 rockSlope=mix(vec2(.70,.92),vec2(.66,.86),nearGlobe);
+    vec2 rockElevation=mix(vec2(1.2,2.6),treeLine+vec2(-.05,.75),nearGlobe);
+    float slopeRock=1.-smoothstep(rockSlope.x,rockSlope.y,dot(n,uLocal));
+    float rockShare=sat(max(smoothstep(rockElevation.x,rockElevation.y,elevKm),slopeRock*.9));
     landAlbedo=mix(landAlbedo,rockCol,rockShare);
 
     // Seasonal snow & permanent glaciers matching local snowLine near ground and planetary snow bands in orbit.
@@ -196,7 +214,7 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
     float skyOcc=.65+.35*sat(dot(n,uLocal));
     vec3 groundShade=landAlbedo*(sunLit*ndl*cloudVis+ambient*skyOcc);
     // Sub-pixel channels contribute by area, fading into the mapped coverage.
-    float lakeMask=smoothstep(.72,.92,inlandWater);
+    float lakeMask=smoothstep(.72,.92,inlandWater)*(1.-ground.region);
     float riverMask=smoothstep(.42,.72,inlandWater)*(1.-lakeMask)*smoothstep(30.,350.,cameraAltitudeKm);
     float mapped=sat(lakeMask+riverMask*.25*sqrt(dischargeScale));
     float path=.06;
@@ -223,9 +241,8 @@ vec3 shadeLocalGlobeHit(vec3 p,vec3 rd,float tHit){
 float globeSurfaceHeight(vec3 p,float radius){
   float local=localReliefShare(p.xz);
   if(local==1.)return max(baseHeight(p.xz),waterAt(p.xz));
-  float water;
-  float e=globeElevationKm(localDirToEcef((p-EARTH_CENTER)/radius),water);
-  float height=water>=.45?e:max(e,seaLevel);
+  GlobeLand ground=globeLand(localDirToEcef((p-EARTH_CENTER)/radius));
+  float height=ground.region<.5&&ground.inland>=.45?ground.height:max(ground.height,ground.water);
   if(local>0.)height=mix(height,max(baseHeight(p.xz),waterAt(p.xz)),local);
   return height;
 }

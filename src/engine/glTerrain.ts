@@ -33,7 +33,6 @@ export interface GlTerrainConfig {
   readonly deviceClass: DeviceClass;
   readonly programs: TerrainPrograms;
   readonly earthDemTexture: WebGLTexture;
-  readonly noiseVolume: WebGLTexture;
 }
 
 /** WebGL 2 terrain textures; frees all transient and persistent GPU resources on disposal. */
@@ -97,7 +96,6 @@ export class GlTerrainTextures implements TerrainTextures {
     this.heightfield = new HeightfieldBake(gl, {
       programs: config.programs,
       earthDemTexture: config.earthDemTexture,
-      noiseVolume: config.noiseVolume,
       heightmapSize: size,
       deviceClass: config.deviceClass,
     });

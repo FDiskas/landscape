@@ -1,3 +1,4 @@
+import { ORBITAL_SKIP_BAKE_KM } from "./bakeLayout";
 import type { CameraState } from "./camera";
 import type { ResolvedScene } from "./settings";
 
@@ -17,4 +18,11 @@ export interface Frame {
   /** Seconds of animation played: the clouds drift with it. */
   readonly time: number;
   readonly viewAspect?: number;
+  /** How far (0..1) the baked patch of terrain shows in the place of the map of the region; 1 when left out. */
+  readonly patchShare?: number;
+}
+
+/** Whether a frame shows the baked patch of terrain: not from high up, nor while the view is between two patches. */
+export function showsPatch({ camera, patchShare = 1 }: Frame): boolean {
+  return camera.altitude < ORBITAL_SKIP_BAKE_KM && patchShare > 0;
 }

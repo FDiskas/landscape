@@ -1,5 +1,6 @@
 import type { CrownModel } from "../catalog";
 import { ACCUMULATION_CODEC, COMMON, CUBIC_SAMPLE } from "./common";
+import { EARTH_MAP } from "./earthMap";
 import { UNIFORMS } from "./trace/uniforms";
 import { LAND_CONSTANTS } from "./trace/landConstants";
 import { AIR_CONSTANTS } from "./trace/airConstants";
@@ -37,7 +38,7 @@ const SHARED = [
 ].join("");
 export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
 export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + BAKE_TREE_GRID;
-const ATMOSPHERE = [WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
+const ATMOSPHERE = [EARTH_MAP, WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
 
 /**

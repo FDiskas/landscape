@@ -224,3 +224,13 @@ describe("fog values from a shared link", () => {
     expect(huge.fog).toBe(3);
   });
 });
+
+test("the shape key belongs to the planet, not to the place or the light", () => {
+  const settings = defaultSettings();
+  const { shapeKey, terrainKey } = resolveScene(settings);
+  const elsewhere = resolveScene(settings, { ...resolveScene(settings).earth, latDeg: 10, lonDeg: 10 });
+  expect(elsewhere.shapeKey).toBe(shapeKey);
+  expect(elsewhere.terrainKey).not.toBe(terrainKey);
+  expect(resolveScene({ ...settings, elevation: settings.elevation + 5 }).shapeKey).toBe(shapeKey);
+  expect(resolveScene({ ...settings, seed: settings.seed + 1 }).shapeKey).not.toBe(shapeKey);
+});

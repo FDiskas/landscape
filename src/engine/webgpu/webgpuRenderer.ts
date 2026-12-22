@@ -1,8 +1,7 @@
-import { ORBITAL_SKIP_BAKE_KM } from "../bakeLayout";
 import { detectDeviceClass, isHeadsetBrowser, readDebugFlags, type DeviceClass, type GpuCapabilities } from "../capabilities";
 import type { CrownModel } from "../catalog";
 import type { EarthDem } from "../earthDem";
-import type { Frame } from "../frame";
+import { showsPatch, type Frame } from "../frame";
 import {
   cameraUniforms,
   environmentUniforms,
@@ -22,12 +21,14 @@ import { BLUE_NOISE_BASE64, BLUE_NOISE_SIZE } from "../shaders/blueNoiseTable";
 import { FINISH } from "../shaders/finish";
 import { traceShaderWithStats } from "../shaders/trace";
 import { StarMapLoader } from "../starMap";
+import { earthTextureRows, regionMapSize, RegionRelief } from "../regionRelief";
 import { TerrainBake } from "../terrainBake";
 import { TREE_ATLAS_TILES, treeAtlasDimensions, type TreeAtlasDimensions } from "../treeAtlas";
 import { createBakePasses, type BakePasses } from "./bakePasses";
 import { FullscreenPass, type PassInputs } from "./fullscreenPass";
 import { GpuDevice } from "./gpuDevice";
 import { ACCUMULATION_FORMAT, DISPLAY_FORMAT, GLOW_LOD_SHIFT, GpuImageTarget, STATS_FORMAT, type GpuImageTargetOptions } from "./gpuImageTarget";
+import { GpuRegionTextures } from "./gpuRegionTextures";
 import { GpuStarCubes } from "./gpuStarCubes";
 import { GpuTerrainTextures } from "./gpuTerrain";
 import { GpuTexture } from "./gpuTexture";
@@ -59,16 +60,16 @@ function uploadBlueNoise(gpu: GpuDevice): GpuTexture {
   return texture;
 }
 
-function uploadEarthDem(gpu: GpuDevice, dem: EarthDem): GpuTexture {
+function uploadEarthDem(gpu: GpuDevice, dem: EarthDem, rows: number): GpuTexture {
   const texture = new GpuTexture(gpu, {
     label: "Earth elevation",
     format: "rg32float",
     width: dem.width,
-    height: dem.height,
+    height: rows,
     wrapX: "repeat",
     usage: GPUTextureUsage.COPY_DST,
   });
-  texture.write(gpu, dem.gpuData);
+  texture.write(gpu, dem.gpuData, { rows: dem.height });
   return texture;
 }
 
@@ -98,6 +99,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   private readonly treeTiles: TreeAtlasDimensions;
   private readonly blueNoise: GpuTexture;
   private readonly earthDemTexture: GpuTexture;
+  private readonly region: RegionRelief;
   private readonly waves: GpuWavePatch;
   private readonly treeGrid: GpuTreeGrid;
   private readonly cloudShadow: GpuCloudShadow;
@@ -162,13 +164,21 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     });
 
     this.blueNoise = uploadBlueNoise(gpu);
-    this.earthDemTexture = uploadEarthDem(gpu, earthDem);
+    this.earthDemTexture = uploadEarthDem(gpu, earthDem, earthTextureRows(earthDem.height, deviceClass));
+    this.region = new RegionRelief(
+      new GpuRegionTextures(gpu, {
+        terrain: this.passes.terrain,
+        earthTexture: this.earthDemTexture,
+        earthRows: earthDem.height,
+        size: regionMapSize(deviceClass),
+      }),
+      deviceClass,
+    );
     this.terrainTextures = new GpuTerrainTextures(gpu, {
       deviceClass,
       passes: this.passes,
       copier: this.copier,
       earthDem: this.earthDemTexture,
-      noiseVolume: this.noise,
     });
     this.terrain = new TerrainBake(this.terrainTextures);
     this.waves = new GpuWavePatch(gpu, this.passes.waves, deviceClass);
@@ -214,6 +224,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     this.disposed = true;
     this.terrain.dispose();
     this.starMap.dispose();
+    this.region.dispose();
     this.liveView.release();
     this.waves.dispose();
     this.treeGrid.dispose();
@@ -234,8 +245,11 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       this.treeBake.step(slices);
       return false;
     }
-    const passes = [trace, this.finish, ...Object.values(this.passes)];
-    return passes.every((pass) => pass.isReady) && this.starCubes.isReady && this.liveView.isReady;
+    return this.canPrepare && trace.isReady && this.finish.isReady && this.starCubes.isReady && this.liveView.isReady;
+  }
+
+  get canPrepare(): boolean {
+    return Object.values(this.passes).every((pass) => pass.isReady);
   }
 
   private trace(crowns: CrownModel): FullscreenPass {
@@ -287,7 +301,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   }
 
   accumulate(target: GpuImageTarget, frame: Frame, options: AccumulateOptions): void {
-    if (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.prepare(frame.scene)) {
+    if (showsPatch(frame) && !this.prepare(frame.scene)) {
       throw new Error("Terrain bake is still in progress");
     }
     const { samples } = target;
@@ -313,7 +327,10 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   /** Brings the patches around the camera up to date and gathers everything the camera pass reads. */
   private sceneInputs(frame: Frame, target: GpuImageTarget, options: AccumulateOptions): PassInputs {
     const environment: PassInputs = {
-      uniforms: environmentUniforms(frame, this.terrain.peakHeight),
+      uniforms: {
+        ...environmentUniforms(frame, this.terrain.peakHeight),
+        ...(options.live ? this.region.advance(frame) : this.region.complete(frame)),
+      },
       textures: { ...this.terrainTextures.inputs, noiseTex: this.noise, earthDemTex: this.earthDemTexture },
     };
     const waterDetail = this.waterDetailFor(options);

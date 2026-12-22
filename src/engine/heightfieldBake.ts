@@ -46,7 +46,6 @@ export interface HeightfieldPrograms {
 export interface HeightfieldBakeConfig {
   readonly programs: HeightfieldPrograms;
   readonly earthDemTexture: WebGLTexture;
-  readonly noiseVolume: WebGLTexture;
   readonly heightmapSize: number;
   readonly deviceClass: DeviceClass;
 }
@@ -78,7 +77,6 @@ interface ActiveBake {
 export class HeightfieldBake {
   private readonly programs: HeightfieldPrograms;
   private readonly earthDemTexture: WebGLTexture;
-  private readonly noiseVolume: WebGLTexture;
   private readonly heightmapSize: number;
   private readonly erosionSize: number;
   private readonly budget: ReliefBudget;
@@ -90,7 +88,6 @@ export class HeightfieldBake {
   ) {
     this.programs = config.programs;
     this.earthDemTexture = config.earthDemTexture;
-    this.noiseVolume = config.noiseVolume;
     this.heightmapSize = config.heightmapSize;
     this.erosionSize = config.heightmapSize / EROSION_FACTOR;
     this.budget = reliefBudget(config.deviceClass);
@@ -158,14 +155,13 @@ export class HeightfieldBake {
   private stepSource(job: ActiveBake): void {
     const gl = this.gl;
     bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
-    bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
     this.programs.terrain.use({
       ...job.terrain,
       earthDemTex: UNIT.earthDem,
-      noiseTex: UNIT.noise,
       texSize: [this.heightmapSize, this.heightmapSize],
       tileSize: TILE_KM,
       noiseTileSize: NOISE_TILE_KM,
+      regional: 0,
     });
     drawStripSlice(
       gl,

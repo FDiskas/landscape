@@ -1,7 +1,7 @@
-import { cloudShadowMapSize, ORBITAL_SKIP_BAKE_KM } from "../bakeLayout";
+import { cloudShadowMapSize } from "../bakeLayout";
 import type { DeviceClass } from "../capabilities";
 import { CLOUD_SHADOW_STRIP_ROWS, needsCloudShadow } from "../cloudShadowMap";
-import type { Frame } from "../frame";
+import { showsPatch, type Frame } from "../frame";
 import type { UniformValues } from "../gl";
 import { showsTrees, TREE_GRID_SIZE, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
 import { WAVE_CASCADES, WAVE_STRIP_ROWS, waveGrid, WaveSchedule, type WaveGrid } from "../wavePatch";
@@ -49,7 +49,7 @@ export class GpuWavePatch {
     const { centre, visible, layers } = this.schedule.next(frame, detail);
     const uniforms: UniformValues = { waveCentre: centre };
     if (!visible) {
-      if (frame.camera.altitude >= ORBITAL_SKIP_BAKE_KM) this.release();
+      if (!showsPatch(frame)) this.release();
       return { uniforms, textures: { waveTex: this.cascades ?? this.placeholder } };
     }
     const { width, spacingKm } = this.grid;
@@ -111,7 +111,7 @@ export class GpuTreeGrid {
     const treeOrigin = treeGridOrigin(camera.x, camera.z);
     const uniforms: UniformValues = { treeOrigin, fjordPreset: scene.terrain.fjordPreset ?? 0 };
     if (!showsTrees(frame, hasLandAboveWater)) {
-      if (camera.altitude >= ORBITAL_SKIP_BAKE_KM || !hasLandAboveWater) this.release();
+      if (!showsPatch(frame) || !hasLandAboveWater) this.release();
       return { uniforms, textures: { treeGridTex: this.placeholder } };
     }
     const window = (this.window ??= this.createWindow(TREE_GRID_SIZE));

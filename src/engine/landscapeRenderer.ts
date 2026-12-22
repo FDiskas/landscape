@@ -75,6 +75,8 @@ export interface LandscapeRenderer {
   onContextLost: (() => void) | null;
 
   isReady(scene: ResolvedScene): boolean;
+  /** Whether `prepare` can work already; terrain needs fewer shaders than a picture. */
+  readonly canPrepare: boolean;
   hasTerrain(scene: ResolvedScene): boolean;
   prepare(scene: ResolvedScene, purpose?: "preview"): boolean;
   groundHeight(x: number, z: number): number;

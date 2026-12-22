@@ -71,13 +71,14 @@ export class GpuTexture {
     return this.texture.createView({ dimension: "3d", baseMipLevel: level, mipLevelCount: 1 });
   }
 
-  write(gpu: GpuDevice, data: Float32Array | Uint8Array, layers = 1): void {
-    const bytesPerRow = data.byteLength / (this.height * layers);
+  /** Uploads whole layers, or only the first rows of them. */
+  write(gpu: GpuDevice, data: Float32Array | Uint8Array, { layers = 1, rows = this.height }: { readonly layers?: number; readonly rows?: number } = {}): void {
+    const bytesPerRow = data.byteLength / (rows * layers);
     gpu.device.queue.writeTexture(
       { texture: this.texture },
       data as Float32Array<ArrayBuffer>,
-      { bytesPerRow, rowsPerImage: this.height },
-      [this.width, this.height, layers],
+      { bytesPerRow, rowsPerImage: rows },
+      [this.width, rows, layers],
     );
   }
 

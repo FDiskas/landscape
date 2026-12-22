@@ -1,6 +1,6 @@
-import { ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
+import { UNIT } from "./bakeLayout";
 import type { ResolvedScene } from "./settings";
-import type { Frame } from "./frame";
+import { showsPatch, type Frame } from "./frame";
 import {
   bindTexture,
   createFramebuffer,
@@ -37,8 +37,8 @@ export function treeGridKey(scene: ResolvedScene, origin: readonly number[], env
 }
 
 /** Whether the frame can show single trees, so it needs the tree window. */
-export function showsTrees({ scene, camera }: Frame, hasLandAboveWater: boolean): boolean {
-  return Boolean(scene.shading.forest) && hasLandAboveWater && camera.altitude < ORBITAL_SKIP_BAKE_KM;
+export function showsTrees(frame: Frame, hasLandAboveWater: boolean): boolean {
+  return Boolean(frame.scene.shading.forest) && hasLandAboveWater && showsPatch(frame);
 }
 
 /** Lazily allocates the RGBA32F tree window only when land with forest is visible, keeping ocean and orbital scenes lean. */
@@ -58,7 +58,7 @@ export class TreeGrid {
     const treeOrigin = treeGridOrigin(camera.x, camera.z);
     const uniforms = { treeOrigin, treeGridTex: UNIT.treeGrid, fjordPreset: scene.terrain.fjordPreset ?? 0 };
     if (!showsTrees(frame, hasLandAboveWater)) {
-      if (camera.altitude >= ORBITAL_SKIP_BAKE_KM || !hasLandAboveWater) this.releaseFull();
+      if (!showsPatch(frame) || !hasLandAboveWater) this.releaseFull();
       bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, this.placeholder);
       return uniforms;
     }

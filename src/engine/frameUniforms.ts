@@ -69,6 +69,7 @@ export function environmentUniforms(frame: Frame, peakHeightKm: number) {
     cloudOriginFrac: worldTileOrigin(enu, NOISE_TILE_KM).frac,
     tileSize: TILE_KM,
     maxHeight: peakHeightKm,
+    patchShare: frame.patchShare ?? 1,
   };
 }
 

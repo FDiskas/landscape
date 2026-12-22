@@ -9,6 +9,11 @@ uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform vec3 earthEast, earthUp, earthNorth;
+// The map of the land around the view: its axes in space, its edge in texels, and whether it is there.
+uniform vec3 regionEast, regionUp, regionNorth;
+uniform float regionTexels, regionReady;
+// How far the baked patch shows in the place of that map.
+uniform float patchShare;
 uniform vec3 cloudOriginFrac, cloudSeed;
 uniform vec3 celestialEast, celestialUp, celestialNorth;
 uniform float tanHalfFov, cameraAltitudeKm;

@@ -1,5 +1,6 @@
 import type { CameraBasis } from "../camera";
 import type { Frame } from "../frame";
+import { basisInPatch, isNearPatch, patchOrigin } from "../patchFrame";
 import { HANDOVER, HANDOVER_SAMPLES, TEMPORAL } from "../shaders/temporal";
 import { FullscreenPass } from "./fullscreenPass";
 import type { GpuDevice } from "./gpuDevice";
@@ -18,9 +19,12 @@ interface Picture {
   readonly track: GpuTexture;
 }
 
-/** What must stay the same for the earlier picture to show the same place. */
-function placeOf({ scene, camera }: Frame): string {
-  return `${scene.terrainKey}|${camera.lat}|${camera.lon}`;
+/** Whether both frames show the same land, be it from two patches of it. */
+function showSameLand(frame: Frame, before: Frame): boolean {
+  if (frame.scene.terrainKey === before.scene.terrainKey) return true;
+  const step = { from: patchOrigin(before), to: patchOrigin(frame) };
+  const isAnotherPatch = step.from.latDeg !== step.to.latDeg || step.from.lonDeg !== step.to.lonDeg;
+  return isAnotherPatch && frame.scene.shapeKey === before.scene.shapeKey && isNearPatch(step);
 }
 
 function cameraOf(basis: CameraBasis): string {
@@ -34,7 +38,6 @@ export class LiveView {
   private pictures: readonly [Picture, Picture] | null = null;
   private mixed: GpuTexture | null = null;
   private frames = 0;
-  private place = "";
   private basis: CameraBasis | null = null;
   private drawnAt = 0;
   private frame: Frame | null = null;
@@ -61,9 +64,9 @@ export class LiveView {
   ): GpuTexture {
     const { traced, basis, canvas } = view;
     const [next, past] = this.picturesFor(canvas);
-    const place = placeOf(frame);
-    const follows = this.basis !== null && place === this.place && performance.now() - this.drawnAt < LONGEST_GAP_MS;
-    const before = this.basis ?? basis;
+    const follows = this.frame !== null && showSameLand(frame, this.frame) && performance.now() - this.drawnAt < LONGEST_GAP_MS;
+    const before =
+      follows && this.basis && this.frame ? basisInPatch(this.basis, { from: patchOrigin(this.frame), to: patchOrigin(frame) }) : basis;
     this.temporal.draw(
       encoder,
       {
@@ -88,7 +91,6 @@ export class LiveView {
       { views: [next.light.levelView(0), next.track.levelView(0)] },
     );
     this.basis = basis;
-    this.place = place;
     this.frame = frame;
     this.drawnAt = performance.now();
     this.frames += 1;
@@ -118,11 +120,12 @@ export class LiveView {
     this.pictures = null;
     this.mixed = null;
     this.basis = null;
+    this.frame = null;
   }
 
   /** Whether the picture already is of this frame: the same scene at the same time from the same camera. */
-  private shows({ scene, time }: Frame, basis: CameraBasis): boolean {
-    return this.frame?.scene === scene && this.frame.time === time && this.basis !== null && cameraOf(this.basis) === cameraOf(basis);
+  private shows({ scene, time, patchShare }: Frame, basis: CameraBasis): boolean {
+    return this.frame?.scene === scene && this.frame.time === time && this.frame.patchShare === patchShare && this.basis !== null && cameraOf(this.basis) === cameraOf(basis);
   }
 
   private picturesFor(canvas: HTMLCanvasElement): readonly [Picture, Picture] {
