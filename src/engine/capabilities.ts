@@ -4,6 +4,16 @@
  * Every format the renderer relies on is tried once at start-up on a tiny texture.
  */
 
+import { GpuAllocationError, GpuContextLostError } from "./gl";
+
+/** The browser or GPU genuinely lacks a required WebGL 2 feature (not a transient reset or memory error). */
+export class GpuCapabilityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GpuCapabilityError";
+  }
+}
+
 /** How the running image average (the accumulation pair) is stored. */
 export type AccumulationFormat = "rgba16f" | "rgba32f" | "rgba8";
 
@@ -118,6 +128,7 @@ export function describeFramebufferStatus(status: number): string {
 
 /** Draws into a small mipmapped texture of this format and checks that it holds light brighter than white. */
 function probeFormat(gl: WebGL2RenderingContext, format: string, internalFormat: number): FormatProbe {
+  if (gl.isContextLost()) throw new GpuContextLostError();
   const texture = gl.createTexture();
   const framebuffer = gl.createFramebuffer();
   const levels = 1 + Math.log2(PROBE_EDGE);
@@ -125,25 +136,43 @@ function probeFormat(gl: WebGL2RenderingContext, format: string, internalFormat:
   let storedRadiance: number | null = null;
   const outcome = (failure: string | null): FormatProbe => ({ format, passed: failure === null, failure, framebufferStatus, storedRadiance });
   try {
+    if (!texture || !framebuffer) {
+      if (gl.isContextLost()) throw new GpuContextLostError();
+      throw new GpuAllocationError(0, gl.getError());
+    }
     gl.bindTexture(gl.TEXTURE_2D, texture);
     while (gl.getError() !== gl.NO_ERROR);
     gl.texStorage2D(gl.TEXTURE_2D, levels, internalFormat, PROBE_EDGE, PROBE_EDGE);
-    if (gl.getError() !== gl.NO_ERROR) return outcome("the texture could not be allocated");
+    const allocErr = gl.getError();
+    if (allocErr !== gl.NO_ERROR) {
+      if (gl.isContextLost() || allocErr === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
+      if (allocErr === gl.OUT_OF_MEMORY) throw new GpuAllocationError(0, allocErr);
+      return outcome("the texture could not be allocated");
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     framebufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (gl.isContextLost()) throw new GpuContextLostError();
     if (framebufferStatus !== gl.FRAMEBUFFER_COMPLETE) return outcome("the framebuffer is incomplete");
     gl.clearColor(PROBE_RADIANCE, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.generateMipmap(gl.TEXTURE_2D);
-    if (gl.getError() !== gl.NO_ERROR) return outcome("mipmaps cannot be generated");
+    const mipErr = gl.getError();
+    if (mipErr !== gl.NO_ERROR) {
+      if (gl.isContextLost() || mipErr === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
+      if (mipErr === gl.OUT_OF_MEMORY) throw new GpuAllocationError(0, mipErr);
+      return outcome("mipmaps cannot be generated");
+    }
     storedRadiance = storedRadianceOf(gl);
+    if (gl.isContextLost()) throw new GpuContextLostError();
     const stored = storedRadiance ?? PROBE_RADIANCE;
     return outcome(stored >= PROBE_RADIANCE * MIN_STORED_SHARE ? null : "the target clamps light to display white");
   } finally {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(framebuffer);
-    gl.deleteTexture(texture);
+    if (!gl.isContextLost()) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (texture) gl.deleteTexture(texture);
+    }
   }
 }
 
@@ -156,13 +185,18 @@ function storedRadianceOf(gl: WebGL2RenderingContext): number | null {
 
 /** Probes the two formats the terrain bake needs; throws a plain-words error when either fails. */
 function probeBakeFormats(gl: WebGL2RenderingContext): FormatProbe[] {
+  if (gl.isContextLost()) throw new GpuContextLostError();
   if (!gl.getExtension("OES_texture_float_linear")) {
-    throw new Error("This device's graphics chip cannot smooth 32-bit float textures (missing OES_texture_float_linear), which the terrain needs. Try another browser or device, or turn on hardware acceleration.");
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    throw new GpuCapabilityError(
+      "This device's graphics chip cannot smooth 32-bit float textures (missing OES_texture_float_linear), which the terrain needs. Try another browser or device, or turn on hardware acceleration.",
+    );
   }
   const probes = [probeFormat(gl, "RG32F", gl.RG32F), probeFormat(gl, "RGBA32F", gl.RGBA32F)];
   const broken = probes.filter((probe) => !probe.passed).map((probe) => probe.format);
   if (broken.length > 0) {
-    throw new Error(
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    throw new GpuCapabilityError(
       `This device's graphics chip cannot draw into ${broken.join(" and ")} textures, which the terrain needs (checked by drawing into one). Try another browser or device, or turn on hardware acceleration.`,
     );
   }

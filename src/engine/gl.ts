@@ -6,6 +6,8 @@ export interface ShaderProgram {
   isReady(): boolean;
   /** Waits for the link if it is still running, then binds the program with these values. */
   use(values: UniformValues): void;
+  /** Frees the underlying WebGL program and any unlinked shaders. */
+  dispose(): void;
 }
 
 const GLSL_HEADER = "#version 300 es\n";
@@ -89,16 +91,27 @@ export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string
   gl.linkProgram(program);
 
   let uniforms: Uniform[] | null = null;
+  let shadersDeleted = false;
+  let disposed = false;
+
+  const deleteShaders = (): void => {
+    if (shadersDeleted) return;
+    shadersDeleted = true;
+    for (const shader of shaders) gl.deleteShader(shader);
+  };
+
   const linked = (): Uniform[] => {
     if (uniforms) return uniforms;
+    if (gl.isContextLost()) throw new GpuContextLostError();
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw buildError(gl, program, shaders, name);
-    for (const shader of shaders) gl.deleteShader(shader);
+    deleteShaders();
     uniforms = activeUniforms(gl, program);
     return uniforms;
   };
 
   return {
     isReady() {
+      if (gl.isContextLost()) throw new GpuContextLostError();
       if (!uniforms && parallel && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) return false;
       linked();
       return true;
@@ -112,11 +125,25 @@ export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string
         set(location, value);
       }
     },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      deleteShaders();
+      gl.deleteProgram(program);
+    },
   };
 }
 
 export function drawFullscreenTriangle(gl: WebGL2RenderingContext): void {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/** The browser reset or lost the WebGL 2 context; recoverable without masking WebGL 2 support. */
+export class GpuContextLostError extends Error {
+  constructor(message = "Graphics context was reset by the device. Restoring view…") {
+    super(message);
+    this.name = "GpuContextLostError";
+  }
 }
 
 /** The GPU refused to allocate or attach a render target, in practice because it ran out of memory. */
@@ -130,8 +157,13 @@ export class GpuAllocationError extends Error {
   }
 }
 
+const MAX_ERROR_DRAIN = 16;
+
 function discardPendingErrors(gl: WebGL2RenderingContext): void {
-  while (gl.getError() !== gl.NO_ERROR);
+  if (gl.isContextLost()) return;
+  for (let i = 0; i < MAX_ERROR_DRAIN; i++) {
+    if (gl.getError() === gl.NO_ERROR) break;
+  }
 }
 
 interface TextureOptions {
@@ -147,15 +179,18 @@ function mipLevelCount(width: number, height: number): number {
 }
 
 export function createTexture2D(gl: WebGL2RenderingContext, options: TextureOptions): WebGLTexture {
+  if (gl.isContextLost()) throw new GpuContextLostError();
   const texture = gl.createTexture();
+  if (!texture) throw gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, gl.getError());
   const wrap = options.repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
   const levels = options.mipmaps ? mipLevelCount(options.width, options.height) : 1;
   gl.bindTexture(gl.TEXTURE_2D, texture);
   discardPendingErrors(gl);
   gl.texStorage2D(gl.TEXTURE_2D, levels, options.internalFormat, options.width, options.height);
   const allocationError = gl.getError();
-  if (allocationError === gl.OUT_OF_MEMORY) {
+  if (allocationError !== gl.NO_ERROR) {
     gl.deleteTexture(texture);
+    if (gl.isContextLost() || allocationError === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
     throw new GpuAllocationError(0, allocationError);
   }
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, options.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
@@ -166,14 +201,18 @@ export function createTexture2D(gl: WebGL2RenderingContext, options: TextureOpti
 }
 
 export function createFramebuffer(gl: WebGL2RenderingContext, texture: WebGLTexture): WebGLFramebuffer {
+  if (gl.isContextLost()) throw new GpuContextLostError();
   const framebuffer = gl.createFramebuffer();
+  if (!framebuffer) throw gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, gl.getError());
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
   const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   if (status !== gl.FRAMEBUFFER_COMPLETE) {
     gl.deleteFramebuffer(framebuffer);
-    throw new GpuAllocationError(status, gl.getError());
+    const glError = gl.getError();
+    if (gl.isContextLost() || glError === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
+    throw new GpuAllocationError(status, glError);
   }
   return framebuffer;
 }
@@ -202,13 +241,37 @@ export function deleteRenderTexture(gl: WebGL2RenderingContext, target: RenderTe
 
 const BAKE_STRIP_ROWS = 256;
 
+export interface StripTarget {
+  readonly framebuffer: WebGLFramebuffer;
+  readonly size: number;
+  readonly stripRows?: number;
+}
+
+/** Draws a single horizontal strip range of a square target, flushing so the GPU never stalls. */
+export function drawStripSlice(
+  gl: WebGL2RenderingContext,
+  target: StripTarget,
+  range: { readonly startRow: number; readonly rowCount: number },
+): void {
+  const height = Math.min(range.rowCount, target.size - range.startRow);
+  if (height <= 0) return;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+  gl.viewport(0, 0, target.size, target.size);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(0, range.startRow, target.size, height);
+  drawFullscreenTriangle(gl);
+  gl.flush();
+  gl.disable(gl.SCISSOR_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
 /** Draws the bound program over a square target in horizontal strips, so no single draw stalls the GPU. */
-export function drawInStrips(gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer, size: number): void {
+export function drawInStrips(gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer, size: number, stripRows = BAKE_STRIP_ROWS): void {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, size, size);
   gl.enable(gl.SCISSOR_TEST);
-  for (let y = 0; y < size; y += BAKE_STRIP_ROWS) {
-    gl.scissor(0, y, size, BAKE_STRIP_ROWS);
+  for (let y = 0; y < size; y += stripRows) {
+    gl.scissor(0, y, size, Math.min(stripRows, size - y));
     drawFullscreenTriangle(gl);
     gl.flush();
   }

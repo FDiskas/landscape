@@ -1,51 +1,96 @@
-import { UNIT } from "./bakeLayout";
+import { ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
+import type { DeviceClass } from "./capabilities";
 import type { Frame } from "./frame";
-import { bindTexture, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "./gl";
+import {
+  bindTexture,
+  drawInStrips,
+  GpuAllocationError,
+  GpuContextLostError,
+  type ShaderProgram,
+  type UniformValues,
+} from "./gl";
 
-// Each spacing divides the 6 m snap distance. Moving the window changes
-// which samples are resident, never their positions in the wave train.
-const SPACING_KM = [.003, .00075, .00025, .0000625] as const;
-const WIDTH = 1024;
+// Each spacing divides the 6 m snap distance so world spans stay fixed (3.072, 0.768, 0.256, 0.064 km).
+const DESKTOP_SPACING_KM = [0.003, 0.00075, 0.00025, 0.0000625] as const;
+const MOBILE_SPACING_KM = [0.006, 0.0015, 0.0005, 0.000125] as const;
+const DESKTOP_WIDTH = 1024;
+const MOBILE_WIDTH = 512;
+const WAVE_STRIP_ROWS = 128;
+const SNAP_KM = 0.006;
+
+function createWaveArray(gl: WebGL2RenderingContext, format: number, width: number): WebGLTexture {
+  if (gl.isContextLost()) throw new GpuContextLostError();
+  const texture = gl.createTexture();
+  if (!texture) throw gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, gl.getError());
+  bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, texture);
+  while (gl.getError() !== gl.NO_ERROR);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, format, width, width, DESKTOP_SPACING_KM.length);
+  const err = gl.getError();
+  if (err !== gl.NO_ERROR) {
+    gl.deleteTexture(texture);
+    throw gl.isContextLost() || err === gl.CONTEXT_LOST_WEBGL ? new GpuContextLostError() : new GpuAllocationError(0, err);
+  }
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return texture;
+}
 
 export class WavePatch {
-  private readonly texture: WebGLTexture;
-  private readonly framebuffer: WebGLFramebuffer;
+  private readonly placeholder: WebGLTexture;
+  private texture: WebGLTexture | null = null;
+  private framebuffer: WebGLFramebuffer | null = null;
+  private readonly width: number;
+  private readonly spacingKm: readonly number[];
   private previous?: Frame;
   private centre: readonly number[] = [];
   private layers = 0;
 
-  constructor(private readonly gl: WebGL2RenderingContext, private readonly program: ShaderProgram, surfaceFormat: number) {
-    const texture = gl.createTexture();
-    const framebuffer = gl.createFramebuffer();
-    if (!texture || !framebuffer) throw new Error("Cannot allocate wave surfaces");
-    this.texture = texture;
-    this.framebuffer = framebuffer;
-    bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, texture);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, surfaceFormat, WIDTH, WIDTH, SPACING_KM.length);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly program: ShaderProgram,
+    private readonly config: { readonly surfaceFormat: number; readonly deviceClass: DeviceClass },
+  ) {
+    this.width = config.deviceClass === "mobile" ? MOBILE_WIDTH : DESKTOP_WIDTH;
+    this.spacingKm = config.deviceClass === "mobile" ? MOBILE_SPACING_KM : DESKTOP_SPACING_KM;
+    this.placeholder = createWaveArray(gl, config.surfaceFormat, 1);
   }
 
   prepare(frame: Frame, environment: UniformValues, detail: number): UniformValues {
     const { camera, scene, time } = frame;
     const gl = this.gl;
-    const snap = (km: number) => Math.round(km / .006) * .006;
+    const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
     const waveCentre = [snap(camera.x), snap(camera.z)];
     const uniforms = { waveCentre, waveTex: UNIT.wave };
-    bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.texture);
-    if (camera.altitude >= .48) return uniforms;
-    const layers = camera.altitude >= .16 ? 2 : camera.altitude >= .06 || detail < .7 ? 3 : 4;
-    if (this.previous?.scene !== scene || this.previous.time !== time || this.layers < layers ||
-        camera.offsetX !== this.previous.camera.offsetX || camera.offsetZ !== this.previous.camera.offsetZ ||
-        waveCentre[0] !== this.centre[0] || waveCentre[1] !== this.centre[1]) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-      gl.viewport(0, 0, WIDTH, WIDTH);
+    if (camera.altitude >= 0.48) {
+      if (camera.altitude >= ORBITAL_SKIP_BAKE_KM) this.releaseFull();
+      bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.texture ?? this.placeholder);
+      return uniforms;
+    }
+    const target = this.ensureFull();
+    bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, target.texture);
+    const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : 4;
+    const dirty =
+      this.previous?.scene !== scene ||
+      this.previous.time !== time ||
+      this.layers < layers ||
+      camera.offsetX !== this.previous.camera.offsetX ||
+      camera.offsetZ !== this.previous.camera.offsetZ ||
+      waveCentre[0] !== this.centre[0] ||
+      waveCentre[1] !== this.centre[1];
+    if (dirty) {
       for (let layer = 0; layer < layers; layer++) {
-        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.texture, 0, layer);
-        this.program.use({ ...environment, waveCentre, resolution: [WIDTH, WIDTH], waveSpacing: SPACING_KM[layer]!, surfaceTex: UNIT.surface });
-        drawFullscreenTriangle(gl);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target.texture, 0, layer);
+        this.program.use({
+          ...environment,
+          waveCentre,
+          resolution: [this.width, this.width],
+          waveSpacing: this.spacingKm[layer]!,
+          surfaceTex: UNIT.surface,
+        });
+        drawInStrips(gl, target.framebuffer, this.width, WAVE_STRIP_ROWS);
       }
       this.layers = layers;
       this.previous = frame;
@@ -54,8 +99,38 @@ export class WavePatch {
     return uniforms;
   }
 
+  releaseFull(): void {
+    if (this.texture) {
+      this.gl.deleteTexture(this.texture);
+      this.texture = null;
+    }
+    if (this.framebuffer) {
+      this.gl.deleteFramebuffer(this.framebuffer);
+      this.framebuffer = null;
+    }
+    this.previous = undefined;
+    this.layers = 0;
+  }
+
   dispose(): void {
-    this.gl.deleteTexture(this.texture);
-    this.gl.deleteFramebuffer(this.framebuffer);
+    this.releaseFull();
+    this.gl.deleteTexture(this.placeholder);
+  }
+
+  private ensureFull(): { readonly texture: WebGLTexture; readonly framebuffer: WebGLFramebuffer } {
+    if (this.texture && this.framebuffer) {
+      return { texture: this.texture, framebuffer: this.framebuffer };
+    }
+    const texture = createWaveArray(this.gl, this.config.surfaceFormat, this.width);
+    const framebuffer = this.gl.createFramebuffer();
+    if (!framebuffer) {
+      this.gl.deleteTexture(texture);
+      throw this.gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, this.gl.getError());
+    }
+    this.texture = texture;
+    this.framebuffer = framebuffer;
+    this.previous = undefined;
+    this.layers = 0;
+    return { texture, framebuffer };
   }
 }

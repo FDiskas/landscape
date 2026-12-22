@@ -8,6 +8,7 @@
   --active: rgba(255, 255, 255, 0.94);
   --active-text: #12151c;
   --accent: #ffcf8a;
+  --warning: #ffb454;
   --radius: 18px;
   font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
@@ -45,6 +46,32 @@ button {
   position: relative;
   width: 100vw;
   height: 100dvh;
+}
+
+.poster-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.72);
+  pointer-events: none;
+}
+
+.tier-notice {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text);
 }
 
 .viewport {
@@ -133,7 +160,99 @@ button {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.top-right-menus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quality-menu {
+  position: relative;
+}
+
+.quality-toggle.capped {
+  border-color: rgba(255, 207, 138, 0.45);
+}
+
+.quality-toggle-text {
+  white-space: nowrap;
+}
+
+.quality-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: 304px;
+  padding: 12px 13px;
+  white-space: normal;
+  touch-action: pan-y;
+}
+
+.quality-title {
+  margin: 0 2px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.quality-choices {
+  padding: 3px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.quality-choices button {
+  flex: 1;
+  padding: 8px 6px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.quality-meta {
+  display: grid;
+  gap: 4px;
+  margin: 10px 2px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.quality-meta-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 8px;
+}
+
+.quality-meta-label {
+  opacity: 0.72;
+}
+
+.quality-meta-value {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.quality-fallback {
+  margin: 8px 2px 0;
+  color: var(--warning);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.quality-notice {
+  margin: 8px 2px 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .toolbar {
@@ -148,31 +267,40 @@ button {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
 }
 
-.gallery-toggle {
+.gallery-toggle,
+.quality-toggle {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px 8px 16px;
+  padding: 8px 12px 8px 14px;
   border-radius: 14px;
   font-weight: 560;
   transition: background 0.15s;
 }
 
 .gallery-toggle:hover,
-.gallery-toggle.active {
+.gallery-toggle.active,
+.quality-toggle:hover,
+.quality-toggle.active {
   background: var(--glass-strong);
 }
 
 .gallery-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
   display: grid;
   grid-template-columns: repeat(var(--columns, 1), 220px);
   gap: 8px;
   max-width: calc(100vw - 56px);
-  max-height: calc(100dvh - 190px);
+  max-height: calc(100dvh - 210px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   padding: 8px;
   contain: layout style;
 }
@@ -511,10 +639,18 @@ button {
   position: absolute;
   left: -2px;
   bottom: calc(100% + 18px);
+  z-index: 30;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   width: 520px;
+  max-width: calc(100vw - 24px);
+  max-height: min(62dvh, calc(100dvh - 210px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  white-space: normal;
   padding: 10px;
   contain: layout style;
 }
@@ -596,8 +732,12 @@ button {
 .adjust-panel {
   --dock-clearance: 116px;
   position: absolute;
+  z-index: 30;
   padding: 14px 16px 16px;
-  overflow: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   contain: layout style;
   transition: opacity 0.15s ease, background-color 0.15s ease;
 }
@@ -982,6 +1122,13 @@ button {
 
 .export-panel {
   width: 360px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 180px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  z-index: 30;
 }
 
 .resolution-list {
@@ -1191,9 +1338,9 @@ button {
 
 @media (max-width: 860px) {
   .topbar {
-    inset: 14px 14px auto;
+    inset: max(10px, env(safe-area-inset-top)) 10px auto;
     grid-template-columns: auto 1fr auto;
-    gap: 10px;
+    gap: 8px;
   }
 
   .brand span {
@@ -1207,24 +1354,37 @@ button {
   .dock-area {
     left: 10px;
     right: 10px;
-    bottom: max(10px, env(safe-area-inset-bottom));
+    bottom: max(8px, env(safe-area-inset-bottom));
     transform: none;
+    max-width: none;
   }
 
   .dock {
     align-self: stretch;
     padding: 6px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .dock .divider {
+    display: none;
   }
 
   .picker {
     position: static;
-    flex: 1 1 0;
+    flex: 1 1 calc(50% - 3px);
+    max-width: calc(50% - 3px);
     min-width: 0;
   }
 
   .picker-button {
     width: 100%;
-    gap: 10px;
+    min-height: 48px;
+    gap: 8px;
+  }
+
+  .picker-button .chevron {
+    display: none;
   }
 
   .picker-text {
@@ -1238,35 +1398,123 @@ button {
   }
 
   .picker-button .thumb {
-    width: 52px;
+    width: 48px;
+    height: 36px;
+    flex-shrink: 0;
+  }
+
+  .seed-group {
+    flex: 0.9 1 0;
+    min-width: 0;
+    justify-content: space-between;
+    height: 44px;
+    padding-right: 4px;
+    border-radius: 13px;
+    background: var(--hover);
+  }
+
+  .coords-group {
+    flex: 1.4 1 0;
+    min-width: 0;
+    height: 44px;
+    padding: 0 8px;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 13px;
+    background: var(--hover);
+  }
+
+  .coords-button {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
+  .coords-input {
+    width: 100%;
+  }
+
+  .seed {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .seed input {
+    width: 100%;
   }
 
   .dock-button {
-    flex: 1;
+    flex: 0.95 1 0;
     justify-content: center;
+    height: 44px;
+    padding: 0 10px;
+    background: var(--hover);
+  }
+
+  .dock-button.active {
+    background: var(--active);
+    color: var(--active-text);
   }
 
   .gallery-popover {
-    max-width: calc(100vw - 28px);
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 104px);
+    bottom: auto;
+    max-width: none;
+    width: auto;
+    max-height: calc(100dvh - 300px);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    z-index: 35;
+  }
+
+  .quality-popover {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 104px);
+    width: auto;
+    z-index: 35;
   }
 
   .picker-popover {
-    left: 0;
-    right: 0;
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: auto;
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 162px);
     width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 285px);
     grid-template-columns: 1fr;
+    z-index: 35;
   }
 
-  /* Bottom sheet: full width above the dock, sliders in two columns. */
+  .export-panel {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: auto;
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 186px);
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 306px);
+    z-index: 35;
+  }
+
   .adjust-panel {
-    --dock-clearance: 104px;
+    position: fixed;
     top: auto;
     right: 10px;
-    bottom: var(--dock-clearance);
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 186px);
     left: 10px;
     width: auto;
-    max-height: 46dvh;
+    max-height: calc(100dvh - 306px);
     padding: 12px 14px 14px;
+    z-index: 35;
   }
 
   .adjust-panel .adjust-controls {
@@ -1287,9 +1535,12 @@ button {
   .adjust-panel .adjust-tabs button {
     padding: 8px 1px;
   }
+
+  .tier-notice {
+    top: calc(max(10px, env(safe-area-inset-top)) + 102px);
+  }
 }
 
-/* Fingers need a taller grab area than a cursor. */
 /* Phone: the top bar drops the brand and fullscreen (unsupported on iPhone) so the rest fits. */
 @media (max-width: 640px) {
   .topbar {
@@ -1302,7 +1553,32 @@ button {
   }
 
   .modes button {
-    padding-inline: 12px;
+    padding: 8px 10px;
+  }
+
+  .toolbar {
+    padding: 4px;
+    gap: 1px;
+  }
+
+  .gallery-toggle,
+  .quality-toggle {
+    padding: 7px 10px 7px 12px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 520px) {
+  .gallery-popover {
+    grid-template-columns: 1fr;
+  }
+
+  .adjust-panel .adjust-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .export-card {
+    width: min(340px, calc(100vw - 24px));
   }
 }
 
@@ -1312,76 +1588,23 @@ button {
   }
 }
 
-/* Narrow screens: two rows. Pickers on top, seed and Adjust below, each a full-size tap target. */
-@media (max-width: 860px) {
-  .dock {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .dock .divider {
-    display: none;
-  }
-
-  .picker {
-    flex-basis: calc(50% - 3px);
-    max-width: calc(50% - 3px);
-  }
-
-  .picker-button .chevron {
-    display: none;
-  }
-
-  .seed-group {
-    flex: 1 1 0;
-    justify-content: space-between;
-    height: 44px;
-    padding-right: 4px;
-    border-radius: 13px;
-    background: var(--hover);
-  }
-
-  .coords-group {
-    flex: 1 1 0;
-    min-width: 0;
-    height: 44px;
-    justify-content: center;
-    border-radius: 13px;
-    background: var(--hover);
-  }
-
-  .seed {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .seed input {
-    width: 100%;
-  }
-
-  .dock-button {
-    height: 44px;
-    background: var(--hover);
-  }
-
-  .dock-button.active {
-    background: var(--active);
-    color: var(--active-text);
-  }
-
-  .adjust-panel {
-    --dock-clearance: 150px;
-  }
-}
-
 @media (pointer: coarse) {
   .seed input {
     font-size: 16px;
   }
 
   .icon-button {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 38px;
+    min-height: 38px;
+  }
+
+  .preset {
+    min-height: 58px;
+  }
+
+  .resolution {
+    min-height: 44px;
+    align-items: center;
   }
 
   .slider input {

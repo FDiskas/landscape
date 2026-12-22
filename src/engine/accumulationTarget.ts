@@ -4,6 +4,7 @@ import {
   createTexture2D,
   deleteRenderTexture,
   GpuAllocationError,
+  GpuContextLostError,
   type RenderTexture,
 } from "./gl";
 import { BLOCK_SIZE } from "./shaders/refinement";
@@ -13,7 +14,7 @@ export interface AccumulationTarget {
   readonly height: number;
   readonly textures: readonly [WebGLTexture, WebGLTexture];
   readonly framebuffers: readonly [WebGLFramebuffer, WebGLFramebuffer];
-  /** Reserved up front by `createStill`, so a long render cannot fail at its last step. */
+  /** Reserved up front by `createStill` / `createTileStill`, so a long render cannot fail at its last step. */
   readonly readback?: RenderTexture;
   readonly refinement?: RenderTexture;
   samples: number;
@@ -27,7 +28,7 @@ export class AccumulationTargets {
   ) {}
 
   createPreview(width: number, height: number): AccumulationTarget {
-    const target = this.create(width, height);
+    const target = this.create(width, height, true);
     if (this.capabilities.accumulation === "rgba8") return target;
     try {
       const texture = createTexture2D(this.gl, {
@@ -43,36 +44,81 @@ export class AccumulationTargets {
     }
   }
 
-  private create(width: number, height: number): AccumulationTarget {
+  /** Small mipmapped HDR pair used to provide global bloom and light shafts during tiled exports. */
+  createGuide(width: number, height: number): AccumulationTarget {
+    const target = this.create(width, height, true);
+    try {
+      this.commitMemory(target.framebuffers);
+      return target;
+    } catch (problem) {
+      this.dispose(target);
+      throw problem;
+    }
+  }
+
+  /**
+   * Bounded-memory tile target: non-mipmapped padded accumulation pair plus an
+   * exact-size RGBA8 readback target, reused across every tile of an export.
+   */
+  createTileStill(tileWidth: number, tileHeight: number, pad: number): AccumulationTarget {
+    const gl = this.gl;
+    if (this.capabilities.simulateStillMemoryFailure) throw new GpuAllocationError(0, gl.OUT_OF_MEMORY);
+    const paddedWidth = tileWidth + pad * 2;
+    const paddedHeight = tileHeight + pad * 2;
+    const target = this.create(paddedWidth, paddedHeight, false);
+    let still = target;
+    try {
+      const texture = createTexture2D(gl, { internalFormat: gl.RGBA8, width: tileWidth, height: tileHeight });
+      const readback = { texture, framebuffer: this.framebufferOrDispose(texture) };
+      still = { ...target, readback };
+      this.commitMemory([...target.framebuffers, readback.framebuffer]);
+      return still;
+    } catch (problem) {
+      this.dispose(still);
+      throw problem;
+    }
+  }
+
+  private create(width: number, height: number, mipmaps: boolean): AccumulationTarget {
     const gl = this.gl;
     const textures: WebGLTexture[] = [];
+    const framebuffers: WebGLFramebuffer[] = [];
     try {
       for (let index = 0; index < 2; index++) {
-        textures.push(createTexture2D(gl, { internalFormat: accumulationInternalFormat(gl, this.capabilities.accumulation), width, height, mipmaps: true }));
+        textures.push(
+          createTexture2D(gl, {
+            internalFormat: accumulationInternalFormat(gl, this.capabilities.accumulation),
+            width,
+            height,
+            mipmaps,
+          }),
+        );
       }
       const [first, second] = textures as [WebGLTexture, WebGLTexture];
+      framebuffers.push(createFramebuffer(gl, first));
+      framebuffers.push(createFramebuffer(gl, second));
       return {
         width,
         height,
         textures: [first, second],
-        framebuffers: [createFramebuffer(gl, first), createFramebuffer(gl, second)],
+        framebuffers: framebuffers as unknown as [WebGLFramebuffer, WebGLFramebuffer],
         samples: 0,
       };
     } catch (problem) {
+      for (const framebuffer of framebuffers) gl.deleteFramebuffer(framebuffer);
       for (const texture of textures) gl.deleteTexture(texture);
       throw problem;
     }
   }
 
   /**
-   * A target for a still: the accumulation pair plus the RGBA8 readback, each
-   * cleared once so the GPU commits its memory now. Throws `GpuAllocationError`
-   * when the device cannot hold them.
+   * A target for a small full-frame still (e.g. thumbnails): the accumulation pair
+   * plus the RGBA8 readback, each cleared once so the GPU commits its memory now.
    */
   createStill(width: number, height: number): AccumulationTarget {
     const gl = this.gl;
     if (this.capabilities.simulateStillMemoryFailure) throw new GpuAllocationError(0, gl.OUT_OF_MEMORY);
-    const target = this.create(width, height);
+    const target = this.create(width, height, true);
     let still = target;
     try {
       const texture = createTexture2D(gl, { internalFormat: gl.RGBA8, width, height });
@@ -105,12 +151,15 @@ export class AccumulationTargets {
   /** Some GPUs reserve texture memory lazily. Drawing to every target makes a shortfall show now. */
   private commitMemory(framebuffers: readonly WebGLFramebuffer[]): void {
     const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
     for (const framebuffer of framebuffers) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (gl.getError() === gl.OUT_OF_MEMORY) throw new GpuAllocationError(0, gl.OUT_OF_MEMORY);
+    const err = gl.getError();
+    if (gl.isContextLost() || err === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
+    if (err === gl.OUT_OF_MEMORY) throw new GpuAllocationError(0, err);
   }
 }

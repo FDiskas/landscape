@@ -4,7 +4,7 @@ uniform sampler2D heightTex, surfaceTex, shadowTex, valleyFloorTex, history, blu
 uniform sampler3D noiseTex, treeTex;
 uniform samplerCube starMapTex;
 uniform vec3 treeTileSize;
-uniform vec2 resolution, subpixel;
+uniform vec2 resolution, fullResolution, tileOrigin, subpixel;
 uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;

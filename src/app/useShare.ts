@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { encodeJpeg } from "./exportImage";
 import { writeViewState } from "./urlState";
 import type { WallpaperView } from "./useWallpaperExport";
 import type { ViewportController } from "./viewport";
@@ -22,16 +21,18 @@ export function useShare(controller: ViewportController | null, { decorate }: Wa
     setState({ status: "rendering", progress: 0, cancel: () => abort.abort() });
     try {
       const snapshot = controller.snapshot();
-      const image = await controller.renderStill({
+      const still = await controller.renderStill({
         ...snapshot,
         ...PREVIEW,
         signal: abort.signal,
         decorate,
         onProgress: (progress) => setState((current) => (current?.status === "rendering" ? { ...current, progress } : current)),
       });
+      const blob = await still.encodeJpeg(PREVIEW.quality);
+      still.dispose();
       const form = new FormData();
       form.set("state", writeViewState(snapshot));
-      form.set("image", await encodeJpeg(image, PREVIEW.quality), "preview.jpg");
+      form.set("image", blob, "preview.jpg");
       const response = await fetch("/api/share", { method: "POST", body: form, signal: abort.signal });
       const body = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
       if (!response.ok || !body.url) throw new Error(body.error ?? `Sharing failed (${response.status}).`);

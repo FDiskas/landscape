@@ -5,14 +5,16 @@ import { ACCUMULATION_CODEC, COMMON } from "./common";
  * through open sky, white balance, ACES filmic tone curve (RRT+ODT fit in the AP1
  * gamut, so that saturated highlights roll off to white as on film), the preset's
  * shadow and highlight tints, contrast, saturation, vignette and grain.
+ * Supports full-frame resolve as well as bounded-memory tiled resolve using a
+ * low-res global mipmapped `guideTex` for bloom and light shafts.
  * Writes display-referred sRGB.
  */
 export const FINISH = /* glsl */ `
 ${COMMON}
 ${ACCUMULATION_CODEC}
-uniform sampler2D image, blueNoiseTex;
-uniform vec2 resolution,cropScale;
-uniform float sourceHeight;
+uniform sampler2D image, guideTex, blueNoiseTex;
+uniform vec2 resolution, fullResolution, tileOrigin, cropScale;
+uniform float sourceHeight, tilePad, guideLodShift;
 uniform float exposure, contrast, saturation, warmth, grain, vignette, bloom;
 uniform vec3 shadowTint, highlightTint;
 uniform vec2 emitter;
@@ -41,9 +43,9 @@ vec3 localContrast(vec3 hdr,vec3 neighbourhood){
   float detail=(y-mean)/(.045+y+mean);
   return hdr*(1.+.42*detail*(1.-smoothstep(.24,.78,abs(detail))));
 }
-vec3 lightShafts(vec2 uv,float noise,float lodBase){
+vec3 lightShafts(vec2 uv,float noise,float guideLodBase){
   vec2 ray=emitter-uv;
-  float r=cropScale.y*length(ray*vec2(resolution.x/resolution.y,1.));
+  float r=cropScale.y*length(ray*vec2(fullResolution.x/fullResolution.y,1.));
   if(shaft.r<=0.||r>1.1)return vec3(0);
   float stop=min(.99,.45/max(r,.001));
   float flux=0.;
@@ -52,39 +54,42 @@ vec3 lightShafts(vec2 uv,float noise,float lodBase){
     vec2 p=uv+ray*(t*stop);
     if(any(greaterThan(abs(p-.5),vec2(.5))))break;
     // Blurred enough that one narrow cloud gap lights a soft fan, not a thin streak, yet a ridge notch still cuts a clear beam.
-    float aperture=textureLod(image,p,lodBase+2.).a;
-    float base=textureLod(image,p,lodBase+6.).a;
+    float aperture=textureLod(guideTex,p,max(0.,guideLodBase+2.)).a;
+    float base=textureLod(guideTex,p,max(0.,guideLodBase+6.)).a;
     flux+=max(0.,aperture-.8*base)*(.4+t);
   }
   return shaft*(flux/24.)*exp(-4.*r)*(1.-smoothstep(.75,1.1,r));
 }
 
 void main(){
-  vec2 uv=gl_FragCoord.xy/resolution;
+  vec2 fullCoord=tileOrigin+gl_FragCoord.xy;
+  vec2 uv=fullCoord/fullResolution;
+  vec2 tileUv=tilePad>.001?(gl_FragCoord.xy+vec2(tilePad))/vec2(textureSize(image,0)):gl_FragCoord.xy/resolution;
   float lodBase=log2(max(sourceHeight/1080.,.25));
-  vec4 source=textureLod(image,uv,0.);
+  float guideLod=lodBase-guideLodShift;
+  vec4 source=textureLod(image,tileUv,0.);
   // A small optical footprint suppresses single-pixel outliers in a
   // rough reflection while preserving the energy of the glint.
   vec2 stepUV=vec2(.52)/vec2(textureSize(image,0));
-  vec3 spread=accumulated(textureLod(image,uv+stepUV,0.).rgb)
-             +accumulated(textureLod(image,uv-stepUV,0.).rgb)
-             +accumulated(textureLod(image,uv+stepUV*vec2(1,-1),0.).rgb)
-             +accumulated(textureLod(image,uv+stepUV*vec2(-1,1),0.).rgb);
+  vec3 spread=accumulated(textureLod(image,tileUv+stepUV,0.).rgb)
+             +accumulated(textureLod(image,tileUv-stepUV,0.).rgb)
+             +accumulated(textureLod(image,tileUv+stepUV*vec2(1,-1),0.).rgb)
+             +accumulated(textureLod(image,tileUv+stepUV*vec2(-1,1),0.).rgb);
   vec3 hdr=mix(accumulated(source.rgb),.25*spread,.46);
   // Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
   // luminance so that it keeps the colour of the light instead of shifting it.
-  vec3 nearGlow=accumulated(textureLod(image,uv,lodBase+2.).rgb);
-  vec3 midGlow=accumulated(textureLod(image,uv,lodBase+4.).rgb);
+  vec3 nearGlow=accumulated(textureLod(guideTex,uv,max(0.,guideLod+2.)).rgb);
+  vec3 midGlow=accumulated(textureLod(guideTex,uv,max(0.,guideLod+4.)).rgb);
   hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
   vec3 glow=nearGlow*.3+midGlow*.28
-           +accumulated(textureLod(image,uv,lodBase+6.).rgb)*.24
-           +accumulated(textureLod(image,uv,lodBase+8.).rgb)*.18;
+           +accumulated(textureLod(guideTex,uv,max(0.,guideLod+6.)).rgb)*.24
+           +accumulated(textureLod(guideTex,uv,max(0.,guideLod+8.)).rgb)*.18;
   float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
   hdr+=(glow*max(glowLuma-.52,0.)/max(glowLuma,1e-4)*.21+glow*.036)*bloom;
-  ivec2 pixel=ivec2(gl_FragCoord.xy);
+  ivec2 pixel=ivec2(fullCoord);
   vec3 random=hashCell(ivec3(pixel,17),503u);
   float noise=texelFetch(blueNoiseTex,(pixel+ivec2(128.*hashCell(ivec3(pixel>>7,9),9u).xy))&127,0).r;
-  hdr+=lightShafts(uv,noise,lodBase);
+  hdr+=lightShafts(uv,noise,guideLod);
   hdr*=vec3(1.+warmth*.09,1.,1.-warmth*.11);
   vec3 exposed=hdr*exp2(exposure)*1.81;
   // Open the toe without lifting black. Ease into the shoulder to retain

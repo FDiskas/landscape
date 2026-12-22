@@ -1,15 +1,21 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
 import { NOISE_TILE_KM, ORBITAL_SKIP_BAKE_KM, TILE_KM, UNIT } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
-import { probeCapabilities, type GpuCapabilities } from "./capabilities";
+import { GpuCapabilityError, probeCapabilities, type GpuCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
 import { celestialFrameForSky } from "./celestial";
 import { CloudShadowMap } from "./cloudShadowMap";
 import { enuFrameAt, sampleEarthDem, uploadEarthDemTexture, worldTileOrigin, type EarthDem } from "./earthDem";
-import type { Frame, Quality, Region } from "./frame";
+import { QUALITY, type Frame, type Quality, type Region } from "./frame";
 import { cloudLayerUniforms, sunShaftUniforms } from "./frameUniforms";
-import { bindTexture, createProgram, drawFullscreenTriangle, type ShaderProgram } from "./gl";
-import { bakeNoiseVolume, uploadBlueNoiseTable } from "./noiseTextures";
+import {
+  bindTexture,
+  createProgram,
+  drawFullscreenTriangle,
+  GpuContextLostError,
+  type ShaderProgram,
+} from "./gl";
+import { NoiseVolumeBaker, uploadBlueNoiseTable } from "./noiseTextures";
 import type { ResolvedScene } from "./settings";
 import { StarMapLoader } from "./starMap";
 import {
@@ -27,10 +33,10 @@ import { BAKE_TREE_VOLUME } from "./shaders/bakeTree";
 import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
 import { WavePatch } from "./wavePatch";
-import { WAVE_PASS, CLOUD_SHADOW_PASS, TREE_GRID_PASS, traceShader } from "./shaders/trace";
+import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
 import { TerrainBake, type TerrainPrograms } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
-import { bakeTreeVolume, type TreeVolumeAtlas } from "./treeTextures";
+import { TreeVolumeBaker } from "./treeTextures";
 
 /** Ping-pong index: the texture a given sample writes. */
 const slot = (sample: number) => (sample % 2) as 0 | 1;
@@ -42,6 +48,8 @@ const STAR_MAP_MIN_STRENGTH = 0.001;
 const PREVIEW_DETAIL_PIXEL_ANGLE_RAD = 0.00065;
 /** Long edge (px) at which desktop still exports request the optional 16K star detail cube map. */
 const STILL_DETAIL_MIN_EDGE = 3840;
+const DESKTOP_STARTUP_SLICES = 24;
+const MOBILE_STARTUP_SLICES = 8;
 
 interface Programs extends TerrainPrograms {
   readonly waves: ShaderProgram;
@@ -53,10 +61,31 @@ interface Programs extends TerrainPrograms {
   readonly finish: ShaderProgram;
 }
 
+export interface AccumulateOptions {
+  readonly quality: Quality;
+  readonly waterDetail?: number;
+  readonly region?: Region;
+  readonly adaptive?: boolean;
+  /** Full logical image dimensions when accumulating into a smaller tile buffer. */
+  readonly fullResolution?: readonly [number, number];
+  /** Pixel origin of this tile inside `fullResolution` (in GL bottom-left coordinates). */
+  readonly tileOrigin?: readonly [number, number];
+}
+
+export interface TileResolveSpec {
+  readonly fullWidth: number;
+  readonly fullHeight: number;
+  readonly tileX: number;
+  readonly tileY: number;
+  readonly tileWidth: number;
+  readonly tileHeight: number;
+  readonly pad: number;
+}
+
 /**
- * Owns the WebGL 2 context. Bakes terrain and noise into textures, adds
- * jittered samples to accumulation targets and resolves them through the lens
- * pass. It installs no event listeners and runs no clock.
+ * Owns the WebGL 2 context. Bakes terrain and noise incrementally into textures,
+ * adds jittered samples to accumulation targets, and resolves them through the lens
+ * pass. Frees every GPU object in `dispose()`.
  */
 export class LandscapeRenderer {
   private readonly programs: Programs;
@@ -66,15 +95,17 @@ export class LandscapeRenderer {
   private readonly waves: WavePatch;
   private readonly cloudShadow: CloudShadowMap;
   private readonly targets: AccumulationTargets;
-  private readonly noiseVolume: WebGLTexture;
+  private readonly noiseBaker: NoiseVolumeBaker;
   private readonly treeGrid: TreeGrid;
-  private readonly treeVolume: TreeVolumeAtlas;
+  private readonly treeBaker: TreeVolumeBaker;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
   private readonly starMap: StarMapLoader;
   private readonly readyCrowns = new Set<CrownModel>();
+  private readonly startupSliceBudget: number;
   private hasBakedTerrain = false;
   private previewNeedsDetail = false;
+  private disposed = false;
 
   readonly capabilities: GpuCapabilities;
 
@@ -85,6 +116,8 @@ export class LandscapeRenderer {
   ) {
     this.capabilities = probeCapabilities(gl);
     gl.disable(gl.DITHER);
+    this.startupSliceBudget =
+      this.capabilities.deviceClass === "mobile" ? MOBILE_STARTUP_SLICES : DESKTOP_STARTUP_SLICES;
     this.programs = {
       terrain: createProgram(gl, BAKE_TERRAIN, "Terrain"),
       erosionFlow: createProgram(gl, EROSION_FLOW, "Erosion flow"),
@@ -103,17 +136,21 @@ export class LandscapeRenderer {
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.earthDemTexture = uploadEarthDemTexture(gl, earthDem);
-    this.noiseVolume = bakeNoiseVolume(gl, this.programs.noise);
-    this.treeVolume = bakeTreeVolume(gl, this.programs.tree, this.capabilities.deviceClass);
+    this.noiseBaker = new NoiseVolumeBaker(gl, this.programs.noise);
+    this.treeBaker = new TreeVolumeBaker(gl, this.programs.tree, this.capabilities.deviceClass);
     this.terrain = new TerrainBake(gl, {
       surfaceFormat: this.capabilities.surfaceFormat,
+      deviceClass: this.capabilities.deviceClass,
       programs: this.programs,
       earthDemTexture: this.earthDemTexture,
-      noiseVolume: this.noiseVolume,
+      noiseVolume: this.noiseBaker.texture,
     });
     this.treeGrid = new TreeGrid(gl, this.programs.treeGrid);
-    this.waves = new WavePatch(gl, this.programs.waves, this.capabilities.surfaceFormat);
-    this.cloudShadow = new CloudShadowMap(gl, this.programs.cloudShadow);
+    this.waves = new WavePatch(gl, this.programs.waves, {
+      surfaceFormat: this.capabilities.surfaceFormat,
+      deviceClass: this.capabilities.deviceClass,
+    });
+    this.cloudShadow = new CloudShadowMap(gl, this.programs.cloudShadow, this.capabilities.deviceClass);
     this.targets = new AccumulationTargets(gl, this.capabilities);
     this.blueNoiseTable = uploadBlueNoiseTable(gl);
     this.starMap = new StarMapLoader(gl, {
@@ -124,6 +161,9 @@ export class LandscapeRenderer {
   }
 
   static create(canvas: HTMLCanvasElement, earthDem: EarthDem, onStarMapReady?: () => void): LandscapeRenderer {
+    if (typeof WebGL2RenderingContext === "undefined") {
+      throw new GpuCapabilityError("This browser does not support WebGL 2.");
+    }
     const gl = canvas.getContext("webgl2", {
       alpha: false,
       depth: false,
@@ -131,26 +171,53 @@ export class LandscapeRenderer {
       preserveDrawingBuffer: true,
       powerPreference: "high-performance",
     });
-    if (!gl) throw new Error("Landscape Lab needs WebGL 2. Turn on graphics acceleration and reload.");
+    if (!gl) {
+      throw new GpuCapabilityError("Landscape Lab needs WebGL 2. Turn on graphics acceleration and reload.");
+    }
+    if (gl.isContextLost()) {
+      throw new GpuContextLostError();
+    }
     return new LandscapeRenderer(gl, earthDem, onStarMapReady);
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.terrain.dispose();
     this.treeGrid.dispose();
     this.waves.dispose();
     this.cloudShadow.dispose();
     this.starMap.dispose();
+    this.noiseBaker.dispose();
+    this.treeBaker.dispose();
+    if (!this.gl.isContextLost()) {
+      this.gl.deleteTexture(this.blueNoiseTable);
+      this.gl.deleteTexture(this.earthDemTexture);
+      for (const program of Object.values(this.programs)) program.dispose();
+      for (const program of this.tracePrograms.values()) program.dispose();
+    }
+    this.tracePrograms.clear();
+    this.readyCrowns.clear();
   }
 
   /**
-   * True once every program the scene needs has linked; draw only then. The
-   * first call for a crown model starts building its camera pass. Throws if a
-   * program failed to build.
+   * Advances incremental startup volume bakes and checks background program links.
+   * Returns true once every shader and startup volume needed by `scene` is ready.
    */
   isReady(scene: ResolvedScene): boolean {
+    if (this.gl.isContextLost()) throw new GpuContextLostError();
+    // Kick off trace compilation right away so it links in parallel with volume bakes.
+    const traceProgram = this.trace(scene.crowns);
+    if (!this.noiseBaker.isReady) {
+      this.noiseBaker.step(this.startupSliceBudget);
+      return false;
+    }
+    if (!this.treeBaker.isReady) {
+      this.treeBaker.step(this.startupSliceBudget);
+      return false;
+    }
     if (this.readyCrowns.has(scene.crowns)) return true;
-    const programs: ShaderProgram[] = [...Object.values(this.programs), this.trace(scene.crowns)];
+    const programs: ShaderProgram[] = [...Object.values(this.programs), traceProgram];
     if (!programs.every((program) => program.isReady())) return false;
     this.readyCrowns.add(scene.crowns);
     return true;
@@ -173,8 +240,36 @@ export class LandscapeRenderer {
   }
 
   get maxImageSize(): number {
+    if (this.gl.isContextLost()) return 0;
     const gl = this.gl;
     return Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
+  }
+
+  /** Inserts a non-blocking GPU fence to pace tiled work without saturating the command queue. */
+  createFence(): WebGLSync | null {
+    if (this.gl.isContextLost()) return null;
+    const fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence) this.gl.flush();
+    return fence;
+  }
+
+  isFenceDone(fence: WebGLSync): boolean {
+    if (this.gl.isContextLost()) throw new GpuContextLostError();
+    return this.gl.clientWaitSync(fence, 0, 0) !== this.gl.TIMEOUT_EXPIRED;
+  }
+
+  deleteFence(fence: WebGLSync): void {
+    if (!this.gl.isContextLost()) this.gl.deleteSync(fence);
+  }
+
+  flush(): void {
+    if (!this.gl.isContextLost()) this.gl.flush();
+  }
+
+  /** Releases optional heavy per-scene caches (wave patch, tree grid) when switching to orbital or low memory. */
+  releaseTransientCaches(): void {
+    this.waves.releaseFull();
+    this.treeGrid.releaseFull();
   }
 
   /** Bakes terrain and sun visibility when the scene needs it. Cheap when nothing changed. */
@@ -224,6 +319,14 @@ export class LandscapeRenderer {
     return this.targets.createStill(width, height);
   }
 
+  createGuideTarget(width: number, height: number): AccumulationTarget {
+    return this.targets.createGuide(width, height);
+  }
+
+  createTileStillTarget(tileWidth: number, tileHeight: number, pad: number): AccumulationTarget {
+    return this.targets.createTileStill(tileWidth, tileHeight, pad);
+  }
+
   disposeTarget(target: AccumulationTarget): void {
     this.targets.dispose(target);
   }
@@ -254,9 +357,10 @@ export class LandscapeRenderer {
   }
 
   /** Adds one jittered sample. With regions, call once per region, then `completeSample`. */
-  accumulate(target: AccumulationTarget, frame: Frame, options: { quality: Quality; region?: Region; adaptive?: boolean }): void {
+  accumulate(target: AccumulationTarget, frame: Frame, options: AccumulateOptions): void {
     const { quality, region } = options;
     const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
     if (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.prepare(frame.scene)) {
       throw new Error("Terrain bake is still in progress");
     }
@@ -267,10 +371,12 @@ export class LandscapeRenderer {
     const viewLat = frame.camera.lat ?? frame.scene.earth.latDeg;
     const viewLon = frame.camera.lon ?? frame.scene.earth.lonDeg;
     const needsStars = frame.scene.stars > STAR_MAP_MIN_STRENGTH || frame.camera.altitude >= STAR_MAP_ORBIT_ALTITUDE_KM;
+    const fullRes = options.fullResolution ?? [target.width, target.height];
+    const tileOrigin = options.tileOrigin ?? [0, 0];
     if (needsStars) {
       this.starMap.requestRuntime();
-      if (quality !== 2 && !region) {
-        const pixelAngle = (2 * basis.tanHalfFov) / Math.max(1, target.height);
+      if (quality !== QUALITY.final && !region && !options.fullResolution) {
+        const pixelAngle = (2 * basis.tanHalfFov) / Math.max(1, fullRes[1]);
         this.previewNeedsDetail = pixelAngle < PREVIEW_DETAIL_PIXEL_ANGLE_RAD && this.starMap.canUseDetail;
         if (this.previewNeedsDetail) void this.starMap.ensureDetail();
         else this.starMap.releaseDetail();
@@ -284,11 +390,13 @@ export class LandscapeRenderer {
     const starState = this.starMap.state;
     this.bindBakedTextures();
     const environment = this.environmentUniforms(frame, viewLat, viewLon);
-    const waterDetail = quality === 2 || this.capabilities.deviceClass === "desktop" ? 1 : .55;
+    const waterDetail =
+      options.waterDetail ?? (quality >= QUALITY.high || this.capabilities.deviceClass === "desktop" ? 1 : 0.55);
     const waves = this.waves.prepare(frame, environment, waterDetail);
-    const trees = this.treeGrid.prepare(frame, environment);
+    const hasLandAboveWater = this.terrain.peakHeight > frame.scene.waterLevel;
+    const trees = this.treeGrid.prepare(frame, environment, hasLandAboveWater);
     this.cloudShadow.prepare(frame, environment);
-    const adaptive = options.adaptive && target.refinement && sample >= WARMUP_SAMPLES;
+    const adaptive = Boolean(options.adaptive && target.refinement && sample >= WARMUP_SAMPLES);
     if (adaptive && sample === WARMUP_SAMPLES) this.classifyPreview(target);
     if (adaptive && target.refinement) bindTexture(gl, UNIT.refinement, gl.TEXTURE_2D, target.refinement.texture);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
@@ -307,9 +415,9 @@ export class LandscapeRenderer {
       valleyFloorTex: UNIT.valleyFloor,
       treeTex: UNIT.tree,
       treeTileSize: [
-        this.treeVolume.dimensions.tileWidth,
-        this.treeVolume.dimensions.tileHeight,
-        this.treeVolume.dimensions.tileDepth,
+        this.treeBaker.dimensions.tileWidth,
+        this.treeBaker.dimensions.tileHeight,
+        this.treeBaker.dimensions.tileDepth,
       ],
       blueNoiseTex: UNIT.blueNoise,
       starMapTex: UNIT.starMap,
@@ -323,6 +431,8 @@ export class LandscapeRenderer {
       history: UNIT.history,
       accumQuantized: this.accumQuantized,
       resolution: [target.width, target.height],
+      fullResolution: fullRes,
+      tileOrigin,
       subpixel: [((sample * 0.754877666 + 0.5) % 1) - 0.5, ((sample * 0.56984029 + 0.5) % 1) - 0.5],
       sequence: (sample * 0.61803398875) % 1,
       blend: sample / (sample + 1),
@@ -341,6 +451,15 @@ export class LandscapeRenderer {
 
   completeSample(target: AccumulationTarget): void {
     target.samples += 1;
+  }
+
+  /** Generates mipmaps on a finished global bloom/shaft guide target once before resolving tiles. */
+  finalizeGuide(guide: AccumulationTarget): void {
+    const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    const latest = guide.textures[slot(guide.samples + 1)];
+    bindTexture(gl, UNIT.bloomGuide, gl.TEXTURE_2D, latest);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   private environmentUniforms(frame: Frame, latitude: number, longitude: number) {
@@ -363,8 +482,13 @@ export class LandscapeRenderer {
   }
 
   /** Runs the lens pass into the canvas (no framebuffer) or into `output`. */
-  resolve(target: AccumulationTarget, frame: Frame, output: { framebuffer: WebGLFramebuffer | null; width: number; height: number }): void {
+  resolve(
+    target: AccumulationTarget,
+    frame: Frame,
+    output: { framebuffer: WebGLFramebuffer | null; width: number; height: number },
+  ): void {
     const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
     const latest = target.textures[slot(target.samples + 1)];
     gl.bindFramebuffer(gl.FRAMEBUFFER, output.framebuffer);
     gl.viewport(0, 0, output.width, output.height);
@@ -380,17 +504,76 @@ export class LandscapeRenderer {
       ...frame.scene.grade,
       ...sunShaftUniforms(this.basis(frame), frame.scene, aspect, cropScale),
       image: UNIT.image,
+      guideTex: UNIT.image,
       blueNoiseTex: UNIT.blueNoise,
       accumQuantized: this.accumQuantized,
       resolution: [output.width, output.height],
+      fullResolution: [output.width, output.height],
+      tileOrigin: [0, 0],
+      tilePad: 0,
+      guideLodShift: 0,
       sourceHeight: target.height / cropScale[1],
     });
     drawFullscreenTriangle(gl);
   }
 
+  /**
+   * Resolves a padded export tile using the global mipmapped guide for bloom and
+   * light shafts, then reads back the exact tile RGBA8 pixels top row first.
+   */
+  resolveAndReadTile(
+    tileTarget: AccumulationTarget,
+    guideTarget: AccumulationTarget,
+    frame: Frame,
+    spec: TileResolveSpec,
+  ): Uint8ClampedArray {
+    const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    if (!tileTarget.readback) throw new Error("resolveAndReadTile needs a target made by createTileStillTarget.");
+    const latestTile = tileTarget.textures[slot(tileTarget.samples + 1)];
+    const latestGuide = guideTarget.textures[slot(guideTarget.samples + 1)];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tileTarget.readback.framebuffer);
+    gl.viewport(0, 0, spec.tileWidth, spec.tileHeight);
+    bindTexture(gl, UNIT.image, gl.TEXTURE_2D, latestTile);
+    bindTexture(gl, UNIT.bloomGuide, gl.TEXTURE_2D, latestGuide);
+    bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
+    const aspect = spec.fullWidth / spec.fullHeight;
+    const relative = aspect / (frame.viewAspect ?? aspect);
+    const cropScale = [Math.min(1, relative), Math.min(1, 1 / relative)] as const;
+    const guideLodShift = Math.log2(Math.max(1, spec.fullHeight / guideTarget.height));
+    this.programs.finish.use({
+      cropScale,
+      ...frame.scene.grade,
+      ...sunShaftUniforms(this.basis(frame), frame.scene, aspect, cropScale),
+      image: UNIT.image,
+      guideTex: UNIT.bloomGuide,
+      blueNoiseTex: UNIT.blueNoise,
+      accumQuantized: this.accumQuantized,
+      resolution: [spec.tileWidth, spec.tileHeight],
+      fullResolution: [spec.fullWidth, spec.fullHeight],
+      tileOrigin: [spec.tileX, spec.tileY],
+      tilePad: spec.pad,
+      guideLodShift,
+      sourceHeight: spec.fullHeight / cropScale[1],
+    });
+    drawFullscreenTriangle(gl);
+
+    const row = spec.tileWidth * 4;
+    const raw = new Uint8Array(row * spec.tileHeight);
+    gl.readPixels(0, 0, spec.tileWidth, spec.tileHeight, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    const pixels = new Uint8ClampedArray(row * spec.tileHeight);
+    for (let r = 0; r < spec.tileHeight; r++) {
+      pixels.set(raw.subarray(r * row, (r + 1) * row), (spec.tileHeight - 1 - r) * row);
+    }
+    return pixels;
+  }
+
   /** Resolves into the target's RGBA8 readback (see `createStillTarget`) and reads it back top row first. */
   readImage(target: AccumulationTarget, frame: Frame): ImageData {
     const gl = this.gl;
+    if (gl.isContextLost()) throw new GpuContextLostError();
     const { width, height, readback } = target;
     if (!readback) throw new Error("readImage needs a target made by createStillTarget.");
     this.resolve(target, frame, { framebuffer: readback.framebuffer, width, height });
@@ -432,8 +615,8 @@ export class LandscapeRenderer {
   private bindBakedTextures(): void {
     const gl = this.gl;
     this.terrain.bindTextures();
-    bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseVolume);
-    bindTexture(gl, UNIT.tree, gl.TEXTURE_3D, this.treeVolume.texture);
+    bindTexture(gl, UNIT.noise, gl.TEXTURE_3D, this.noiseBaker.texture);
+    bindTexture(gl, UNIT.tree, gl.TEXTURE_3D, this.treeBaker.texture);
     bindTexture(gl, UNIT.blueNoise, gl.TEXTURE_2D, this.blueNoiseTable);
     bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
     bindTexture(gl, UNIT.starMap, gl.TEXTURE_CUBE_MAP, this.starMap.state.texture);

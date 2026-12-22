@@ -259,6 +259,8 @@ export class StarMapLoader {
     if (this.runtimeTexture) this.gl.deleteTexture(this.runtimeTexture);
     this.runtimeTexture = null;
     this.gl.deleteTexture(this.placeholder);
+    this.decodeProgram?.dispose();
+    this.decodeProgram = null;
   }
 
   private getDecodeProgram(): ShaderProgram {

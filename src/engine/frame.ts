@@ -1,7 +1,7 @@
 import type { CameraState } from "./camera";
 import type { ResolvedScene } from "./settings";
 
-export const QUALITY = { motion: 0, preview: 1, final: 2 } as const;
+export const QUALITY = { motion: 0, low: 1, medium: 2, high: 3, preview: 3, final: 3 } as const;
 export type Quality = (typeof QUALITY)[keyof typeof QUALITY];
 
 export interface Region {

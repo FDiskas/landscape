@@ -8,7 +8,6 @@ import {
   encodeJpeg,
   fitResolution,
   looksBlank,
-  meanBrightness,
   resolutionOptions,
   type QualityOption,
   type ResolutionOption,
@@ -32,7 +31,7 @@ function fileName(settings: SceneSettings, size: { readonly width: number; reado
   return `landscape-${place}-${settings.lighting}-${settings.seed}-${size.width}x${size.height}.jpg`;
 }
 
-function reducedSizeNotice(asked: ResolutionOption, saved: ImageData): string {
+function reducedSizeNotice(asked: ResolutionOption, saved: { readonly width: number; readonly height: number }): string {
   return `Saved at ${saved.width} × ${saved.height}, not ${asked.width} × ${asked.height}: this device does not have enough graphics memory for the larger size. Pick a smaller size to skip this step.`;
 }
 
@@ -91,7 +90,7 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
     try {
       record({ screenBrightness: controller.screenBrightness() });
       const started = performance.now();
-      const image = await controller.renderStill({
+      const still = await controller.renderStill({
         ...snapshot,
         width: target.width,
         height: target.height,
@@ -100,13 +99,17 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
         decorate,
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
-      const pictureBrightness = meanBrightness(image);
-      record({ rendered: `${image.width} × ${image.height}`, renderMs: performance.now() - started, pictureBrightness });
-      if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
-      const file = await encodeJpeg(image);
-      downloadBlob(file, fileName(snapshot.settings, image));
-      record({ fileBytes: file.size, result: "saved" });
-      if (image.width !== target.width) setNotice(reducedSizeNotice(target, image));
+      try {
+        const pictureBrightness = still.brightness;
+        record({ rendered: `${still.width} × ${still.height}`, renderMs: performance.now() - started, pictureBrightness });
+        if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
+        const file = await still.encodeJpeg();
+        downloadBlob(file, fileName(snapshot.settings, still));
+        record({ fileBytes: file.size, result: "saved" });
+        if (still.width !== target.width) setNotice(reducedSizeNotice(target, still));
+      } finally {
+        still.dispose();
+      }
     } catch (problem) {
       if (abort.signal.aborted) {
         record({ result: "cancelled" });

@@ -12,6 +12,7 @@ export interface GalleryMenuProps {
   readonly onSelect: (id: string) => void;
   readonly onSelectSaved: () => void;
   readonly onSaveCurrent: () => void;
+  readonly onImageError?: (id: string) => void;
 }
 
 const GALLERY_COLUMNS = 2;
@@ -25,6 +26,7 @@ export const GalleryMenu = memo(function GalleryMenu({
   onSelect,
   onSelectSaved,
   onSaveCurrent,
+  onImageError,
 }: GalleryMenuProps) {
   const cardCount = GALLERY.length + 1;
   return (
@@ -36,10 +38,29 @@ export const GalleryMenu = memo(function GalleryMenu({
         </span>
       </button>
       {open && (
-        <div className="popover gallery-popover" role="listbox" aria-label="Gallery" style={{ "--columns": Math.min(GALLERY_COLUMNS, cardCount) } as React.CSSProperties}>
+        <div
+          className="popover gallery-popover"
+          role="listbox"
+          aria-label="Gallery"
+          style={{ "--columns": Math.min(GALLERY_COLUMNS, cardCount) } as React.CSSProperties}
+          onWheel={(event) => event.stopPropagation()}
+        >
           {GALLERY.map(({ id, name, caption }) => (
             <button type="button" key={id} role="option" aria-selected={false} className="gallery-card" onClick={() => onSelect(id)}>
-              {thumbnails[id] ? <img className="gallery-thumb" src={thumbnails[id]} alt="" /> : <span className="gallery-thumb thumb-empty" />}
+              {thumbnails[id] ? (
+                <img
+                  className="gallery-thumb"
+                  src={thumbnails[id]}
+                  alt=""
+                  width={320}
+                  height={180}
+                  loading="lazy"
+                  decoding="async"
+                  onError={onImageError ? () => onImageError(id) : undefined}
+                />
+              ) : (
+                <span className="gallery-thumb thumb-empty" aria-hidden="true" />
+              )}
               <span className="gallery-name">{name}</span>
               <span className="gallery-caption">{caption}</span>
             </button>
@@ -47,7 +68,7 @@ export const GalleryMenu = memo(function GalleryMenu({
           {savedView ? (
             <div className="gallery-saved">
               <button type="button" role="option" aria-selected={false} className="gallery-card" onClick={onSelectSaved}>
-                <img className="gallery-thumb" src={savedView.thumbnail} alt="" />
+                <img className="gallery-thumb" src={savedView.thumbnail} alt="" width={320} height={180} loading="lazy" decoding="async" />
                 <span className="gallery-name">My view</span>
                 <span className="gallery-caption">Saved in this browser</span>
               </button>
