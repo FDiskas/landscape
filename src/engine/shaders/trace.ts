@@ -11,6 +11,7 @@ import { GROUND } from "./trace/ground";
 import { LAND_COVER } from "./trace/landCover";
 import { BAKE_TREE_GRID } from "./bakeTreeGrid";
 import { FOREST } from "./trace/forest";
+import { GULLIES } from "./trace/gullies";
 import { GROUND_DETAIL } from "./trace/groundDetail";
 import { PLANT_MODELS } from "./trace/plantModels";
 import { PLANT_FIELD } from "./trace/plantField";
@@ -57,6 +58,7 @@ const TRACE = [
   LAND_COVER,
   FOREST,
   GROUND_DETAIL,
+  GULLIES,
   PLANT_MODELS,
   PLANT_FIELD,
   PLANT_BOUNDS,

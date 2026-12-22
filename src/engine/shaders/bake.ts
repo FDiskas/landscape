@@ -1,5 +1,7 @@
 import { COMMON, CUBIC_SAMPLE } from "./common";
 import { EARTH_MAP } from "./earthMap";
+import { MOUNTAIN_FORM } from "./mountainForm";
+import { WORLD_NOISE } from "./worldNoise";
 
 /**
  * Builds the local heightfield anchored to the real Earth DEM before
@@ -10,92 +12,20 @@ import { EARTH_MAP } from "./earthMap";
  */
 export const BAKE_TERRAIN = /* glsl */ `
 ${COMMON}
+${WORLD_NOISE}
+${MOUNTAIN_FORM}
 uniform sampler2D earthDemTex;
-uniform vec3 earthEast, earthUp, earthNorth;
-uniform vec3 worldTileCell, worldTileFrac;
-uniform vec2 texSize;
-uniform uint seed;
 uniform int baseCells, octaves;
 uniform float ridge, warp, sharpness, terrace, reliefScale;
-uniform float erosion, reliefKm, tileSize, noiseTileSize, baseWaterLevelKm;
+uniform float erosion, reliefKm;
 uniform float isOcean, hasLake, fjordPreset, isArchipelago, presetBasinStrength, hasValleyLake;
 // Settings that hold for the whole Earth, from which a texel finds its own water level and basins.
 uniform float basinDepth, valleyLakePreset;
-// 1 bakes the wide map of the region around the view, 0 the patch in which the camera flies.
-uniform float regional;
 out vec4 frag;
 
-const float EARTH_RADIUS_KM=6371.;
 ${EARTH_MAP}
-vec3 earthDirAt(vec2 relKm){
-  float r2=dot(relKm,relKm);
-  float upKm=sqrt(max(EARTH_RADIUS_KM*EARTH_RADIUS_KM-r2,1.));
-  return (relKm.x*earthEast+upKm*earthUp+relKm.y*earthNorth)/EARTH_RADIUS_KM;
-}
-
-vec3 worldDeltaTile(vec2 relKm){
-  float r2=dot(relKm,relKm);
-  float radialDrop=-r2/(EARTH_RADIUS_KM+sqrt(max(EARTH_RADIUS_KM*EARTH_RADIUS_KM-r2,1.)));
-  return (relKm.x*earthEast+relKm.y*earthNorth+radialDrop*earthUp)/noiseTileSize;
-}
-
 vec2 sampleEarth(vec2 relKm){
   return cubicEarthMap(ecefToEarthUv(earthDirAt(relKm)));
-}
-
-vec2 relKmOf(vec2 uv){
-  return (regional>.5?uv-.5:fract(uv+.5)-.5)*tileSize;
-}
-
-vec3 latticeGrad3(ivec3 c,uint salt){
-  vec3 h=hashCell(c,salt)*2.-1.;
-  return h*inversesqrt(max(dot(h,h),1e-4));
-}
-
-/** World-fixed 3D gradient noise with analytic 3D derivatives (value, dx, dy, dz). */
-vec4 gradientNoise3D(ivec3 c,vec3 f,uint salt){
-  vec3 u=f*f*f*(f*(f*6.-15.)+10.);
-  vec3 du=30.*f*f*(f*(f-2.)+1.);
-  vec3 g000=latticeGrad3(c+ivec3(0,0,0),salt);
-  vec3 g100=latticeGrad3(c+ivec3(1,0,0),salt);
-  vec3 g010=latticeGrad3(c+ivec3(0,1,0),salt);
-  vec3 g110=latticeGrad3(c+ivec3(1,1,0),salt);
-  vec3 g001=latticeGrad3(c+ivec3(0,0,1),salt);
-  vec3 g101=latticeGrad3(c+ivec3(1,0,1),salt);
-  vec3 g011=latticeGrad3(c+ivec3(0,1,1),salt);
-  vec3 g111=latticeGrad3(c+ivec3(1,1,1),salt);
-  float v000=dot(g000,f-vec3(0,0,0));
-  float v100=dot(g100,f-vec3(1,0,0));
-  float v010=dot(g010,f-vec3(0,1,0));
-  float v110=dot(g110,f-vec3(1,1,0));
-  float v001=dot(g001,f-vec3(0,0,1));
-  float v101=dot(g101,f-vec3(1,0,1));
-  float v011=dot(g011,f-vec3(0,1,1));
-  float v111=dot(g111,f-vec3(1,1,1));
-  float k0=v000;
-  float k1=v100-v000;
-  float k2=v010-v000;
-  float k3=v001-v000;
-  float k4=v000-v100-v010+v110;
-  float k5=v000-v010-v001+v011;
-  float k6=v000-v001-v100+v101;
-  float k7=-v000+v100+v010-v110+v001-v101-v011+v111;
-  float val=k0+k1*u.x+k2*u.y+k3*u.z+k4*u.x*u.y+k5*u.y*u.z+k6*u.z*u.x+k7*u.x*u.y*u.z;
-  vec3 gLerp=g000+(g100-g000)*u.x+(g010-g000)*u.y+(g001-g000)*u.z
-    +(g000-g100-g010+g110)*u.x*u.y+(g000-g010-g001+g011)*u.y*u.z
-    +(g000-g001-g100+g101)*u.z*u.x+(-g000+g100+g010-g110+g001-g101-g011+g111)*u.x*u.y*u.z;
-  vec3 grad=gLerp+du*vec3(
-    k1+k4*u.y+k6*u.z+k7*u.y*u.z,
-    k2+k5*u.z+k4*u.x+k7*u.z*u.x,
-    k3+k6*u.x+k5*u.y+k7*u.x*u.y
-  );
-  return vec4(val,grad);
-}
-
-vec4 sampleGrad3(ivec3 baseTile,vec3 fracTile,int cells,vec3 shift,uint salt){
-  vec3 p=fracTile*float(cells)+shift;
-  ivec3 c=baseTile*cells+ivec3(floor(p));
-  return gradientNoise3D(c,fract(p),salt);
 }
 
 /** World-fixed ridged mountain fbm in 3D ECEF coordinates; outputs the tangential uphill gradient. */
@@ -290,7 +220,13 @@ void main(){
   float steps=7.;
   float level=hRaw*steps;
   float stepped=(floor(level)+pow(fract(level),3.))/steps;
-  float h=mix(hRaw,stepped,texelTerrace);
+  float h=mix(hRaw,stepped,texelTerrace*(1.-massifs));
+  // Ranges are made of massifs and the ridges that lead to them. Hills and plains keep the plain layers of noise.
+  Massif range=Massif(h,0.);
+  if(massifs>0.){
+    range=massifAt(baseTile,fracPos,ecef,baseCells);
+    h=mix(h,range.height,massifs);
+  }
 
   float gradLen=length(grad3);
   vec3 slope3=grad3/max(1.,gradLen);
@@ -323,8 +259,8 @@ void main(){
 
   // Alpine ridges add dramatic sub-texel peaks to real DEM ranges; dunes sculpt sand seas.
   // Compensate sharpness exponent so tall tower presets (Dolomites) grow dramatic jagged spires instead of dipping below zero.
-  float sharpMid=mix(.32,.20,smoothstep(1.2,1.7,sharpness));
-  float spireBoost=pow(sat(h*1.42),1.40)*.64*smoothstep(.25,.60,texelTerrace);
+  float sharpMid=mix(mix(.32,.20,smoothstep(1.2,1.7,sharpness)),MASSIF_MID,massifs);
+  float spireBoost=pow(sat(h*1.42),1.40)*.64*smoothstep(.25,.60,texelTerrace)*(1.-massifs);
   float alpineSignal=(h-sharpMid)+spireBoost+carved*1.35+clamp(prominence*.42,-.2,.34);
   float duneSignal=texelDune>0.?duneField3D(baseTile,fracPos)-.42:0.;
   float duneAmpKm=.34*reliefScale;
@@ -368,12 +304,12 @@ void main(){
     float bField=sampleGrad3(baseTile,bPos,4,vec3(9,17,23),seed+251u).x;
     // Tributary ravines carry the rock structure down to the shore. Keep the
     // talus fan gentle at the water, then expose a steeper headwall above it.
-    float valley=bField+mountain*(ribs*.18+(h-.32)*.095);
+    float valley=bField+mountain*(ribs*.18*(1.-massifs)+(h-.32)*.095)+massifs*(LAKE_AVOIDS_MASSIF.x+range.block*LAKE_AVOIDS_MASSIF.y);
     float basinMask=1.-smoothstep(-.24,-.005,valley);
     float basinU=basinMask*basinMask*(3.-2.*basinMask);
     basinU=mix(basinU,1.-pow(1.-basinMask,1.5),mountain)*basinStrength*valleyLake;
     float cirqueRim=smoothstep(-.04,.22,bField)*(1.-smoothstep(.44,.76,bField))*basinStrength*valleyLake;
-    float rimLift=cirqueRim*(.16+1.18*h)*reliefScale*max(.68,mountainShare);
+    float rimLift=cirqueRim*(.16+1.18*h)*reliefScale*max(.68,mountainShare)*(1.-.88*massifs);
     float valleyBed=waterBaseKm-.018-.085*basinU;
     float framedLand=landHeightKm+rimLift;
     landHeightKm=mix(framedLand,valleyBed,basinU*dry);
@@ -433,7 +369,7 @@ void main(){
   float riseKm=landHeightKm-waterBaseKm;
   if(mountain>.001&&riseKm>-.05){
     float exposure=smoothstep(-.05,.32,riseKm)*(.2+.8*smoothstep(.18,1.25,riseKm));
-    landHeightKm+=ribs*mountain*exposure*reliefScale*(1.45+texelTerrace*2.);
+    landHeightKm+=ribs*mountain*exposure*reliefScale*mix(1.45+texelTerrace*2.,.30,massifs);
   }
 
   // Mapped lake basins slope gently from shallow littoral shelves (1-6 m) down to ~26 m in the lake interior.
@@ -443,6 +379,11 @@ void main(){
   float lakeBedKm=waterBaseKm-lakeDepthKm;
   float localHeightKm=mix(landHeightKm,lakeBedKm,smoothstep(.02,.85,lakeMask));
   if(coastal>.5&&realElevKm>.02&&lakeMask<.1&&texelFjord<.1&&isArchipelago<.5)localHeightKm=max(localHeightKm,.004);
+
+  // The patch gets its walls after erosion. The map of the region has no erosion, so it gets them here.
+  if(regional>.5&&cliffs>0.){
+    localHeightKm=withWalls(localHeightKm,WallSite(baseTile,fracPos,mountainShare*land*dry,waterBaseKm));
+  }
 
   // The region map keeps the water level of each texel, the patch the drainage area that erosion starts with.
   frag=vec4(localHeightKm,regional>.5?waterBaseKm:1.,0.,0.);
@@ -500,7 +441,7 @@ uniform float strength, baseLevel, texelKm;
 out vec4 frag;
 
 const float AREA_EXPONENT=.5;
-const float TALUS=2.2;
+const float TALUS=1.5;
 const float DIFFUSION=.004;
 const float PIT_LIFT=.00001;
 const float SHORE_FADE_KM=.06;
@@ -567,6 +508,8 @@ void main(){
 export const EROSION_RESOLVE = /* glsl */ `
 ${COMMON}
 ${CUBIC_SAMPLE}
+${WORLD_NOISE}
+${MOUNTAIN_FORM}
 uniform sampler2D source, eroded, original;
 uniform float areaScale;
 out vec4 frag;
@@ -579,7 +522,64 @@ void main(){
   vec4 after=cubicSample(eroded,uv);
   float before=cubicSample(original,uv).r;
   float drainage=sat(log2(max(after.y*areaScale,1.))/DRAINAGE_LOG_RANGE);
-  frag=vec4(h+after.x-before,drainage,0,1);
+  float land=h+after.x-before;
+  if(cliffs>0.){
+    vec2 stepUv=vec2(1./float(textureSize(eroded,0).x),0.);
+    vec2 rise=vec2(cubicSample(eroded,uv+stepUv.xy).r-cubicSample(eroded,uv-stepUv.xy).r,
+                   cubicSample(eroded,uv+stepUv.yx).r-cubicSample(eroded,uv-stepUv.yx).r)/(2.*stepUv.x*tileSize);
+    float rugged=smoothstep(WALL_SLOPE.x,WALL_SLOPE.y,length(rise));
+    ivec3 tile=ivec3(round(worldTileCell));
+    vec3 place=worldTileFrac+worldDeltaTile(relKmOf(uv));
+    land=withWalls(land,WallSite(tile,place,rugged,baseWaterLevelKm));
+  }
+  frag=vec4(land,drainage,0,1);
+}
+`;
+
+/**
+ * Piles debris below the walls. Frost breaks stones off a wall, and they fill the hollow between its foot and the
+ * ground before it: an apron that is steep at the wall and runs out into the valley, with cones below the chimneys.
+ * The ground averaged over the reach of such an apron lies above the true ground in just these hollows.
+ */
+export const BAKE_TALUS = /* glsl */ `
+${COMMON}
+uniform sampler2D source;
+uniform float texelKm, cliffs, baseWaterLevelKm;
+out vec4 frag;
+
+const int RINGS=5,SPOKES=10;
+/** Reach (km) of an apron from the foot of its wall. */
+const float APRON_KM=.44;
+/** Share of the hollow that fills up, and the depth (km) below which a hollow keeps its shape. */
+const float FILLED=.86,SHALLOW_KM=.006;
+/** Slope (rise over run) of the mountain side past which stones do not come to rest. */
+const vec2 REPOSE=vec2(.85,1.5);
+
+float heightAt(vec2 texel){return textureLod(source,texel/vec2(textureSize(source,0)),0.).r;}
+
+void main(){
+  vec2 here=gl_FragCoord.xy;
+  vec4 land=texelFetch(source,ivec2(here),0);
+  float dry=smoothstep(0.,.05,land.r-baseWaterLevelKm);
+  if(cliffs<=0.||dry<=0.){frag=vec4(land.rg,0.,1.);return;}
+  float sum=land.r,weights=1.;
+  vec2 rise=vec2(0);
+  for(int ring=1;ring<=RINGS;ring++){
+    float share=float(ring)/float(RINGS);
+    float reach=APRON_KM*share;
+    float weight=exp(-2.2*share*share)*share*1.6;
+    for(int k=0;k<SPOKES;k++){
+      float a=(float(k)+.5*float(ring&1))*TAU/float(SPOKES);
+      vec2 dir=vec2(cos(a),sin(a));
+      float h=heightAt(here+dir*reach/texelKm);
+      sum+=h*weight;
+      weights+=weight;
+      rise+=dir*h*(2./(float(SPOKES*RINGS)*reach));
+    }
+  }
+  float hollow=max(0.,sum/weights-land.r-SHALLOW_KM);
+  float rests=1.-smoothstep(REPOSE.x,REPOSE.y,length(rise));
+  frag=vec4(land.r+hollow*FILLED*rests*dry*min(1.,cliffs*1.5),land.g,0.,1.);
 }
 `;
 

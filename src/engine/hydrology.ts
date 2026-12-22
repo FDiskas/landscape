@@ -200,6 +200,42 @@ export function routeWater(probe: Float32Array, basin: Catchment): WaterFields {
     if (spill[i] === spill[j]) pool[i] = pool[j]!;
   }
 
+  // The coarse cells find a basin's spill level along the lines between their lowest points. Its true rim can be lower
+  // somewhere in between. Water would then stop at the edge of a cell, as a pond with square corners, so it drains
+  // down to that rim, but not below the water that it flows into.
+  const drained = new Uint8Array(count);
+  const isSameBasin = (i: number, j: number) => lake(j) && spill[j] === spill[i];
+  for (const start of order) {
+    if (drained[start] || !lake(start) || height[start]! <= datum) continue;
+    drained[start] = 1;
+    const basinCells = [start];
+    let rim = Infinity, receiving = datum;
+    for (let k = 0; k < basinCells.length; k++) {
+      const i = basinCells[k]!;
+      const x = (i%n)*4, y = Math.floor(i/n)*4;
+      const outlet = next[i]!;
+      if (!isSameBasin(i, outlet)) receiving = Math.max(receiving, pool[outlet]!);
+      for (const d of neighbours) {
+        const j = i + d;
+        if (j < 0 || j >= count || Math.abs(j%n - i%n) > 1) continue;
+        if (isSameBasin(i, j)) {
+          if (drained[j]) continue;
+          drained[j] = 1;
+          basinCells.push(j);
+          continue;
+        }
+        const dx = j%n - i%n, dy = Math.floor(j/n) - Math.floor(i/n);
+        if (dx !== 0 && dy !== 0) continue;
+        for (let t = 0; t < 4; t++) {
+          const u = x + (dx > 0 ? 3 : dx < 0 ? 0 : t), v = y + (dy > 0 ? 3 : dy < 0 ? 0 : t);
+          rim = Math.min(rim, Math.max(heights[2*index(u,v)]!, heights[2*index(u+dx,v+dy)]!));
+        }
+      }
+    }
+    const surface = Math.max(receiving, rim);
+    for (const i of basinCells) pool[i] = Math.min(pool[i]!, surface);
+  }
+
   for (const i of order) {
     const j = next[i]!;
     const u = main[i] === -1 ? i : main[i]!;
@@ -393,15 +429,31 @@ export function routeWater(probe: Float32Array, basin: Catchment): WaterFields {
     // All cells in a contributing depression share the spill level,
     // including the quiet arms away from the through-flow.
     const filled = new Uint8Array(count);
-    for (const i of order) {
-      if (!lake(i) || height[i]! <= datum) continue;
-      const j = next[i]!;
-      if (discharge(j) < minFlow && !filled[j]) continue;
+    const reached: number[] = [];
+    function fill(i: number) {
       filled[i] = 1;
+      reached.push(i);
       const x = (i%n)*4, y = Math.floor(i/n)*4;
       for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) {
         const p = 2*index(x+a,y+b);
         heights[p+1] = pool[i]!;
+      }
+    }
+    for (const i of order) {
+      if (!lake(i) || height[i]! <= datum) continue;
+      const j = next[i]!;
+      if (discharge(j) >= minFlow || filled[j]) fill(i);
+    }
+    // Some arms of a basin drain to its sill by a path of their own, which carries too little water to count.
+    // Left dry they end the lake in a wall of water, so it spreads to every cell with the same spill level.
+    for (let k = 0; k < reached.length; k++) {
+      const i = reached[k]!;
+      for (const d of neighbours) {
+        const j = i + d;
+        if (j < 0 || j >= count || Math.abs(j%n - i%n) > 1 || filled[j]) continue;
+        if (!lake(j) || spill[j] !== spill[i] || height[j]! <= datum) continue;
+        pool[j] = pool[i]!;
+        fill(j);
       }
     }
     for (const i of order) carve(i);

@@ -1,4 +1,9 @@
-import stars8kUrl from "../assets/stars-8k.bin";
+import nx8k from "../assets/stars-8k/nx.jpg";
+import ny8k from "../assets/stars-8k/ny.jpg";
+import nz8k from "../assets/stars-8k/nz.jpg";
+import px8k from "../assets/stars-8k/px.jpg";
+import py8k from "../assets/stars-8k/py.jpg";
+import pz8k from "../assets/stars-8k/pz.jpg";
 import type { DeviceClass } from "./capabilities";
 
 /**
@@ -13,11 +18,10 @@ import type { DeviceClass } from "./capabilities";
  *   or telephoto zoom can resolve it, and releases it when no longer needed.
  */
 
-const BUNDLE_MAGIC = "STARMAP1";
-const BUNDLE_HEADER_BYTES = 40;
-const FACE_NAMES = ["px", "nx", "py", "ny", "pz", "nz"] as const;
-export const STAR_FACE_COUNT = FACE_NAMES.length;
-const DETAIL_BASE_URL = "/assets/stars-16k";
+const RUNTIME_FACE_URLS = [px8k, nx8k, py8k, ny8k, pz8k, nz8k] as const;
+const RUNTIME_FACE_SIZE = 2048;
+const DETAIL_FACE_URLS = ["px", "nx", "py", "ny", "pz", "nz"].map((name) => `/assets/stars-16k/${name}.jpg`);
+export const STAR_FACE_COUNT = RUNTIME_FACE_URLS.length;
 const MIN_DETAIL_MAX_TEXTURE_SIZE = 8192;
 const DETAIL_FACE_SIZE = 4096;
 
@@ -35,11 +39,6 @@ void main(){
   frag=vec4(linearRgb*boost,1.);
 }
 `;
-
-export interface StarBundle {
-  readonly faceSize: number;
-  readonly faces: readonly Uint8Array[];
-}
 
 /** Cube-map storage of one graphics API. */
 export interface StarCubeStore<Cube> {
@@ -72,31 +71,13 @@ export interface StarMapOptions {
   readonly onReady: () => void;
 }
 
-/** Parses a `STARMAP1` 6-face bundle into its face size and raw encoded face payloads. */
-export function parseStarBundle(bytes: Uint8Array): StarBundle {
-  if (bytes.byteLength < BUNDLE_HEADER_BYTES) throw new Error("Star map bundle is truncated.");
-  for (let i = 0; i < BUNDLE_MAGIC.length; i++) {
-    if (bytes[i] !== BUNDLE_MAGIC.charCodeAt(i)) throw new Error("Invalid star map bundle header.");
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const faceSize = view.getUint32(12, true);
-  if (faceSize <= 0 || (faceSize & (faceSize - 1)) !== 0) throw new Error(`Invalid star map face size: ${faceSize}.`);
-  const faces: Uint8Array[] = [];
-  let offset = BUNDLE_HEADER_BYTES;
-  for (let i = 0; i < STAR_FACE_COUNT; i++) {
-    const length = view.getUint32(16 + i * 4, true);
-    if (offset + length > bytes.byteLength) throw new Error(`Star map face ${i} exceeds bundle length.`);
-    faces.push(bytes.subarray(offset, offset + length));
-    offset += length;
-  }
-  return { faceSize, faces };
-}
-
-async function decodeImageBytes(bytes: Uint8Array): Promise<ImageBitmap> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: "image/jpeg" });
-  return createImageBitmap(blob, { colorSpaceConversion: "none" });
+/** Null when the response is not a square face of the expected size. */
+async function decodeFace(response: Response, faceSize: number): Promise<ImageBitmap | null> {
+  if (!response.ok) return null;
+  const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none" });
+  if (bitmap.width === faceSize && bitmap.height === faceSize) return bitmap;
+  bitmap.close();
+  return null;
 }
 
 /** Manages lazy 8K runtime loading and optional 16K detail loading for the night-sky star map. */
@@ -177,37 +158,27 @@ export class StarMapLoader<Cube> {
   }
 
   private async loadRuntime(): Promise<void> {
-    const response = await fetch(stars8kUrl);
-    if (!response.ok || this.disposed) return;
-    const bundle = parseStarBundle(new Uint8Array(await response.arrayBuffer()));
-    if (this.disposed || bundle.faceSize > this.options.maxTextureSize) return;
-    const cube = await this.uploadCubeFaces(bundle.faceSize, async (faceIndex) => decodeImageBytes(bundle.faces[faceIndex]!));
+    if (this.disposed || RUNTIME_FACE_SIZE > this.options.maxTextureSize) return;
+    const cube = await this.uploadCubeFaces(RUNTIME_FACE_SIZE, async (faceIndex) =>
+      decodeFace(await fetch(RUNTIME_FACE_URLS[faceIndex]!), RUNTIME_FACE_SIZE),
+    );
     if (!cube) return;
     if (this.disposed) {
       this.cubes.delete(cube);
       return;
     }
     this.runtimeTexture = cube;
-    this.runtimeFaceSize = bundle.faceSize;
+    this.runtimeFaceSize = RUNTIME_FACE_SIZE;
     this.options.onReady();
   }
 
   private async loadDetail(): Promise<boolean> {
     if (this.disposed || DETAIL_FACE_SIZE > this.options.maxTextureSize) return false;
-    const fetchFace = async (faceIndex: number): Promise<ImageBitmap | null> => {
-      const response = await fetch(`${DETAIL_BASE_URL}/${FACE_NAMES[faceIndex]}.jpg`);
-      if (!response.ok) {
-        if (response.status === 404) this.detailUnavailable = true;
-        return null;
-      }
-      const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none" });
-      if (bitmap.width !== DETAIL_FACE_SIZE || bitmap.height !== DETAIL_FACE_SIZE) {
-        bitmap.close();
-        return null;
-      }
-      return bitmap;
-    };
-    const cube = await this.uploadCubeFaces(DETAIL_FACE_SIZE, fetchFace);
+    const cube = await this.uploadCubeFaces(DETAIL_FACE_SIZE, async (faceIndex) => {
+      const response = await fetch(DETAIL_FACE_URLS[faceIndex]!);
+      if (response.status === 404) this.detailUnavailable = true;
+      return decodeFace(response, DETAIL_FACE_SIZE);
+    });
     if (!cube) return false;
     if (this.disposed) {
       this.cubes.delete(cube);

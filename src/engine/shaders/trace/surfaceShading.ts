@@ -10,7 +10,7 @@ struct Reflection {
 Reflection noReflection(){return Reflection(vec3(0,1,0),vec3(0),0.);}
 
 // Rock is textured in world space (3D noise), so cliffs do not stretch a ground projection.
-const vec3 ROCK_DARK=vec3(.068,.065,.060), ROCK_LIGHT=vec3(.22,.21,.192);
+const vec3 ROCK_DARK=vec3(.075,.073,.069), ROCK_LIGHT=vec3(.27,.260,.240);
 const vec3 SCREE=vec3(.2,.195,.185);
 
 /**
@@ -25,7 +25,30 @@ vec2 rockBeds(vec2 xz,float ground,float fp){
   return mix(vec2(.5),vec2(fract(s),tone),resolved);
 }
 
-vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
+/**
+ * What the rock of a whole mountain side is made of: series of beds 30 to 90 m thick, each with a tone of its own,
+ * and kinds of rock that change over a few km. These are the largest marks on a face, the ones seen from afar.
+ */
+vec3 rockSeries(vec3 p,float ground,float fp){
+  vec4 kind=solidNoise(p,3.1,fp);
+  vec4 fold=solidNoise(p,.9,fp);
+  float seat=cubicSampleLod(heightTex,p.xz/tileSize,BED_MIP).r+dot(p.xz,vec2(.13,-.08))+(fold.g-.48)*.16;
+  float tone=0.,weight=.62,thick=.088;
+  for(int i=0;i<2;i++){
+    float s=seat/thick+float(i)*3.7;
+    float at=floor(s),f=s-at;
+    float here=hashCell(ivec3(int(at),i,5),811u).x,above=hashCell(ivec3(int(at)+1,i,5),811u).x;
+    float edge=clamp(fp/thick,.10,.5);
+    tone+=(mix(here,above,smoothstep(1.-edge*2.,1.,f))-.5)*weight*(1.-smoothstep(.3,.9,fp/thick));
+    thick*=.37;weight*=.6;
+  }
+  float shown=mix(.30,1.,smoothstep(.05,.5,bedding))*mix(.45,1.,smoothstep(.38,.6,kind.b));
+  float light=1.+1.15*tone*shown+.9*(kind.g-.48);
+  vec3 warm=vec3(1.08,1.,.87),cool=vec3(.95,1.,1.02);
+  return clamp(light,.5,1.6)*mix(cool,warm,smoothstep(.34,.64,kind.a*.5+fold.b*.5+tone*.35));
+}
+
+vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds,float carved){
   vec4 coarse=solidNoise(p,.6,fp);
   vec4 fine=solidNoise(p,.052,fp*.45);
   vec4 grain=solidNoise(p,.006,fp);
@@ -35,10 +58,14 @@ vec3 rockAlbedo(vec3 p,float fp,float drainage,vec2 beds){
   float seam=abs(joints.g-.46+(fine.b-.47)*.22);
   float fracture=(1.-smoothstep(.006,.041,seam))*(1.-smoothstep(.003,.016,fp));
   float tone=coarse.g*.26+joints.b*.26+fine.g*.36+grain.b*.12;
-  vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,smoothstep(.28,.65,tone))*rockTint;
+  // Limestone and dolomite are pale all over. Stains and joints mark them less than they do dark rock.
+  float marked=mix(1.,.42,smoothstep(.1,.5,bedding));
+  vec3 rock=mix(ROCK_DARK,ROCK_LIGHT,1.-(1.-smoothstep(.28,.65,tone))*marked)*rockTint;
   rock*=mix(.91,1.09,beds.y);
+  // Frost keeps the crests of ribs fresh. Water stains the gullies.
+  rock*=1.-.24*marked*max(carved,0.)+.14*max(-carved,0.);
   rock=mix(rock,rock*vec3(1.12,1.,.84),smoothstep(.55,.8,coarse.b)*.6);
-  rock*=1.-.44*smoothstep(.47,.71,joints.g)-.36*fracture;
+  rock*=1.-(.44*smoothstep(.47,.71,joints.g)+.36*fracture)*(.35+.65*marked);
   // Crusts of lichen on the lower, damper rock.
   float lichen=smoothstep(.6,.8,fine.a)*(1.-smoothstep(treeLine,treeLine+.4,p.y));
   rock=mix(rock,vec3(.16,.15,.085),lichen*.45);
@@ -81,9 +108,10 @@ vec4 rockBump(vec3 p,vec3 n,float fp){
   vec3 along=cross(across,n);
   vec3 gradient=vec3(0);
   float cavity=0.;
-  float tile=.173;
-  float amplitude=.126;
-  for(int i=0;i<4;i++){
+  // Larger forms are gullies and ribs. Noise that knows no downhill would crumple the face like paper.
+  float tile=.058;
+  float amplitude=.10;
+  for(int i=0;i<3;i++){
     float keep=1.-smoothstep(.045,.15,fp/tile);
     if(keep<.01)break;
     float tilt=i%2==0?.23:-.42;
@@ -95,7 +123,7 @@ vec4 rockBump(vec3 p,vec3 n,float fp){
     float h=slabHeight(q,lod);
     float da=slabHeight(q+fault*across*stepSize,lod)-h;
     float db=slabHeight(q+fault*along*stepSize,lod)-h;
-    gradient+=(da*across+db*along)*keep*amplitude/stepSize;
+    gradient+=(da*across+db*along)*keep*amplitude*mix(1.,.62,smoothstep(.1,.5,bedding))/stepSize;
     cavity+=clamp((h-.12)*1.4,-.14,.095)*keep;
     tile*=.31;
     amplitude*=.76;

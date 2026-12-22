@@ -13,6 +13,9 @@ const vec2 REGION_FADE_KM=vec2(60.,170.);
 // Where that map ends, as a share of its edge: a wide belt, so that no rim shows.
 const vec2 REGION_RIM=vec2(.26,.49);
 const float REGION_KM=${REGION_KM.toFixed(1)};
+/** Tiles per Earth radius of the spurs and ribs that the region map is too coarse to hold. */
+const vec2 REGION_SPURS=vec2(1130.,2670.);
+const int REGION_SHADOW_TAPS=6;
 const float ORBITAL_BLEND_START_KM=12.,ORBITAL_VIEW_KM=22.;
 
 float orbitalBlend(){return max(smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm),1.-patchShare);}
@@ -95,7 +98,29 @@ float globeShadedElevationKm(vec3 ecef){
     }
     elev+=extra*reliefScale*land;
   }
+  if(ground.region>.01&&land>.01){
+    // The region map ends at 219 m a texel. Spurs and gullies below that show only in the light on a slope.
+    float footprint=.22/EARTH_RADIUS;
+    float spurs=1.-abs(irregularNoise(ecef*REGION_SPURS.x,footprint*REGION_SPURS.x).g-.48)*4.;
+    float ribs=1.-abs(irregularNoise(ecef.zxy*REGION_SPURS.y,footprint*REGION_SPURS.y).b-.48)*4.;
+    float rugged=smoothstep(.06,.7,elev-ground.water);
+    elev+=(spurs*.085+ribs*.045)*rugged*ground.region*reliefScale*land;
+  }
   return elev;
+}
+
+/** How much sun reaches a point of the region map past the peaks that stand between them. */
+float regionSunlight(vec3 p){
+  if(sunDir.y<=0.)return 1.;
+  float seen=1.,reach=.7;
+  for(int i=0;i<REGION_SHADOW_TAPS;i++){
+    vec3 q=p+sunDir*reach;
+    float r=length(q-EARTH_CENTER);
+    vec3 region=regionRelief(localDirToEcef((q-EARTH_CENTER)/r));
+    if(region.z>.5)seen=min(seen,smoothstep(-.05,.05,(r-EARTH_RADIUS-region.x)/reach));
+    reach*=2.15;
+  }
+  return seen;
 }
 
 /** Normal of the real Earth terrain sphere at an ECEF point (pole-safe, cubic-filtered). */
@@ -205,11 +230,16 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
     float greenland=globeGeoRegion(latDeg,lonDeg,60.,83.,-72.,-16.,3.)*smoothstep(.4,1.1,elevKm);
     float antarctica=1.-smoothstep(-70.,-64.,latDeg);
     float iceSheet=max(greenland,antarctica);
-    float snowMask=max(smoothstep(effectiveSnowKm-.35,effectiveSnowKm+.45,elevKm),iceSheet)*sat(snowSetting);
+    float level=dot(n,uLocal);
+    // Close to the ground the snow obeys the slope as it does in the patch: walls stay bare, and the line is as sharp.
+    float held=mix(1.,smoothstep(.66,.84,level),nearGlobe);
+    vec2 snowBand=mix(vec2(-.35,.45),vec2(-.10,.30),nearGlobe);
+    float snowMask=max(smoothstep(effectiveSnowKm+snowBand.x,effectiveSnowKm+snowBand.y,elevKm)*held,iceSheet)*sat(snowSetting);
     vec3 snowCol=mix(vec3(.82,.87,.94),vec3(.72,.83,.96),iceSheet);
     landAlbedo=mix(landAlbedo,snowCol,snowMask);
 
     float skyOcc=.65+.35*sat(dot(n,uLocal));
+    if(ground.region>.5&&nearGlobe>.01)cloudVis*=mix(1.,regionSunlight(p),nearGlobe);
     vec3 groundShade=landAlbedo*(sunLit*ndl*cloudVis+ambient*skyOcc);
     // Sub-pixel channels contribute by area, fading into the mapped coverage.
     float lakeMask=smoothstep(.72,.92,inlandWater)*(1.-ground.region);
@@ -245,6 +275,9 @@ float globeSurfaceHeight(vec3 p,float radius){
   return height;
 }
 
+/** Most steps of a ray that skims the ground toward the horizon. */
+const int GLOBE_STEPS=300;
+
 /** Intersects the real Earth sphere (with mountain relief steps) and returns hit distance or -1. */
 float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   vec3 center=vec3(0.,-EARTH_RADIUS,0.);
@@ -257,7 +290,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   float t=tStart;
   float prevT=t;
   bool nearHorizon=cameraAltitudeKm<120.;
-  int steps=nearHorizon?60:40;
+  int steps=nearHorizon?GLOBE_STEPS:40;
   float dt=nearHorizon?max(.22,(tEnd-tStart)*.001):(tEnd-tStart)/float(steps);
   // From above, the first few kilometres are almost always clear air.
   // Keep the fine spacing for the local relief and grazing mountain rays.
@@ -265,7 +298,7 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
     float slope=abs(dot(rd,normalize(ro+rd*sea.x-center)));
     if(slope>.12)dt=max(dt,(tEnd-tStart)/12.);
   }
-  for(int i=0;i<=60;i++){
+  for(int i=0;i<=GLOBE_STEPS;i++){
     if(i>steps)break;
     vec3 p=ro+rd*t;
     vec3 v=p-center;
@@ -285,7 +318,10 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
     }
     if(t>=tEnd)break;
     prevT=t;
-    t=min(tEnd,t+dt);
+    // Near a range, step by the height above it. The long strides of the open air would cut slices out of its crests.
+    float stride=dt;
+    if(nearHorizon&&i<steps*5/6)stride=min(dt,max((r-EARTH_RADIUS-h)*.66,.05+t*max(.0018,pixelAngle*1.6)));
+    t=min(tEnd,t+stride);
     if(nearHorizon)dt*=1.085;
   }
   return sea.x>tMin&&sea.x<1e8?sea.x:-1.;

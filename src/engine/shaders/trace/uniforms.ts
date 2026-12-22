@@ -27,6 +27,8 @@ uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, rip
 uniform float fog, fogHeight;
 // The weather of the fog (0..1): x the sun's heat burning it off, y wind, z steam off the water, w a calm clear night pooling it.
 uniform vec4 fogWeather;
+// How clearly (0..1) the rock shows its beds: faint in crystalline ranges, strong in limestone and canyon country.
+uniform float bedding;
 // Plan direction the wind blows toward.
 uniform vec2 fogWind;
 // Phase (radians) of the fog's slow breathing: it follows the animation clock, so a frozen frame has one fixed phase.

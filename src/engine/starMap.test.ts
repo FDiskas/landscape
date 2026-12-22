@@ -1,46 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { cubeFaceDirection } from "../../scripts/build-star-map";
-import { parseStarBundle } from "./starMap";
 
-describe("parseStarBundle", () => {
-  test("decodes the shipped 8K star map bundle with six valid JPEG faces", () => {
-    const bytes = new Uint8Array(readFileSync("src/assets/stars-8k.bin"));
-    const bundle = parseStarBundle(bytes);
-    expect(bundle.faceSize).toBe(2048);
-    expect(bundle.faces).toHaveLength(6);
-    for (const face of bundle.faces) {
-      expect(face.byteLength).toBeGreaterThan(100_000);
-      // JPEG SOI marker: 0xFF 0xD8
-      expect(face[0]).toBe(0xff);
-      expect(face[1]).toBe(0xd8);
+const FRAME_HEADER_PROGRESSIVE = 0xc2;
+
+/** Reads the size from the frame header of a progressive JPEG. */
+function jpegSize(bytes: Buffer): { readonly width: number; readonly height: number } {
+  let at = 2;
+  while (bytes[at + 1] !== FRAME_HEADER_PROGRESSIVE) at += 2 + bytes.readUInt16BE(at + 2);
+  return { height: bytes.readUInt16BE(at + 5), width: bytes.readUInt16BE(at + 7) };
+}
+
+describe("committed star faces", () => {
+  test.each([
+    ["stars-8k", 2048],
+    ["stars-16k", 4096],
+  ])("%s has six square JPEG faces of %i pixels", (dir, faceSize) => {
+    for (const name of ["px", "nx", "py", "ny", "pz", "nz"]) {
+      const bytes = readFileSync(`src/assets/${dir}/${name}.jpg`);
+      expect(bytes.readUInt16BE(0)).toBe(0xffd8);
+      expect(jpegSize(bytes)).toEqual({ width: faceSize, height: faceSize });
     }
-  });
-
-  test("rejects truncated bundles", () => {
-    expect(() => parseStarBundle(new Uint8Array(12))).toThrow();
-  });
-
-  test("rejects invalid magic headers", () => {
-    const bytes = new Uint8Array(64);
-    bytes.set(new TextEncoder().encode("BADMAGIC"), 0);
-    expect(() => parseStarBundle(bytes)).toThrow();
-  });
-
-  test("rejects non-power-of-two face sizes", () => {
-    const bytes = new Uint8Array(64);
-    bytes.set(new TextEncoder().encode("STARMAP1"), 0);
-    new DataView(bytes.buffer).setUint32(12, 3000, true);
-    expect(() => parseStarBundle(bytes)).toThrow();
-  });
-
-  test("rejects bundles whose declared face sizes overrun the buffer", () => {
-    const bytes = new Uint8Array(48);
-    bytes.set(new TextEncoder().encode("STARMAP1"), 0);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(12, 2048, true);
-    view.setUint32(16, 1024, true);
-    expect(() => parseStarBundle(bytes)).toThrow();
   });
 });
 

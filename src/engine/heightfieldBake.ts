@@ -35,12 +35,18 @@ export function reliefBudget(deviceClass: DeviceClass): ReliefBudget {
     : { passes: DESKTOP_EROSION_PASSES, passesPerTick: DESKTOP_PASSES_PER_TICK, stripRows: DESKTOP_STRIP_ROWS };
 }
 
+/** Uniforms of the passes that place relief on the Earth, for the patch in which the camera flies. */
+export function patchUniforms(terrain: UniformValues, size: number): UniformValues {
+  return { ...terrain, texSize: [size, size], tileSize: TILE_KM, noiseTileSize: NOISE_TILE_KM, regional: 0 };
+}
+
 export interface HeightfieldPrograms {
   readonly terrain: ShaderProgram;
   readonly erosionFlow: ShaderProgram;
   readonly erosionStep: ShaderProgram;
   readonly erosionSeed: ShaderProgram;
   readonly erosionResolve: ShaderProgram;
+  readonly talus: ShaderProgram;
 }
 
 export interface HeightfieldBakeConfig {
@@ -58,9 +64,11 @@ interface BakeScratch {
   readonly original: RenderTexture;
   /** Coarse ping-pong erosion state: height, drainage area, flow terms. */
   readonly state: readonly [RenderTexture, RenderTexture];
+  /** Full-resolution heights after erosion, before debris piles up below the walls. */
+  readonly eroded: RenderTexture;
 }
 
-type BakeStage = "source" | "seed" | "erode" | "resolve";
+type BakeStage = "source" | "seed" | "erode" | "resolve" | "talus";
 
 interface ActiveBake {
   readonly key: string;
@@ -130,7 +138,11 @@ export class HeightfieldBake {
         this.stepErode(job);
         return false;
       }
-      if (this.stepResolve(job)) {
+      if (job.stage === "resolve") {
+        this.stepResolve(job);
+        return false;
+      }
+      if (this.stepTalus(job)) {
         this.cancel();
         return true;
       }
@@ -156,12 +168,8 @@ export class HeightfieldBake {
     const gl = this.gl;
     bindTexture(gl, UNIT.earthDem, gl.TEXTURE_2D, this.earthDemTexture);
     this.programs.terrain.use({
-      ...job.terrain,
+      ...patchUniforms(job.terrain, this.heightmapSize),
       earthDemTex: UNIT.earthDem,
-      texSize: [this.heightmapSize, this.heightmapSize],
-      tileSize: TILE_KM,
-      noiseTileSize: NOISE_TILE_KM,
-      regional: 0,
     });
     drawStripSlice(
       gl,
@@ -201,16 +209,37 @@ export class HeightfieldBake {
     }
   }
 
-  private stepResolve(job: ActiveBake): boolean {
+  private stepResolve(job: ActiveBake): void {
     const gl = this.gl;
     bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, job.scratch.source.texture);
     bindTexture(gl, UNIT.bakeEroded, gl.TEXTURE_2D, job.scratch.state[0].texture);
     bindTexture(gl, UNIT.bakeOriginal, gl.TEXTURE_2D, job.scratch.original.texture);
     this.programs.erosionResolve.use({
+      ...patchUniforms(job.terrain, this.heightmapSize),
       source: UNIT.bakeSource,
       eroded: UNIT.bakeEroded,
       original: UNIT.bakeOriginal,
       areaScale: EROSION_FACTOR * EROSION_FACTOR,
+    });
+    drawStripSlice(
+      gl,
+      { framebuffer: job.scratch.eroded.framebuffer, size: this.heightmapSize },
+      { startRow: job.row, rowCount: this.budget.stripRows },
+    );
+    job.row += this.budget.stripRows;
+    if (job.row >= this.heightmapSize) {
+      job.row = 0;
+      job.stage = "talus";
+    }
+  }
+
+  private stepTalus(job: ActiveBake): boolean {
+    const gl = this.gl;
+    bindTexture(gl, UNIT.bakeSource, gl.TEXTURE_2D, job.scratch.eroded.texture);
+    this.programs.talus.use({
+      ...patchUniforms(job.terrain, this.heightmapSize),
+      texelKm: TILE_KM / this.heightmapSize,
+      source: UNIT.bakeSource,
     });
     drawStripSlice(
       gl,
@@ -234,7 +263,8 @@ export class HeightfieldBake {
       const original = alloc(gl.RGBA32F, this.erosionSize);
       const stateA = alloc(gl.RGBA32F, this.erosionSize);
       const stateB = alloc(gl.RGBA32F, this.erosionSize);
-      return { source, original, state: [stateA, stateB] };
+      const eroded = alloc(gl.RG32F, this.heightmapSize);
+      return { source, original, state: [stateA, stateB], eroded };
     } catch (problem) {
       for (const target of created) deleteRenderTexture(gl, target);
       throw problem;
@@ -242,7 +272,7 @@ export class HeightfieldBake {
   }
 
   private disposeScratch(scratch: BakeScratch): void {
-    for (const target of [scratch.source, scratch.original, ...scratch.state]) deleteRenderTexture(this.gl, target);
+    for (const target of [scratch.source, scratch.original, ...scratch.state, scratch.eroded]) deleteRenderTexture(this.gl, target);
   }
 
   /** Down-samples the full heightfield into the coarse grid twice: kept as is, and as the erosion start. */

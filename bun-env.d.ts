@@ -13,7 +13,7 @@ declare module "*.gz" {
   export = path;
 }
 
-declare module "*.bin" {
+declare module "*.jpg" {
   const path: string;
   export = path;
 }

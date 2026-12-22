@@ -1,5 +1,4 @@
 # Finished VR pictures, made by `bun run vr-scenes`
 *.vrp binary linguist-generated
 
-*.bin binary
 *.gz binary

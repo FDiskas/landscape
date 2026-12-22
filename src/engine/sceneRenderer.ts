@@ -26,6 +26,8 @@ export abstract class SceneRenderer<StarCube> {
   protected abstract readonly starMap: StarMapLoader<StarCube>;
   protected hasBakedTerrain = false;
   private previewNeedsDetail = false;
+  /** A still also draws small helper pictures, which must not drop the 16K map as the live view does. */
+  private isDrawingStill = false;
 
   protected constructor(protected readonly earthDem: EarthDem) {}
 
@@ -59,6 +61,7 @@ export abstract class SceneRenderer<StarCube> {
   /** Ensures the star map is ready for a dark-sky or orbital still export (plus 16K detail for 4K/5K on desktop). */
   async prepareStillStarMap(scene: ResolvedScene, altitudeKm: number, longEdgePx: number): Promise<void> {
     if (scene.stars <= STAR_MAP_MIN_STRENGTH && altitudeKm < STAR_MAP_ORBIT_ALTITUDE_KM) return;
+    this.isDrawingStill = true;
     await this.starMap.ensureRuntimeForExport();
     if (longEdgePx >= STILL_DETAIL_MIN_EDGE && this.starMap.canUseDetail) {
       await this.starMap.ensureDetail();
@@ -67,6 +70,7 @@ export abstract class SceneRenderer<StarCube> {
 
   /** Frees optional 16K detail after a still export if the live preview does not resolve it. */
   releaseStillStarMap(): void {
+    this.isDrawingStill = false;
     if (!this.previewNeedsDetail) this.starMap.releaseDetail();
   }
 
@@ -75,7 +79,7 @@ export abstract class SceneRenderer<StarCube> {
     const needsStars = frame.scene.stars > STAR_MAP_MIN_STRENGTH || frame.camera.altitude >= STAR_MAP_ORBIT_ALTITUDE_KM;
     if (needsStars) {
       this.starMap.requestRuntime();
-      const isPreview = options.quality !== QUALITY.final && !options.region && !options.fullResolution;
+      const isPreview = !this.isDrawingStill && options.quality !== QUALITY.final && !options.region && !options.fullResolution;
       if (isPreview) this.matchPreviewDetail((2 * this.basis(frame).tanHalfFov) / Math.max(1, target.height));
     }
     return this.starMap.state;

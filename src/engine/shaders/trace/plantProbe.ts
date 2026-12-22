@@ -60,6 +60,9 @@ vec3 probePoint(PlantProbe probe,int step,vec3 hit){
   return hit;
 }
 
+/** Part of a full stride toward the sun, another one at each step and sample. Equal strides would draw their pattern on the rock. */
+float shadowStride(int step){return .45+.55*fract(lightJitter+float(step)*.618);}
+
 /** Adds the gaps measured at a probe step; false once the shadow march is done. */
 bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
 #ifdef FOLIAGE_VOLUME
@@ -84,12 +87,12 @@ bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
     bool measured=isPlantSurface(gaps.plant);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*gaps.plant.x/probe.sunReach);
     if(probe.shade<.01||probe.sunReach>MODEL_SHADOW_REACH)return false;
-    probe.sunReach+=clamp(gaps.plant.x,.0003,.005);
+    probe.sunReach+=clamp(gaps.plant.x,.0003,.005)*shadowStride(step);
 #else
     bool measured=isPlantSurface(solid);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*solid.x/probe.sunReach);
     float crown=gaps.plants.crownGap>0.?gaps.plants.crownGap:FOLIAGE_SUN_STEP;
-    float stride=clamp(min(solid.x,crown),.0003,.005);
+    float stride=clamp(min(solid.x,crown),.0003,.005)*shadowStride(step);
     probe.sunDepth+=gaps.plants.foliage.x*stride;
     if(probe.shade<.01||probe.sunDepth>FOLIAGE_OPAQUE||probe.sunReach>MODEL_SHADOW_REACH)return false;
     probe.sunReach+=stride;

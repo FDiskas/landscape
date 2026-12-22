@@ -43,7 +43,23 @@ In a headset a shared link opens a light page with **Enter VR** and **Render in 
 
 ### Finished VR pictures
 
-`bun run vr-scenes` traces every gallery scene into `src/assets/vr/<version>/` (0.6 to 2.5 MB each, under a minute each on an Apple M4 Pro). `bun run vr-scenes <scene id>` makes one, `--force` makes existing ones again. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` gives the files new names: run the command again and delete the old files. Until then VR paints those scenes itself.
+`bun run vr-scenes` traces every gallery scene into `src/assets/vr/` (0.6 to 2.5 MB each, under a minute each on an Apple M4 Pro). `bun run vr-scenes <scene id>` makes one, `--force` makes them in any case. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` makes the stored pictures outdated: run the command again, and it replaces them. Until then VR paints those scenes itself.
+
+## Deploy
+
+A push to `main` makes Dokploy build the `Dockerfile` and start it. The server does more than serve files, so the site needs it: it stores shared scenes with their link previews, the VR pictures of shares, and previews that browsers upload. All of these lie in `/data`. Mount a persistent volume there, or a new deployment deletes them.
+
+The server bundles the page itself when it starts. `bun run build` is not part of the deployment; it writes a static copy of the page to `dist/`, without sharing, stored previews and 16K stars.
+
+Everything that needs a GPU or much memory is made on your computer and committed:
+
+| Files | Made by | When |
+| --- | --- | --- |
+| `src/assets/previews/` | `bun run previews` | after a new `PREVIEW_RENDERER_VERSION`, or a changed preset or gallery view |
+| `src/assets/vr/` | `bun run vr-scenes` | the same |
+| `src/assets/stars-8k/`, `src/assets/stars-16k/` | `bun run stars` | only after a change of `scripts/build-star-map.ts` |
+
+File names stay the same. `pictures.json` in the first two folders records which view and renderer version each picture shows; the server does not serve an outdated one, and the browser draws the picture itself until you make it again.
 
 ## Use
 
@@ -65,9 +81,9 @@ The cloud settings are for the place in view. Fly on and change them there: the 
 
 - `src/engine/` — renderer. `rendererChoice.ts` picks the graphics interface behind `landscapeRenderer.ts`. `webglRenderer.ts` runs the progressive accumulation on WebGL 2, with `glTerrain.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts` and `accumulationTarget.ts` beside it. `webgpu/` holds the same for WebGPU: `webgpuRenderer.ts`, its bakes, `liveView.ts` (rebuilds moving views from few rays) and `glsl/`, which translates the shared GLSL to WGSL at start-up. `terrainBake.ts`, `sceneRenderer.ts` and `frameUniforms.ts` serve both; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `cloudLayers.ts` decides which clouds are in the sky, `cloudStack.ts` packs them for the shader, and `lightning.ts` decides when and where a storm strikes. `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
-- `scripts/build-star-map.ts` — downloads the pinned 16K NASA Deep Star Maps 2020 EXR (verified by SHA-256, cached in `.cache/star-map/`), writes the 8K runtime cube bundle `src/assets/stars-8k.bin`, and generates optional 16K detail faces during `bun run build`.
+- `scripts/build-star-map.ts` — `bun run stars`: downloads the pinned 16K NASA Deep Star Maps 2020 EXR once (verified by SHA-256, cached in `.cache/star-map/`, never committed) and writes the 8K and 16K cube faces `src/assets/stars-8k/` and `src/assets/stars-16k/`. Needs `cjpeg` (`brew install jpeg-turbo`).
 - `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `panoramaBaker.ts` stores a finished picture, `bakedPicture.ts` shows it. `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes. `bakePace.ts` decides how many rays a bake can afford. `src/app/useQuestShare.ts` sends a shared scene to a Quest, `src/app/useVrLanding.ts` opens it there.
-- `scripts/prerender-previews.ts`, `scripts/prerender-vr-scenes.ts` — make the preview images and the finished VR pictures with the page itself, in a headless Chrome (`scripts/prerenderPage.ts`).
+- `scripts/prerender-previews.ts`, `scripts/prerender-vr-scenes.ts` — make the preview images and the finished VR pictures with the page itself, in a headless Chrome (`scripts/prerenderPage.ts`). `scripts/pictureStore.ts` keeps the files and their record together.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.
 

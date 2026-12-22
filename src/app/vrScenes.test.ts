@@ -7,14 +7,14 @@ const { view } = GALLERY[0]!;
 
 describe("vrSceneUrl", () => {
   test("knows every gallery scene, also after a reload from the address bar", () => {
-    for (const { view, file } of VR_SCENES) {
-      expect(vrSceneUrl(view)).toEndWith(`/${file}`);
-      expect(vrSceneUrl(readViewState(writeViewState(view)))).toEndWith(`/${file}`);
+    for (const { view, hash } of VR_SCENES) {
+      expect(vrSceneUrl(view)).toEndWith(`/${hash}.vrp`);
+      expect(vrSceneUrl(readViewState(writeViewState(view)))).toEndWith(`/${hash}.vrp`);
     }
   });
 
-  test("gives each scene a file of its own", () => {
-    expect(new Set(VR_SCENES.map(({ file }) => file)).size).toBe(GALLERY.length);
+  test("gives each scene a hash of its own", () => {
+    expect(new Set(VR_SCENES.map(({ hash }) => hash)).size).toBe(GALLERY.length);
   });
 
   test.each<[string, ViewState]>([

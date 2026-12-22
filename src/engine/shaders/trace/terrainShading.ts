@@ -37,7 +37,7 @@ Hillside hillside(vec2 xz,float fp,float upness,float convex,float drainage,bool
   h.cavity=(pocket.g-.47)*resolvedPockets*(.25+.75*hilly);
   h.slope=vec2(0);
   if(relief){
-    h.slope=(reliefSlope(xz,.45,.53,fp,.09)+reliefSlope(xz,.11,.59,fp,.065)+reliefSlope(xz,.028,.69,fp,.045))*(.28+.46*hilly);
+    h.slope=(reliefSlope(xz,.45,.53,fp,.09)+reliefSlope(xz,.11,.59,fp,.065)+reliefSlope(xz,.028,.69,fp,.045))*(.28+.46*hilly)*(1.-.75*(1.-smoothstep(.58,.84,upness)));
     // Ribs follow the fall line. Project the gradient, since rotating world
     // coordinates by a varying normal would stretch the texture around bends.
     h.slope-=fall*dot(h.slope,fall)*.51*hilly;
@@ -64,6 +64,59 @@ vec3 forestFloor(vec2 xz,float fp,vec4 fine,float woods){
   float twigs=smoothstep(.7,.8,litterFleck.b*.6+litterFleck.g*.4)*(1.-moss*.6);
   floor*=.8+.4*litterFleck.r;
   return mix(floor,vec3(.11,.082,.054),twigs*.6);
+}
+
+/** Tint of the light that fills the shade while the sun is low. */
+const vec3 TWILIGHT_FILL=vec3(1.20,1.02,1.03);
+/** How much paler the stones of an apron are than the rock they broke from. */
+const float SCREE_PALE=.70,SCREE_GREY=.40;
+/** Reach (km) uphill within which a wall drops its stones on the slope below. */
+const vec3 SCREE_REACH=vec3(.10,.24,.46);
+
+/** Reach (km) over which a mountain side is judged as a whole, and the mip of the heightfield that matches it. */
+const float SIDE_KM=.19;
+const int SIDE_MIP=2;
+
+/** Rise of the mountain side as a whole (d height / d xz), pointing uphill. */
+vec2 sideRise(vec2 xz){
+  float level=float(SIDE_MIP);
+  vec2 e=vec2(SIDE_KM,0.);
+  return vec2(textureLod(heightTex,(xz+e.xy)/tileSize,level).r-textureLod(heightTex,(xz-e.xy)/tileSize,level).r,
+              textureLod(heightTex,(xz+e.yx)/tileSize,level).r-textureLod(heightTex,(xz-e.yx)/tileSize,level).r)/(2.*SIDE_KM);
+}
+
+/** Scree (0..1): stones lie below a wall, on any ground close to it and further out where the slope keeps them rolling. */
+float screeBelowWalls(vec2 xz,vec3 baked,vec2 side,float ground,float fray){
+  float steep=length(side);
+  if(steep<.12||baked.y<.60)return 0.;
+  vec2 uphill=side/steep;
+  vec3 rise=vec3(baseHeight(xz+uphill*SCREE_REACH.x),baseHeight(xz+uphill*SCREE_REACH.y),baseHeight(xz+uphill*SCREE_REACH.z))-ground;
+  vec3 wall=vec3(rise.x,rise.y-rise.x,rise.z-rise.y)/vec3(SCREE_REACH.x,SCREE_REACH.y-SCREE_REACH.x,SCREE_REACH.z-SCREE_REACH.y);
+  wall=smoothstep(vec3(.95),vec3(1.45),wall+fray);
+  wall.z*=1.-smoothstep(.89,.95,baked.y);
+  return max(wall.x,max(wall.y,wall.z))*smoothstep(.68,.79,baked.y);
+}
+
+/** Snow stays lower on the shaded side of a range and higher on the sunny one, by this much (km). */
+const float SNOW_ASPECT_KM=.20;
+/** Mip of the heightfield (750 m) that says how high the mountain is on which a point lies. */
+const int MASSIF_MIP=4;
+
+/**
+ * Snow cover (0..1). It falls by the height of the mountain, not of each tooth on it, so the line runs level round a
+ * massif. From there the shape of the ground decides: gullies and hollows fill, walls stay bare, ridges are blown
+ * clean. Only the broad drift uses noise, at a scale that neither rock nor turf shares.
+ */
+float snowAt(vec2 xz,float ground,vec3 baked,float upness,float gully,float hollow,float drift){
+  if(snow<=0.)return 0.;
+  float mountainHeight=cubicSampleLod(heightTex,xz/tileSize,MASSIF_MIP).r;
+  float sunny=-baked.z*sign(earthUp.y);
+  float depth=mix(mountainHeight,ground,.52)-snowLine-SNOW_ASPECT_KM*sunny+(drift-.48)*.42+gully*.10+hollow*.12;
+  float lies=smoothstep(-.20,.10,depth);
+  if(lies<=0.)return 0.;
+  // Deep snow clings to steeper ground than a dusting does, and couloirs hold it between the walls.
+  float holds=upness+.05*smoothstep(0.,.8,depth)+.13*max(gully,0.)-.05*max(-gully,0.)+.05*hollow;
+  return smoothstep(.30,.62,lies*smoothstep(.53,.70,holds))*snow;
 }
 
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
@@ -94,7 +147,17 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Middle-scale relief catches the low sun where the baked normals are smooth; none under water.
   Hillside hill=hillside(xz,fp,nBase.y,convex,drainage,detailed,normalize(nBase.xz+vec2(1e-4)));
   float aboveWater=smoothstep(0.,.004,rel);
-  n=normalize(vec3(n.x-hill.slope.x*n.y*aboveWater,n.y,n.z-hill.slope.y*n.y*aboveWater));
+  Gullies gully=gulliesAt(xz,baked,rel,fp,GULLY_OCTAVES,gulliesLeft(p,baked.y,fp));
+  vec2 uphill=sideRise(xz);
+  float talus=screeBelowWalls(xz,baked,uphill,ground,(fine.g-.48)*.35)*aboveWater*(1.-duneStrength);
+  // Loose stones fill the gullies. Only faint streaks run down an apron.
+  gully.slope*=1.-.80*talus;
+  gully.carved*=1.-.72*talus;
+  vec2 relief=(hill.slope*(1.-.6*talus)+gully.slope)*n.y*aboveWater;
+  n=normalize(vec3(n.x-relief.x,n.y,n.z-relief.y));
+  float carved=clamp(gully.carved,-1.,1.);
+  // A gully sees less of the sky than the ribs beside it.
+  ao*=1.-.42*max(carved,0.)+.10*max(-carved,0.);
 
   // Grass holds on gentle and concave ground, broken by rock where the slope steepens.
   // How well the slope keeps soil. Smooth ground gives one clean line between rock and turf, so the edge is broken at
@@ -103,14 +166,24 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float patchy=(broad.r-.55)*.16+(fine.b-.5)*.08-hill.rock*.1
     +(solidNoise(p,.06,fp).g-.5)*.18+(solidNoise(p,.012,fp).b-.5)*.22+(solidNoise(p,.0035,fp).a-.5)*.14;
   float highRock=smoothstep(treeLine-.08,treeLine+.65,ground);
-  float hold=mix(nBase.y,n.y,.32)+patchy+drainage*.14-convex*.10-highRock*.26;
+  // On a mountain side the slope decides, and noise only frays the edge: no turf is painted on a face in patches.
+  float mountainSide=smoothstep(.12,.38,1.-baked.y);
+  // Soil needs a real bench or basin, not a step a few texels wide.
+  float side=inversesqrt(1.+dot(uphill,uphill));
+  mountainSide=max(mountainSide,smoothstep(.12,.38,1.-side));
+  float hold=mix(mix(nBase.y,side,.55*mountainSide),n.y,mix(.32,.05,mountainSide))+patchy*mix(1.,.34,mountainSide)+drainage*.14-convex*.10-highRock*.26+carved*mix(.05,.015,mountainSide)
+    -mountainSide*(.05+.05*bedding)-talus*.32;
   float humid=1.-smoothstep(.3,.78,aridity);
   float grassCover=smoothstep(.68,.8,hold)*smoothstep(0.,.003,rel)*sat(humid+wetland*.75);
   // Scree collects in hollows below steep faces, and as a ragged apron where the face gives way to turf.
   float hollow=sat(-convex*1.5+(fine.r-.5)*.4);
   float apron=smoothstep(.5,.6,hold)*(1.-smoothstep(.66,.78,hold));
   float scree=max(smoothstep(.55,.72,nBase.y)*(1.-smoothstep(.86,.95,nBase.y))*smoothstep(.1,.5,hollow)*(1.-grassCover),
-    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55)*(1.-duneStrength*.9);
+    apron*smoothstep(.35,.7,fine.g*.7+(fine.a-.5)*.4+.35)*.55);
+  // Broken rock runs down the gullies in tongues and lies there until the slope is too steep to hold it.
+  float chute=smoothstep(.02,.5,carved+(fine.g-.48)*.5)*smoothstep(.50,.66,nBase.y)*(1.-smoothstep(.86,.95,nBase.y));
+  scree=max(scree*(1.-.6*mountainSide),chute*.45*(1.-grassCover))*(1.-duneStrength*.9);
+  scree=max(scree,talus*(1.-grassCover));
   // The beach wanders: wider in coves, pinched off at points, its edge ragged at the scale of a few strides.
   float shoreWide=detailNoise(xz,.07,.61,fp).g-.48,shoreFine=detailNoise(xz,.012,.35,fp).b-.48;
   float alluvium=smoothstep(.22,.7,drainage)*smoothstep(.85,.99,nBase.y);
@@ -134,10 +207,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float verge=smoothstep(.0003,.0021,rel+shoreWide*.0023+shoreFine*.0012);
   float vegetation=smoothstep(-.003,.003,rel+(fine.g-.47)*.018+shoreWide*.005);
   grassCover=max(grassCover,max(alluvium*verge,vegetation*scarp*(1.-smoothstep(.0,.004,rel)))*(1.-sand)*sat(humid+wetland*.75));
-  // Snow lingers in gullies and hollows; wind strips the ridges.
-  float drift=(broad.g-.48)*.52+(fine.g-.48)*.27-convex*.16+drainage*.24;
-  float snowCover=smoothstep(snowLine-.12,snowLine+.09,ground+drift)
-    *smoothstep(.42,.72,n.y+drift*.38+patchy*.44)*snow;
+  float snowCover=snowAt(xz,ground,baked,mix(baked.y,n.y,.22),carved,clamp(drainage*.8-convex*.7,-1.,1.),detailNoise(xz,5.3,.19,fp).g);
 
   float frozen=frozenBanks*snow*(1.-smoothstep(.015,.09,rel))*smoothstep(.58,.88,nBase.y);
   snowCover=max(snowCover,frozen);
@@ -153,11 +223,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   scree*=1.-boulder;
 
   float sandMantle=aridity>.05?sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95):0.;
-  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand),boulder)*(1.-sandMantle*.78);
+  float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand)*(1.-.75*talus),boulder)*(1.-sandMantle*.78);
   vec4 bump=rockiness>.01?rockBump(p,n,fp):vec4(n,0.);
-  n=normalize(mix(n,bump.xyz,rockiness));
+  n=normalize(mix(n,bump.xyz,rockiness*(1.-.85*snowCover)));
+  // Snow evens out the ground under it: its surface follows the slope, with a trace of the gullies.
+  n=normalize(mix(n,normalize(vec3(nBase.x-gully.slope.x*.22,nBase.y,nBase.z-gully.slope.y*.22)),.88*snowCover));
   vec2 beds=rockBeds(xz,ground,fp);
-  vec3 rock=rockAlbedo(p,fp,drainage,beds)*clamp(1.+bump.w*.95,.52,1.15);
+  vec3 rock=rockAlbedo(p,fp,drainage,beds,carved)*rockSeries(p,ground,fp)*clamp(1.+bump.w*.95,.52,1.15);
   // The riser of each bed is shaded by the overhang of the one above.
   rock*=mix(.97,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
@@ -173,7 +245,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   }
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
   // Talus under a face is weathered and lichened, darker than fresh gravel.
-  gravel*=mix(1.,.5,apron);
+  gravel*=mix(1.,.5,apron*(1.-talus));
+  // The stones of an apron come from the wall above and are as pale as its fresh breaks. They sort into streaks.
+  float streaks=.86+.28*smoothstep(.3,.7,fine.g*.6+hill.cavity+.24)-.12*carved;
+  vec3 stones=ROCK_LIGHT*mix(rockTint,vec3(dot(rockTint,vec3(.3333))),SCREE_GREY);
+  gravel=mix(gravel,stones*SCREE_PALE*streaks,talus);
 
   vec3 albedo=mix(rock,gravel,scree);
   float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
@@ -286,15 +362,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float bankIce=frozenBanks*(1.-smoothstep(.0005,.006,lapped+.002*shoreFine));
   snowCover=max(snowCover,bankIce);
   albedo*=mix(1.,swardShade,grassCover);
-  // On rock, snow keeps to ledges and the tops of beds, and slides off the risers.
-  float ledge=1.-smoothstep(.0,.3,beds.x);
-  snowCover*=mix(1.,smoothstep(.42,.7,n.y+ledge*.18),rockiness);
 
   vec3 needles=foliageColour(SPRUCE,fine.g);
   // Where tree crowns cover only a few pixels, retain the understory
   // and shadowed canopy texture between individual trees.
   float groveFloor=smoothstep(.00016,.00106,fp)*smoothstep(.1,.71,woods);
-  float distantWoods=woods*(1.-cFade*(1.-.89*groveFloor));
+  // Stones that still move keep an apron open. The woods begin where it runs out.
+  float distantWoods=woods*(1.-cFade*(1.-.89*groveFloor))*(1.-.92*talus);
   vec3 woodsColour=needles;
   float woodsAo=.82;
   if(distantWoods>.01){
@@ -362,6 +436,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // At the edge of a shadow the last light has crossed the most air, so blue fades first.
   vec3 penumbra=pow(vec3(max(ridgeShade,.001)),vec3(0.,.2,.5));
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
+  // Under a low sun the whole sky glows, the side away from the sun as well. Together that light is pale, not purple.
+  float skyLuma=dot(sky,vec3(.2126,.7152,.0722));
+  sky=mix(sky,skyLuma*TWILIGHT_FILL,.62*(1.-smoothstep(.10,.40,sunDir.y))*sunRise());
   // A low cloud deck spreads the horizon light over the exposed floodplain.
   float skyView=cloudSunDiffusion*smoothstep(.62,1.,nBase.y)*sat(ao);
   sky+=horizon*(.38*skyView)*(1.-.7*floorShade);
@@ -385,7 +462,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     +sky*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
     +bounce*occlusion*(.6-.4*n.y)
     +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016
-    +horizon*occlusion*sideways*(.03+.09*lowSun)*(.35+.65*facing);
+    +horizon*occlusion*sideways*(.03+.13*lowSun)*(.45+.55*facing);
   float backlit=pow(sat(dot(rd,sunDir)),4.)*sunVis;
   // Diffuse light scattered from the upper canopy into the lower leaves.
   light+=sunColor*max(.0,sunDir.y)*cover*groveFloor*.085*(1.-plantShade);

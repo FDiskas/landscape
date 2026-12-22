@@ -15,7 +15,9 @@ float fogAltitude(vec3 p){return p.y+earthDrop(length(p.xz));}
 /** Floor (km) that the cold air pools on: the water, or the valley floor; on a calm clear night each hollow's floor. */
 float fogBase(vec2 xz){
   vec2 floors=textureLod(valleyFloorTex,xz/tileSize,0.).rg;
-  return max(waterAt(xz),mix(floors.x,floors.y,fogWeather.w));
+  // The water is mapped in square cells that end on dry land. Read coarsely, or the fog would show their edges.
+  float water=textureLod(heightTex,xz/tileSize,FOG_WATER_MIP).g;
+  return max(water,mix(floors.x,floors.y,fogWeather.w));
 }
 
 /**

@@ -8,7 +8,7 @@ const PREVIEW_JPEG_QUALITY = 0.86;
 /** What the scripts that make files in advance call on a page opened with `?prerender=1`. Both return data URLs. */
 export interface PrerenderHost {
   readonly preview: (hash: string) => Promise<string>;
-  readonly vrScene: (file: string) => Promise<string>;
+  readonly vrScene: (hash: string) => Promise<string>;
 }
 
 declare global {
@@ -38,9 +38,9 @@ async function renderPreview(controller: ViewportController, hash: string): Prom
   }
 }
 
-async function bakeVrScene(controller: ViewportController, file: string): Promise<string> {
-  const scene = VR_SCENES.find((candidate) => candidate.file === file);
-  if (!scene) throw new Error(`Unknown VR scene: ${file}`);
+async function bakeVrScene(controller: ViewportController, hash: string): Promise<string> {
+  const scene = VR_SCENES.find((candidate) => candidate.hash === hash);
+  if (!scene) throw new Error(`Unknown VR scene: ${hash}`);
   return toDataUrl(await controller.bakeVrScene(scene.view));
 }
 
@@ -49,7 +49,7 @@ export function usePrerenderHook(controller: ViewportController | null): void {
     if (!controller || new URLSearchParams(location.search).get("prerender") !== "1") return;
     window.__prerender = {
       preview: (hash) => renderPreview(controller, hash),
-      vrScene: (file) => bakeVrScene(controller, file),
+      vrScene: (hash) => bakeVrScene(controller, hash),
     };
     return () => {
       delete window.__prerender;

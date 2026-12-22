@@ -28,6 +28,11 @@ describe("previewKey", () => {
     expect(uniqueHashes.size).toBe(entries.length);
   });
 
+  test("gives every picture a file of its own, although presets and gallery scenes share ids", () => {
+    const entries = allPreRenderedPreviews();
+    expect(new Set(entries.map(({ file }) => file)).size).toBe(entries.length);
+  });
+
   test("recognizes fixed landscape presets and detects when the user travels away", () => {
     const fixed = presetMatrixView("alpine", "golden");
     expect(isAtFixedLandscapePreset(fixed.settings, fixed.camera)).toBe(true);

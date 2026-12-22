@@ -7,7 +7,7 @@ import { GALLERY } from "./gallery";
 import { describeViewState, readViewState, writeViewState, type ViewState } from "./urlState";
 
 /** Bump whenever shaders, palette, or lighting change so older cached previews are never served. */
-export const PREVIEW_RENDERER_VERSION = "r20261222v8";
+export const PREVIEW_RENDERER_VERSION = "r20261223v1";
 
 export const PRESET_THUMB_SIZE = { width: 192, height: 108, samples: 6 } as const;
 export const GALLERY_THUMB_SIZE = { width: 320, height: 180, samples: 8 } as const;
@@ -130,8 +130,9 @@ export function isAtFixedLandscapePreset(settings: SceneSettings, camera: Camera
 }
 
 export interface PreRenderedPreviewEntry {
-  readonly kind: "preset" | "gallery";
   readonly id: string;
+  /** Presets and gallery scenes share some ids, so each kind has a folder. */
+  readonly file: string;
   readonly hash: string;
   readonly width: number;
   readonly height: number;
@@ -146,8 +147,8 @@ export function allPreRenderedPreviews(): readonly PreRenderedPreviewEntry[] {
     for (const lighting of LIGHTING_IDS) {
       const view = presetMatrixView(landscape, lighting);
       entries.push({
-        kind: "preset",
         id: `${landscape}:${lighting}`,
+        file: `preset/${landscape}-${lighting}.jpg`,
         hash: previewHashForView(view),
         ...PRESET_THUMB_SIZE,
         view,
@@ -156,8 +157,8 @@ export function allPreRenderedPreviews(): readonly PreRenderedPreviewEntry[] {
   }
   for (const item of GALLERY) {
     entries.push({
-      kind: "gallery",
       id: item.id,
+      file: `gallery/${item.id}.jpg`,
       hash: previewHashForView(item.view),
       ...GALLERY_THUMB_SIZE,
       view: item.view,

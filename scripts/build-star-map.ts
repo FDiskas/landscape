@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { channelPlane, decodeExr, HALF_TO_FLOAT, type ExrImage } from "./star-map/exr";
-import { encodePng } from "./star-map/png";
 
 /**
- * Converts NASA Deep Star Maps 2020 (16K celestial OpenEXR) into seamless cube-map assets:
- * - 8K runtime bundle (`src/assets/stars-8k.bin`): 6 x 2048^2 faces packed in one file (~4 MB).
- * - Optional 16K detail faces (`.cache/star-map/16k/{px,nx,py,ny,pz,nz}.jpg`): 6 x 4096^2 faces.
+ * Converts NASA Deep Star Maps 2020 (16K celestial OpenEXR) into seamless cube-map faces, which are committed:
+ * - 8K for the live view: `src/assets/stars-8k/{px,nx,py,ny,pz,nz}.jpg`, 6 x 2048^2.
+ * - 16K for large stills: `src/assets/stars-16k/{px,nx,py,ny,pz,nz}.jpg`, 6 x 4096^2.
+ *
+ * Run with `bun run stars`; it needs `cjpeg` and about 2 GB of memory. The NASA file (423 MB) is downloaded
+ * once into `.cache/star-map/`, which git ignores.
  *
  * Each texel stores cube-root perceptual RGB (`pow(linear, 1/3)`), decoded back to linear HDR
  * on the GPU into a mipmapped cube texture.
@@ -20,21 +22,21 @@ const NASA_SOURCE_SHA256 = "19a1351f00c386a6e5eec4d67af96d5fc71edf6a1189941579b9
 
 const CACHE_DIR = ".cache/star-map";
 const MASTER_PATH = join(CACHE_DIR, "starmap_2020_16k.exr");
-const RUNTIME_8K_PATH = "src/assets/stars-8k.bin";
-const DETAIL_16K_DIR = join(CACHE_DIR, "16k");
-const DIST_16K_DIR = "dist/assets/stars-16k";
-
-const BUNDLE_MAGIC = "STARMAP1";
-const BUNDLE_HEADER_BYTES = 40;
 const FACE_NAMES = ["px", "nx", "py", "ny", "pz", "nz"] as const;
-const FACE_COUNT = FACE_NAMES.length;
-const RUNTIME_FACE_SIZE = 2048;
-const DETAIL_FACE_SIZE = 4096;
 const JPEG_QUALITY = 86;
 const MAX_POLAR_TAPS = 32;
 const TAU = Math.PI * 2;
 
-type BuildMode = "8k" | "16k" | "all";
+interface StarCube {
+  readonly dir: string;
+  readonly faceSize: number;
+  readonly subSamples: number;
+}
+
+const STAR_CUBES: readonly StarCube[] = [
+  { dir: "src/assets/stars-8k", faceSize: 2048, subSamples: 2 },
+  { dir: "src/assets/stars-16k", faceSize: 4096, subSamples: 1 },
+];
 
 interface FaceSpec {
   readonly faceIndex: number;
@@ -82,7 +84,7 @@ function sha256File(filePath: string): string {
   return hash.digest("hex");
 }
 
-function findCjpeg(): string | null {
+function findCjpeg(): string {
   for (const candidate of ["cjpeg", "/opt/homebrew/bin/cjpeg", "/usr/local/bin/cjpeg", "/usr/bin/cjpeg"]) {
     try {
       execFileSync(candidate, ["-version"], { stdio: "ignore" });
@@ -91,11 +93,10 @@ function findCjpeg(): string | null {
       // cjpeg prints version to stderr and exits 0; ignore missing binaries.
     }
   }
-  return null;
+  throw new Error("cjpeg not found. Install it, for example with: brew install jpeg-turbo");
 }
 
-function encodeFaceImage(rgb: Uint8Array, size: number, cjpeg: string | null): Uint8Array {
-  if (!cjpeg) return encodePng(rgb, size, size, 3);
+function encodeFaceImage(rgb: Uint8Array, size: number, cjpeg: string): Uint8Array {
   const tempBase = join(CACHE_DIR, `tmp-${process.pid}-${size}`);
   const ppmPath = `${tempBase}.ppm`;
   const jpgPath = `${tempBase}.jpg`;
@@ -255,45 +256,6 @@ function projectFace(planes: LinearRgbPlanes, spec: FaceSpec): Uint8Array {
   return rgb;
 }
 
-function packBundle(faceSize: number, faces: readonly Uint8Array[]): Uint8Array {
-  if (faces.length !== FACE_COUNT) throw new Error(`Expected ${FACE_COUNT} cube faces.`);
-  const payloadBytes = faces.reduce((sum, face) => sum + face.length, 0);
-  const out = new Uint8Array(BUNDLE_HEADER_BYTES + payloadBytes);
-  const view = new DataView(out.buffer);
-  out.set(new TextEncoder().encode(BUNDLE_MAGIC), 0);
-  view.setUint32(8, 1, true);
-  view.setUint32(12, faceSize, true);
-  let offset = BUNDLE_HEADER_BYTES;
-  for (let i = 0; i < FACE_COUNT; i++) {
-    const face = faces[i]!;
-    view.setUint32(16 + i * 4, face.length, true);
-    out.set(face, offset);
-    offset += face.length;
-  }
-  return out;
-}
-
-function detailCacheReady(): boolean {
-  const stampPath = join(DETAIL_16K_DIR, "manifest.json");
-  if (!existsSync(stampPath)) return false;
-  try {
-    const manifest = JSON.parse(readFileSync(stampPath, "utf8")) as { sourceSha256?: string; faceSize?: number; quality?: number };
-    if (manifest.sourceSha256 !== NASA_SOURCE_SHA256 || manifest.faceSize !== DETAIL_FACE_SIZE || manifest.quality !== JPEG_QUALITY) {
-      return false;
-    }
-    return FACE_NAMES.every((name) => existsSync(join(DETAIL_16K_DIR, `${name}.jpg`)));
-  } catch {
-    return false;
-  }
-}
-
-function syncDetailToDist(): void {
-  mkdirSync(DIST_16K_DIR, { recursive: true });
-  for (const name of FACE_NAMES) {
-    copyFileSync(join(DETAIL_16K_DIR, `${name}.jpg`), join(DIST_16K_DIR, `${name}.jpg`));
-  }
-}
-
 function planesFromExr(image: ExrImage): LinearRgbPlanes {
   return {
     width: image.width,
@@ -304,67 +266,24 @@ function planesFromExr(image: ExrImage): LinearRgbPlanes {
   };
 }
 
-function build8kBundle(planes: LinearRgbPlanes, cjpeg: string | null): void {
-  const encodedFaces: Uint8Array[] = [];
-  for (let i = 0; i < FACE_COUNT; i++) {
-    const pixels = projectFace(planes, { faceIndex: i, size: RUNTIME_FACE_SIZE, subSamples: 2 });
-    const encoded = encodeFaceImage(pixels, RUNTIME_FACE_SIZE, cjpeg);
-    encodedFaces.push(encoded);
-    console.log(`  8K ${FACE_NAMES[i]}: ${(encoded.length / 1024).toFixed(1)} KB`);
+function buildStarCube(planes: LinearRgbPlanes, cube: StarCube, cjpeg: string): void {
+  const { dir, faceSize, subSamples } = cube;
+  mkdirSync(dir, { recursive: true });
+  for (const [faceIndex, name] of FACE_NAMES.entries()) {
+    const pixels = projectFace(planes, { faceIndex, size: faceSize, subSamples });
+    const encoded = encodeFaceImage(pixels, faceSize, cjpeg);
+    const path = join(dir, `${name}.jpg`);
+    writeFileSync(path, encoded);
+    console.log(`  ${path}: ${(encoded.length / 1_000_000).toFixed(2)} MB`);
   }
-  const bundle = packBundle(RUNTIME_FACE_SIZE, encodedFaces);
-  mkdirSync(dirname(RUNTIME_8K_PATH), { recursive: true });
-  writeFileSync(RUNTIME_8K_PATH, bundle);
-  console.log(`Wrote ${RUNTIME_8K_PATH} (${(bundle.length / 1_000_000).toFixed(2)} MB)`);
-}
-
-function build16kDetail(planes: LinearRgbPlanes, cjpeg: string | null): void {
-  mkdirSync(DETAIL_16K_DIR, { recursive: true });
-  let totalBytes = 0;
-  for (let i = 0; i < FACE_COUNT; i++) {
-    const pixels = projectFace(planes, { faceIndex: i, size: DETAIL_FACE_SIZE, subSamples: 1 });
-    const encoded = encodeFaceImage(pixels, DETAIL_FACE_SIZE, cjpeg);
-    const outPath = join(DETAIL_16K_DIR, `${FACE_NAMES[i]}.jpg`);
-    writeFileSync(outPath, encoded);
-    totalBytes += encoded.length;
-    console.log(`  16K ${FACE_NAMES[i]}: ${(encoded.length / 1_000_000).toFixed(2)} MB`);
-  }
-  writeFileSync(
-    join(DETAIL_16K_DIR, "manifest.json"),
-    JSON.stringify({ sourceSha256: NASA_SOURCE_SHA256, faceSize: DETAIL_FACE_SIZE, quality: JPEG_QUALITY, totalBytes }, null, 2),
-  );
-  console.log(`Wrote 16K detail faces to ${DETAIL_16K_DIR} (${(totalBytes / 1_000_000).toFixed(2)} MB total)`);
-}
-
-function parseMode(argv: readonly string[]): BuildMode {
-  const arg = argv.find((item) => item.startsWith("--mode="))?.slice("--mode=".length);
-  if (arg === "8k" || arg === "16k" || arg === "all") return arg;
-  return "all";
 }
 
 async function main(): Promise<void> {
-  const mode = parseMode(process.argv.slice(2));
-  const want8k = mode === "8k" || mode === "all";
-  const want16k = mode === "16k" || mode === "all";
-
-  if (!want8k && want16k && detailCacheReady()) {
-    syncDetailToDist();
-    const total = FACE_NAMES.reduce((sum, name) => sum + statSync(join(DETAIL_16K_DIR, `${name}.jpg`)).size, 0);
-    console.log(`16K star detail cache hit (${(total / 1_000_000).toFixed(2)} MB); synced to ${DIST_16K_DIR}.`);
-    return;
-  }
-
   const cjpeg = findCjpeg();
-  console.log(cjpeg ? `Using JPEG 4:4:4 encoder: ${cjpeg}` : "cjpeg not found; falling back to PNG.");
   const masterPath = await ensureMasterExr();
   console.log(`Decoding ${masterPath}...`);
   const planes = planesFromExr(decodeExr(new Uint8Array(readFileSync(masterPath))));
-
-  if (want8k) build8kBundle(planes, cjpeg);
-  if (want16k) {
-    build16kDetail(planes, cjpeg);
-    syncDetailToDist();
-  }
+  for (const cube of STAR_CUBES) buildStarCube(planes, cube, cjpeg);
 }
 
 if (import.meta.main) {

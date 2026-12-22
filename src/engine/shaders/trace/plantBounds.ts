@@ -2,7 +2,7 @@
 export const PLANT_BOUNDS = /* glsl */ `
 /** Plants closer than this (km) to their bounds are measured exactly. */
 const float PLANT_BOUND_MARGIN=.0005;
-const int HIT_BISECTIONS=6;
+const int HIT_BISECTIONS=12;
 
 /** A margin (km) wider than any bound: the plants are always measured exactly. */
 const float ALWAYS_EXACT=1e3;
@@ -32,7 +32,11 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin,bool needSoil){
   if(needSoil&&gaps.soil>.11)return gaps;
   vec3 normal=bakedNormal(surfaceAt(p.xz));
   // Relief cannot reach a ray more than 18 m above the filtered ground.
-  if(needSoil&&gaps.soil<.018)gaps.soil-=detailHeight(p.xz,ground,normal,t);
+  if(needSoil&&gaps.soil<.018){
+    gaps.soil-=detailHeight(p.xz,ground,normal,t);
+    // Finer gullies than these change no outline, only the shading.
+    gaps.soil-=gulliesAt(p.xz,normal,ground-bed.y,t*pixelAngle,3,gulliesLeft(p,normal.y,t*pixelAngle)).height*detailFade(t);
+  }
   if(bed.y-ground>.003)return gaps;
   float fromEye=distance(p,eye);
   if(!amongPlantModels(fromEye))return gaps;

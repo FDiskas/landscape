@@ -9,7 +9,7 @@ const float FOG_TOP_LOW=.55, FOG_TOP_HIGH=1.35, FOG_SHELTER_GAIN=1.15;
 // The mip of the heightfield (3 km texels) that gives a valley's sides; the height of sides (km) at which a valley
 // is fully sheltered; the run (km) its slope is read over, and how far up (share of the Fog top) wind pushes the fog
 // on a wall that faces it.
-const float FOG_TERRAIN_MIP=6., FOG_SHELTER_KM=.6, FOG_SLOPE_KM=3., FOG_UPSLOPE=.8;
+const float FOG_WATER_MIP=4., FOG_TERRAIN_MIP=6., FOG_SHELTER_KM=.6, FOG_SLOPE_KM=3., FOG_UPSLOPE=.8;
 // Wind (fogWeather.y) from which the fog starts to climb windward walls, and where it climbs fully.
 const float FOG_UPSLOPE_FROM=.15, FOG_UPSLOPE_FULL=.4;
 // The shore: ground counts as land, warmer than the water by day, from this height (km) above the water.

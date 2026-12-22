@@ -180,6 +180,9 @@ float sunRise(){
   return smoothstep(-.06,.04,sunDir.y);
 }
 
+/** Distance (km) from which the air of a whole range counts, and its extinction per km. */
+const float FAR_AIR_START_KM=14.,FAR_AIR=.0125;
+
 /** Distances (km) toward the sun at which a far range can still stand in front of a low sun. */
 const float FAR_RIDGE_NEAR_KM=11.,FAR_RIDGE_FAR_KM=24.;
 
@@ -253,6 +256,10 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   float blTau=grazing*.86*min(haze,2.);
   tauR+=RAYLEIGH*blTau*3.6;
   tauM+=blTau;
+  // Over many tens of km even clear mountain air fades a range, so that far peaks never outshine the near ones.
+  float farAir=max(t-FAR_AIR_START_KM,0.)*FAR_AIR*haze*exp(-min(startY,endY)*.22)*(1.-smoothstep(6.,14.,cameraAltitudeKm));
+  tauR+=vec3(.55,.8,1.15)*farAir;
+  tauM+=farAir*.45;
   vec3 transmit=exp(-tauR-tauM);
   float sunUp=sunRise();
   float share=airSunShare(ro,rd,t);

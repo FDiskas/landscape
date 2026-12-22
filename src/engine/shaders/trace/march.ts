@@ -100,8 +100,11 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
     SceneGaps gaps=sceneGaps(pFlat,s,exactWithin,!probing||probe==0||localShadow);
     if(probing){
       if(localShadow){
-        float bias=.00009+.36*s*pixelAngle;
-        float spread=.00005+plants.sunReach*.011;
+        // The gap is measured straight down. On a cliff it grows faster than the true distance, and so do its errors:
+        // unscaled, they printed a wall in raking light with stripes.
+        float steepness=1./max(bakedNormal(surfaceAt(p.xz)).y,.12);
+        float bias=(.00009+.36*s*pixelAngle)*steepness;
+        float spread=(.00005+plants.sunReach*.011)*steepness;
         plants.shade=min(plants.shade,smoothstep(-spread,spread,gaps.soil+bias));
       }
       if(!addProbeSample(plants,probe,gaps))break;
@@ -153,7 +156,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
       lo=previous;hi=t;
       // A bracket already one pixel wide needs only two more halvings on a plant.
       bool narrow=hi-lo<.00008+2.*t*pixelAngle;
-      bisections=narrow&&!displaced&&quality==0?2:HIT_BISECTIONS;
+      // Halve until the hit is well within a pixel. A coarser one lies inside a cliff, which then shades itself in stripes.
+      int needed=int(ceil(log2((hi-lo)/(.00001+.25*t*pixelAngle))));
+      bisections=narrow&&!displaced&&quality==0?2:clamp(needed,3,HIT_BISECTIONS);
       continue;
     }
     // Clearance falling slowly indicates a long unobstructed reach.
@@ -198,6 +203,10 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
     }
     // At grazing angles a long run just above the canopy can exhaust the march.
     // Once most of the budget is spent, widen the search step toward the horizon.
+    // High over a valley the gap allows a stride that jumps clean over the crest of a steep ridge, and cuts slices out of
+    // it. Until the budget runs low, no stride is longer than a crest is thick.
+    float crest=(.08+.010*t)*(quality==0?2.:1.);
+    if(!wet&&float(i)<.7*float(maxSteps))gaps.soil=min(gaps.soil,crest/soilRate);
     float horizonStep=amongPlantModels(t)?smoothstep(.55,.95,float(i)/float(maxSteps))*max(0.,gaps.soil-.005)*.26:0.;
 #ifndef FOLIAGE_VOLUME
     float plantStep=gaps.plant.x*(isPlantSurface(gaps.plant)?.78:.9);

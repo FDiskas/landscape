@@ -1,6 +1,6 @@
-import { NOISE_TILE_KM, TILE_KM } from "../bakeLayout";
+import { TILE_KM } from "../bakeLayout";
 import type { DeviceClass } from "../capabilities";
-import { EROSION_FACTOR, reliefBudget, type ReliefBudget } from "../heightfieldBake";
+import { EROSION_FACTOR, patchUniforms, reliefBudget, type ReliefBudget } from "../heightfieldBake";
 import type { ResolvedScene } from "../settings";
 import type { BakePasses } from "./bakePasses";
 import type { GpuDevice } from "./gpuDevice";
@@ -19,7 +19,7 @@ export interface ReliefConfig extends ReliefInputs {
 
 /** Textures that live only during one bake. */
 interface ReliefScratch {
-  /** Full-resolution heights before erosion. */
+  /** Full-resolution heights before erosion, and at the end the finished heights. */
   readonly source: GpuTexture;
   /** Coarse heights before erosion, to measure what erosion changed. */
   readonly original: GpuTexture;
@@ -30,7 +30,7 @@ interface ReliefScratch {
   readonly probe: GpuTexture;
 }
 
-type ReliefStage = "source" | "seed" | "erode" | "resolve" | "read";
+type ReliefStage = "source" | "seed" | "erode" | "resolve" | "talus" | "read";
 
 interface ReliefJob {
   readonly key: string;
@@ -88,7 +88,10 @@ export class ReliefBake {
         this.erode(job, scene);
         return;
       case "resolve":
-        this.resolve(job);
+        this.resolve(job, scene);
+        return;
+      case "talus":
+        this.pileTalus(job, scene);
         return;
       case "read":
         return;
@@ -108,7 +111,7 @@ export class ReliefBake {
   private drawSource(job: ReliefJob, scene: ResolvedScene): void {
     const { size, passes, earthDem } = this.config;
     const inputs = {
-      uniforms: { ...scene.terrain, texSize: [size, size], tileSize: TILE_KM, noiseTileSize: NOISE_TILE_KM, regional: 0 },
+      uniforms: patchUniforms(scene.terrain, size),
       textures: { earthDemTex: earthDem },
     };
     const done = this.nextStrip(job, (region) => {
@@ -145,18 +148,28 @@ export class ReliefBake {
     if (job.pass >= this.budget.passes) job.stage = "resolve";
   }
 
-  private resolve(job: ReliefJob): void {
-    const { passes } = this.config;
-    const { source, original, state, eroded, probe } = job.scratch;
+  private resolve(job: ReliefJob, scene: ResolvedScene): void {
+    const { passes, size } = this.config;
+    const { source, original, state, eroded } = job.scratch;
     const inputs = {
-      uniforms: { areaScale: EROSION_FACTOR * EROSION_FACTOR },
+      uniforms: { ...patchUniforms(scene.terrain, size), areaScale: EROSION_FACTOR * EROSION_FACTOR },
       textures: { source, original, eroded: state[0] },
     };
     const done = this.nextStrip(job, (region) => {
       this.gpu.submit((encoder) => passes.erosionResolve.draw(encoder, inputs, { views: [eroded.levelView(0)], region }));
     });
+    if (done) job.stage = "talus";
+  }
+
+  private pileTalus(job: ReliefJob, scene: ResolvedScene): void {
+    const { passes, size } = this.config;
+    const { source, eroded, probe } = job.scratch;
+    const inputs = { uniforms: { ...patchUniforms(scene.terrain, size), texelKm: TILE_KM / size }, textures: { source: eroded } };
+    const done = this.nextStrip(job, (region) => {
+      this.gpu.submit((encoder) => passes.talus.draw(encoder, inputs, { views: [source.levelView(0)], region }));
+    });
     if (!done) return;
-    this.gpu.submit((encoder) => passes.probe.draw(encoder, { uniforms: {}, textures: { heightTex: eroded } }, { views: [probe.levelView(0)] }));
+    this.gpu.submit((encoder) => passes.probe.draw(encoder, { uniforms: {}, textures: { heightTex: source } }, { views: [probe.levelView(0)] }));
     job.stage = "read";
     readTexture(this.gpu, probe).then(
       (bytes) => {

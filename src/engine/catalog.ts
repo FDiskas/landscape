@@ -16,6 +16,10 @@ export interface TerrainShape {
   readonly ringRadius: Vec2;
   readonly erosion: number;
   readonly reliefKm: number;
+  /** How far (0..1) the relief is made of massifs with ridges that lead to them, and not of even layers of noise. */
+  readonly massifs: number;
+  /** How far (0..1) the rock breaks into walls with aprons of scree below: strong in carbonate, weak in schist. */
+  readonly cliffs: number;
 }
 
 export interface CameraRecipe {
@@ -56,12 +60,12 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 6, octaves: 9, ridge: 0.8, warp: 0.35, sharpness: 1.25, terrace: 0,
       basinDepth: 1, basinFloor: 0, basinRadius: [2.3, 5.5], ringHeight: 1, ringRadius: [4, 13],
-      erosion: 0.035, reliefKm: 2.2,
+      erosion: 0.035, reliefKm: 2.2, massifs: 1, cliffs: 0.42,
     },
-    waterFraction: 0.1, snowFraction: 0.5, treeFraction: 0.33, forest: 0.9, flowers: 0.4, lushness: 1, fluvial: 0.0016,
+    waterFraction: 0.1, snowFraction: 0.5, treeFraction: 0.33, forest: 0.9, flowers: 0.4, lushness: 1, fluvial: 0.006,
     rock: [1, 0.96, 0.9],
     camera: { distance: 6.5, altitude: 0.45, pitch: -11, fov: 60 },
-    previewCoords: { lat: 46.58, lon: 7.96 },
+    previewCoords: { lat: 46.4, lon: 7.8 },
   },
   dolomites: {
     name: "Dolomites",
@@ -69,10 +73,10 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 8, octaves: 8, ridge: 0.95, warp: 0.5, sharpness: 1.7, terrace: 0.55,
       basinDepth: 0.9, basinFloor: 0.06, basinRadius: [3, 4.5], ringHeight: 1.3, ringRadius: [3.5, 10],
-      erosion: 0.025, reliefKm: 1.9,
+      erosion: 0.025, reliefKm: 1.9, massifs: 1, cliffs: 1,
     },
-    waterFraction: 0.13, snowFraction: 0.72, treeFraction: 0.28, forest: 1.1, flowers: 1, lushness: 1.2, fluvial: 0.001,
-    rock: [1.4, 1.24, 1],
+    waterFraction: 0.13, snowFraction: 0.72, treeFraction: 0.28, forest: 1.1, flowers: 1, lushness: 1.2, fluvial: 0.006,
+    rock: [1.52, 1.37, 1.13],
     camera: { distance: 4.5, altitude: 0.16, pitch: 4, fov: 56 },
     previewCoords: { lat: 46.54, lon: 12.14 },
   },
@@ -82,7 +86,7 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 6, octaves: 8, ridge: 0.55, warp: 0.55, sharpness: 1.2, terrace: 0,
       basinDepth: 1, basinFloor: 0, basinRadius: [1.3, 6.5], ringHeight: 0.9, ringRadius: [1.6, 7],
-      erosion: 0.04, reliefKm: 1.05,
+      erosion: 0.04, reliefKm: 1.05, massifs: 0.35, cliffs: 0.12,
     },
     waterFraction: 0.07, snowFraction: 2, treeFraction: 0.3, forest: 0.25, flowers: 0.3, lushness: 0.9, fluvial: 0.0024,
     rock: [0.78, 0.76, 0.72],
@@ -95,7 +99,7 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 6, octaves: 9, ridge: 0.85, warp: 0.3, sharpness: 1.15, terrace: 0,
       basinDepth: 1, basinFloor: -0.25, basinRadius: [1.6, 14], ringHeight: 0.7, ringRadius: [2.2, 9],
-      erosion: 0.06, reliefKm: 1.5,
+      erosion: 0.06, reliefKm: 1.5, massifs: 0.8, cliffs: 0.5,
     },
     waterFraction: 0.2, snowFraction: 0.68, treeFraction: 0.42, forest: 1, flowers: 0.1, lushness: 1.1, fluvial: 0.0016,
     rock: [0.85, 0.86, 0.88],
@@ -108,7 +112,7 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 4, octaves: 8, ridge: 0.35, warp: 0.7, sharpness: 1.3, terrace: 0,
       basinDepth: 1, basinFloor: 0, basinRadius: [2, 3.2], ringHeight: 3.5, ringRadius: [4, 12],
-      erosion: 0.03, reliefKm: 0.65,
+      erosion: 0.03, reliefKm: 0.65, massifs: 0, cliffs: 0.2,
     },
     waterFraction: 0.12, snowFraction: 0.7, treeFraction: 0.55, forest: 0.9, flowers: 1.4, lushness: 1.6, fluvial: 0.0012,
     rock: [1.05, 1, 0.9],
@@ -121,7 +125,7 @@ export const LANDSCAPES = {
     shape: {
       baseCells: 16, octaves: 7, ridge: 0.45, warp: 0.5, sharpness: 1.6, terrace: 0,
       basinDepth: 0.5, basinFloor: 0, basinRadius: [1.2, 1.8], ringHeight: 0.3, ringRadius: [6, 15],
-      erosion: 0.03, reliefKm: 0.7,
+      erosion: 0.03, reliefKm: 0.7, massifs: 0, cliffs: 0,
     },
     waterFraction: 0.3, snowFraction: 2, treeFraction: 0.6, forest: 0.9, flowers: 0.2, lushness: 1.2, fluvial: 0.0014,
     rock: [0.95, 0.9, 0.84],
@@ -201,7 +205,7 @@ export const LIGHTING = {
     direct: [5.85, 1.04, 0.25], sky: [0.255, 0.153, 0.34], bounce: [0.112, 0.039, 0.056],
     mist: 1.15, halo: 1.14, clouds: 0.4, fog: 0, cirrus: 0.6, stars: 0, exposure: 0.2,
     cloudType: { dewSpread: 7, tower: 0.2, layer: 0.35, dark: 0.4 },
-    grade: { shadows: [0.92, 0.94, 1.12], highlights: [1.1, 0.98, 0.88], punch: 0.05 },
+    grade: { shadows: [0.97, 0.97, 1.05], highlights: [1.1, 0.98, 0.88], punch: 0.05 },
   },
   bluehour: {
     name: "Blue hour", bearing: -20, elevation: -4,
