@@ -39,6 +39,12 @@ export const EyeIcon = () => (
   </Icon>
 );
 
+export const HeadsetIcon = () => (
+  <Icon>
+    <path d="M3 9.5A2.5 2.5 0 0 1 5.5 7h13A2.5 2.5 0 0 1 21 9.5v5a2.5 2.5 0 0 1-2.5 2.5H16l-2.2-2.6a2.4 2.4 0 0 0-3.6 0L8 17H5.5A2.5 2.5 0 0 1 3 14.5Z" />
+  </Icon>
+);
+
 export const SunIcon = () => (
   <Icon>
     <circle cx="12" cy="12" r="4" />

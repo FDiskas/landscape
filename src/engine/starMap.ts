@@ -67,6 +67,8 @@ export interface StarMapState<Cube> {
 export interface StarMapOptions {
   readonly deviceClass: DeviceClass;
   readonly maxTextureSize: number;
+  /** The 8K map takes 128 MB. Without it the shader draws its own stars. */
+  readonly hasRoomForMap: boolean;
   readonly onReady: () => void;
 }
 
@@ -133,7 +135,7 @@ export class StarMapLoader<Cube> {
 
   /** Starts loading the 8K runtime bundle once when needed; never throws or blocks rendering. */
   requestRuntime(): void {
-    if (this.runtimeRequest || this.disposed) return;
+    if (this.runtimeRequest || this.disposed || !this.options.hasRoomForMap) return;
     this.runtimeRequest = this.loadRuntime().catch(() => undefined);
   }
 

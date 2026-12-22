@@ -1,5 +1,5 @@
 import { ORBITAL_SKIP_BAKE_KM } from "../bakeLayout";
-import { detectDeviceClass, readDebugFlags, type DeviceClass, type GpuCapabilities } from "../capabilities";
+import { detectDeviceClass, isHeadsetBrowser, readDebugFlags, type DeviceClass, type GpuCapabilities } from "../capabilities";
 import type { CrownModel } from "../catalog";
 import type { EarthDem } from "../earthDem";
 import type { Frame } from "../frame";
@@ -79,6 +79,7 @@ function uploadEarthDem(gpu: GpuDevice, dem: EarthDem): GpuTexture {
 export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements LandscapeRenderer {
   readonly backend = "webgpu";
   readonly streaming: StreamingSupport = { afterWork: () => this.gpu.device.queue.onSubmittedWorkDone().then(undefined, () => undefined) };
+  readonly vr = null;
   readonly capabilities: GpuCapabilities;
   onStarMapReady: (() => void) | null = null;
   protected readonly terrain: TerrainBake;
@@ -177,6 +178,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     this.starMap = new StarMapLoader(this.starCubes, {
       deviceClass,
       maxTextureSize: this.maxImageSize,
+      hasRoomForMap: !isHeadsetBrowser(),
       onReady: () => this.onStarMapReady?.(),
     });
 

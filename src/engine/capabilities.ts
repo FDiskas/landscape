@@ -77,6 +77,8 @@ const PROBE_EDGE = 16;
 /** Light well above display white, which a clamped target would lose. */
 const PROBE_RADIANCE = 3.5;
 const MIN_STORED_SHARE = 0.9;
+/** A Quest calls itself desktop Linux by default, yet it has a phone's GPU. */
+const HEADSET_USER_AGENT = /OculusBrowser/i;
 const MOBILE_USER_AGENT = /Android|iPhone|iPad|iPod|Mobile/i;
 const REPORTED_EXTENSIONS = ["EXT_color_buffer_float", "EXT_color_buffer_half_float", "OES_texture_float_linear"] as const;
 
@@ -107,11 +109,16 @@ export function exportReadoutEnabled(): boolean {
   return readDebugFlags().exportReadout;
 }
 
+/** Whether the page runs in the browser of a standalone headset, which has less memory left than a phone. */
+export function isHeadsetBrowser(): boolean {
+  return HEADSET_USER_AGENT.test(navigator.userAgent);
+}
+
 export function detectDeviceClass(): DeviceClass {
   const forced = readDebugFlags().deviceClass;
   if (forced) return forced;
   const touchOnly = matchMedia("(pointer: coarse)").matches && matchMedia("(hover: none)").matches;
-  return MOBILE_USER_AGENT.test(navigator.userAgent) || touchOnly ? "mobile" : "desktop";
+  return isHeadsetBrowser() || MOBILE_USER_AGENT.test(navigator.userAgent) || touchOnly ? "mobile" : "desktop";
 }
 
 export function accumulationInternalFormat(gl: WebGL2RenderingContext, format: AccumulationFormat): number {

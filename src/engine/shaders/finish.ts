@@ -1,25 +1,9 @@
 import { ACCUMULATION_CODEC, COMMON } from "./common";
 
-/**
- * Lens and grade: bloom from the HDR mip chain, screen-space light shafts
- * through open sky, white balance, ACES filmic tone curve (RRT+ODT fit in the AP1
- * gamut, so that saturated highlights roll off to white as on film), the preset's
- * shadow and highlight tints, contrast, saturation, vignette and grain.
- * Supports full-frame resolve as well as bounded-memory tiled resolve using a
- * low-res global mipmapped `guideTex` for bloom and light shafts.
- * Writes display-referred sRGB.
- */
-export const FINISH = /* glsl */ `
-${COMMON}
-${ACCUMULATION_CODEC}
-uniform sampler2D image, guideTex, blueNoiseTex;
-uniform vec2 resolution, fullResolution, tileOrigin, cropScale;
-uniform float sourceHeight, tilePad, guideLodShift;
-uniform float exposure, contrast, saturation, warmth, grain, vignette, bloom;
+/** Bloom, tone curve and colour grade of one point of the picture, for the lens pass and for VR. */
+export const GRADE = /* glsl */ `
+uniform float exposure, contrast, saturation, warmth, bloom;
 uniform vec3 shadowTint, highlightTint;
-uniform vec2 emitter;
-uniform vec3 shaft;
-out vec4 frag;
 
 // Stephen Hill's fit of the ACES reference rendering and output transforms.
 // The matrices are listed column by column.
@@ -43,6 +27,51 @@ vec3 localContrast(vec3 hdr,vec3 neighbourhood){
   float detail=(y-mean)/(.045+y+mean);
   return hdr*(1.+.42*detail*(1.-smoothstep(.24,.78,abs(detail))));
 }
+// Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
+// luminance so that it keeps the colour of the light instead of shifting it.
+vec3 withBloom(vec3 hdr,vec3 glow){
+  float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
+  return hdr+(glow*max(glowLuma-.52,0.)/max(glowLuma,1e-4)*.21+glow*.036)*bloom;
+}
+/** Scene light to display-referred sRGB. */
+vec3 graded(vec3 hdr){
+  hdr*=vec3(1.+warmth*.09,1.,1.-warmth*.11);
+  vec3 exposed=hdr*exp2(exposure)*1.81;
+  // Open the toe without lifting black. Ease into the shoulder to retain
+  // texture in glowing clouds and sunlit snow.
+  float brightness=dot(exposed,vec3(.2126,.7152,.0722));
+  float gain=.73+.65/(1.+brightness*6.);
+  vec3 c=encodeSrgb(aces(exposed*gain));
+  c=mix(c,c*c*(3.-2.*c),contrast);
+  float luma=dot(c,vec3(.2126,.7152,.0722));
+  // Split toning: the preset's colour in the shadows and in the highlights.
+  vec3 tint=mix(shadowTint,highlightTint,smoothstep(.08,.75,luma));
+  c*=mix(tint,vec3(1.),smoothstep(.8,1.,luma));
+  luma=dot(c,vec3(.2126,.7152,.0722));
+  return max(mix(vec3(luma),c,saturation),0.);
+}
+`;
+
+/**
+ * Lens and grade: bloom from the HDR mip chain, screen-space light shafts
+ * through open sky, white balance, ACES filmic tone curve (RRT+ODT fit in the AP1
+ * gamut, so that saturated highlights roll off to white as on film), the preset's
+ * shadow and highlight tints, contrast, saturation, vignette and grain.
+ * Supports full-frame resolve as well as bounded-memory tiled resolve using a
+ * low-res global mipmapped `guideTex` for bloom and light shafts.
+ * Writes display-referred sRGB.
+ */
+export const FINISH = /* glsl */ `
+${COMMON}
+${ACCUMULATION_CODEC}
+uniform sampler2D image, guideTex, blueNoiseTex;
+uniform vec2 resolution, fullResolution, tileOrigin, cropScale;
+uniform float sourceHeight, tilePad, guideLodShift;
+uniform float grain, vignette;
+uniform vec2 emitter;
+uniform vec3 shaft;
+out vec4 frag;
+${GRADE}
 vec3 lightShafts(vec2 uv,float noise,float guideLodBase){
   vec2 ray=emitter-uv;
   float r=cropScale.y*length(ray*vec2(fullResolution.x/fullResolution.y,1.));
@@ -76,34 +105,18 @@ void main(){
              +accumulated(textureLod(image,tileUv+stepUV*vec2(1,-1),0.).rgb)
              +accumulated(textureLod(image,tileUv+stepUV*vec2(-1,1),0.).rgb);
   vec3 hdr=mix(accumulated(source.rgb),.25*spread,.46);
-  // Bloom: a wide, soft halo around what is brighter than the scene's white, thresholded on
-  // luminance so that it keeps the colour of the light instead of shifting it.
   vec3 nearGlow=accumulated(textureLod(guideTex,uv,max(0.,guideLod+2.)).rgb);
   vec3 midGlow=accumulated(textureLod(guideTex,uv,max(0.,guideLod+4.)).rgb);
   hdr=localContrast(hdr,mix(nearGlow,midGlow,.46));
   vec3 glow=nearGlow*.3+midGlow*.28
            +accumulated(textureLod(guideTex,uv,max(0.,guideLod+6.)).rgb)*.24
            +accumulated(textureLod(guideTex,uv,max(0.,guideLod+8.)).rgb)*.18;
-  float glowLuma=dot(glow,vec3(.2126,.7152,.0722));
-  hdr+=(glow*max(glowLuma-.52,0.)/max(glowLuma,1e-4)*.21+glow*.036)*bloom;
+  hdr=withBloom(hdr,glow);
   ivec2 pixel=ivec2(fullCoord);
   vec3 random=hashCell(ivec3(pixel,17),503u);
   float noise=texelFetch(blueNoiseTex,(pixel+ivec2(128.*hashCell(ivec3(pixel>>7,9),9u).xy))&127,0).r;
   hdr+=lightShafts(uv,noise,guideLod);
-  hdr*=vec3(1.+warmth*.09,1.,1.-warmth*.11);
-  vec3 exposed=hdr*exp2(exposure)*1.81;
-  // Open the toe without lifting black. Ease into the shoulder to retain
-  // texture in glowing clouds and sunlit snow.
-  float brightness=dot(exposed,vec3(.2126,.7152,.0722));
-  float gain=.73+.65/(1.+brightness*6.);
-  vec3 c=encodeSrgb(aces(exposed*gain));
-  c=mix(c,c*c*(3.-2.*c),contrast);
-  float luma=dot(c,vec3(.2126,.7152,.0722));
-  // Split toning: the preset's colour in the shadows and in the highlights.
-  vec3 tint=mix(shadowTint,highlightTint,smoothstep(.08,.75,luma));
-  c*=mix(tint,vec3(1.),smoothstep(.8,1.,luma));
-  luma=dot(c,vec3(.2126,.7152,.0722));
-  c=max(mix(vec3(luma),c,saturation),0.);
+  vec3 c=graded(hdr);
   vec2 edge=(uv-.5)*cropScale;
   c*=1.-vignette*dot(edge,edge)*1.25;
   c+=dot(random-.5,vec3(.017))*grain+(noise-.5)/255.;

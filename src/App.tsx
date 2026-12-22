@@ -7,6 +7,7 @@ import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
 import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
 import { useViewport, type RefinementStore } from "./app/useViewport";
+import { useVr } from "./app/useVr";
 import { useWallpaperExport } from "./app/useWallpaperExport";
 import { readViewState, type ViewState } from "./app/urlState";
 import { useViewHistory } from "./app/useViewHistory";
@@ -33,6 +34,7 @@ import { CoordinateField } from "./ui/CoordinateField";
 import { CloseIcon, DiceIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
 import { TopBar } from "./ui/TopBar";
+import { VrNotice } from "./ui/VrNotice";
 import "./index.css";
 
 const AdjustPanel = lazy(() => import("./ui/AdjustPanel").then((m) => ({ default: m.AdjustPanel })));
@@ -329,6 +331,7 @@ export function App() {
     setPlaying(false);
     setSettings((current) => ({ ...current, time }));
   }, [controller, playing]);
+  const vr = useVr(controller, pause);
   const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(true)), [playing, pause]);
   const changeWater = useCallback((change: WaterChange) => {
     setSettings((current) => {
@@ -508,6 +511,11 @@ export function App() {
     [panel, quality, rendererInfo, toggleQuality, selectPreviewTier],
   );
 
+  const vrButton = useMemo(
+    () => ({ available: vr.available, status: controller?.vrStatus ?? null, onPress: vr.press }),
+    [vr.available, controller, vr.press],
+  );
+
   const posterUrl = useMemo(() => fallbackPosterUrl(settings, camera), [settings, camera]);
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
 
@@ -546,6 +554,7 @@ export function App() {
           </button>
         </div>
       )}
+      <VrNotice message={vr.message} onDismissMessage={vr.dismissMessage} status={controller?.vrStatus ?? null} />
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
 
       <div className="chrome">
@@ -559,6 +568,7 @@ export function App() {
           onShare={triggerShare}
           onFullscreen={toggleFullscreen}
           onHide={hideUi}
+          vr={vrButton}
           gallery={galleryProps}
           qualityMenu={qualityMenuProps}
         />

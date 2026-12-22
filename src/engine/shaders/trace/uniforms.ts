@@ -51,5 +51,5 @@ uniform vec3 cloudCuGeom, cloudScGeom, cloudStGeom, cloudNsGeom, cloudCbGeom;
 uniform vec2 cloudShift;
 uniform float cloudTime, cloudEvolve;
 uniform int quality;
-out vec4 frag;
+layout(location=0) out vec4 frag;
 `;

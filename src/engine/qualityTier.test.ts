@@ -35,6 +35,12 @@ describe("initialAutoTier", () => {
 });
 
 describe("QualityGovernor", () => {
+  test("stays at the lightest tier in a headset, however fast it is", () => {
+    const governor = new QualityGovernor("mobile", { isHeadset: true });
+    for (let sample = 0; sample < 20; sample++) governor.recordSampleTime(5);
+    expect(governor.getSnapshot().activeTier).toBe("low");
+  });
+
   test("keeps the tier through slow samples that are streamed in short pieces", () => {
     const governor = new QualityGovernor("desktop", { initialChoice: "high", streamsSamples: true });
     for (let sample = 0; sample < 10; sample++) governor.recordSampleTime(900);

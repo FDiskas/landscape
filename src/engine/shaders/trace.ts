@@ -84,5 +84,10 @@ export function traceShader(crowns: CrownModel): string {
  * once their average has settled.
  */
 export function traceShaderWithStats(crowns: CrownModel): string {
-  return `#define SAMPLE_STATS\n${traceShader(crowns)}`;
+  return `#define SAMPLE_STATS\n#define VIEW_DISTANCE\n${traceShader(crowns)}`;
+}
+
+/** The camera pass for one face of the panorama that VR shows: one sample and its distance, blended by the GPU. */
+export function panoramaShader(crowns: CrownModel): string {
+  return `#define PANORAMA\n#define VIEW_DISTANCE\n${traceShader(crowns)}`;
 }

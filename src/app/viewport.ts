@@ -22,6 +22,7 @@ import {
   REDUCED_PRECISION_NOTICE,
   type DeviceClass,
   type GpuCapabilities,
+  isHeadsetBrowser,
 } from "../engine/capabilities";
 import {
   sampleEarthLocation,
@@ -39,11 +40,19 @@ import {
   type QualitySnapshot,
   type TierBudget,
 } from "../engine/qualityTier";
-import type { GpuFence, ImageTarget, LandscapeRenderer, StreamingSupport } from "../engine/landscapeRenderer";
+import type { GpuFence, ImageTarget, LandscapeRenderer, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
 import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
+import type { PaceReport } from "../engine/vr/comfortPacer";
+import { BatchSize } from "../engine/vr/batchSize";
+import type { Panorama } from "../engine/vr/panorama";
+import type { PanoramaSize } from "../engine/vr/panoramaPlan";
+import { outlookFor, type Outlook } from "../engine/vr/roomAnchor";
+import { VrSafety } from "./vrSafety";
+import { runVrSession } from "./vrSession";
+import { secondsLeft, VrStatusStore } from "./vrStatus";
 import type { BirdView } from "./birds";
 import {
   encodeCanvasJpeg,
@@ -121,7 +130,20 @@ function normalizeWheelPixels(event: WheelEvent): number {
   return Math.max(-WHEEL_MAX_PX, Math.min(WHEEL_MAX_PX, event.deltaY * scale));
 }
 
+const FENCE_POLL_MS = 2;
+/** An image edge too short for the extra star detail: a cube face has fewer pixels than the standard map. */
+const STANDARD_STAR_MAP = 0;
+
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+
+/** Settles with the promise, or rejects as soon as the signal aborts. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    promise.then(resolve, reject);
+  });
+}
 
 async function yieldToMain(delayMs = 0): Promise<void> {
   if (delayMs > 0) {
@@ -134,6 +156,23 @@ async function yieldToMain(delayMs = 0): Promise<void> {
     return;
   }
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+/** Why preparing a view for VR ended. */
+export type VrPreparation = "ready" | "cancelled" | "view-changed" | "graphics-lost";
+
+/** What one stay in VR was like, for the person to read afterwards. */
+export interface VrVisit {
+  readonly pace: PaceReport;
+  readonly picture: PanoramaSize | null;
+  /** Time until VR could open. */
+  readonly preparationSeconds: number;
+}
+
+interface PreparedVr {
+  readonly panorama: Panorama;
+  readonly outlook: Outlook;
+  readonly preparationSeconds: number;
 }
 
 /** No still of a useful size fits in the device's graphics memory. */
@@ -248,6 +287,14 @@ export class ViewportController {
   private boost = false;
   private busy = false;
   private stillRequests = 0;
+  readonly vrStatus = new VrStatusStore();
+  readonly vrSafety = new VrSafety(() => localStorage);
+  private vrJob: AbortController | null = null;
+  /** The view that is or was prepared for VR. */
+  private vrFrame: Frame | null = null;
+  private preparedVr: PreparedVr | null = null;
+  /** From the click that opens VR until the person is back; the page's own view waits. */
+  private vrActive = false;
   private traceVersion = 0;
   private cameraVersion = 0;
   private gradeDirty = false;
@@ -293,6 +340,7 @@ export class ViewportController {
       gpuName: this.renderer.capabilities.gpu,
       cores: typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined,
       streamsSamples: renderer.streaming !== null,
+      isHeadset: isHeadsetBrowser(),
     });
     this.settings = settings;
     this.cameraState = camera;
@@ -648,6 +696,7 @@ export class ViewportController {
    */
   renderStill(request: StillRequest): Promise<RenderedStill> {
     const frozen = { ...request, aspect: this.aspect };
+    this.cancelVrPreparation();
     this.stillRequests++;
     const result = this.stillQueue
       .then(() => this.runExport(frozen))
@@ -668,8 +717,189 @@ export class ViewportController {
     return result;
   }
 
+  get canDrawVr(): boolean {
+    return this.renderer.vr !== null;
+  }
+
+  /** Whether a finished picture of this view is waiting for the headset. */
+  get canEnterVr(): boolean {
+    return this.preparedVr !== null;
+  }
+
+  /**
+   * Traces everything around the camera, so that VR only has to show it: first a small picture, then sharper ones.
+   * VR can open once the first is finished. Settles after the last one; the page's view waits until then.
+   */
+  async prepareVr(): Promise<VrPreparation> {
+    const rendering = this.renderer.vr;
+    if (!rendering) throw new Error("This renderer cannot draw for a headset.");
+    if (this.vrJob || this.vrActive) return "cancelled";
+    if (this.stillRequests > 0) throw new Error("A picture is being saved. Wait until it is done.");
+    const job = new AbortController();
+    this.vrJob = job;
+    const steps = Math.min(rendering.levelCount, this.vrSafety.allowedSteps);
+    this.vrStatus.show({ phase: "working", step: 1, steps, percent: 0, secondsLeft: null, canEnter: false });
+    try {
+      await this.traceSurroundings(rendering, job.signal);
+      return "ready";
+    } catch (problem) {
+      if (!job.signal.aborted) throw problem;
+      return job.signal.reason as VrPreparation;
+    } finally {
+      this.vrJob = null;
+      this.vrSafety.clear();
+      const { panorama } = this.preparedVr ?? {};
+      if (panorama) this.vrStatus.show({ phase: "ready", step: panorama.finishedLevels, steps: panorama.levelCount });
+      else this.vrStatus.showIdle();
+      if (!this.disposed) {
+        this.resize();
+        this.scheduleTick();
+      }
+    }
+  }
+
+  cancelVrPreparation(): void {
+    this.vrJob?.abort("cancelled" satisfies VrPreparation);
+  }
+
+  /** Shows the prepared view in the headset. The scene, its clock and any further preparation wait meanwhile. */
+  async enterVr(xr: XRSystem): Promise<VrVisit> {
+    const rendering = this.renderer.vr;
+    const prepared = this.preparedVr;
+    if (!rendering || !prepared) throw new Error("This view is not prepared for VR yet.");
+    if (this.vrActive) throw new Error("VR is already running.");
+    if (this.stillRequests > 0) throw new Error("A picture is being saved. Wait until it is done.");
+    this.vrActive = true;
+    const isGpuReserved = this.vrJob !== null;
+    try {
+      // A thumbnail gives way between two of its samples. The page draws no frames in VR, so it must finish first.
+      while (this.busy && !isGpuReserved) await nextFrame();
+      this.busy = true;
+      this.clearPreviewFence();
+      const { panorama, outlook, preparationSeconds } = prepared;
+      this.vrSafety.note({ step: panorama.finishedLevels, percent: 100, inHeadset: true });
+      const pace = await runVrSession(xr, { gl: rendering.gl, panorama, outlook });
+      return { pace, picture: panorama.shownLevel, preparationSeconds };
+    } finally {
+      this.vrSafety.clear();
+      this.vrActive = false;
+      if (!isGpuReserved) this.busy = false;
+      this.lastTick = 0;
+      if (!this.disposed) {
+        this.resize();
+        this.touch();
+      }
+    }
+  }
+
+  private async traceSurroundings(rendering: VrRendering, signal: AbortSignal): Promise<void> {
+    const startedAt = performance.now();
+    this.vrSafety.note({ step: 1, percent: 0, inHeadset: false });
+    // Connecting the context to the headset may reset it, so it comes before the work that would be lost.
+    await untilAborted(rendering.gl.makeXRCompatible(), signal);
+    // At least one frame: the click may also have paused the animation, which changes the scene's time.
+    do await this.nextJobFrame(signal);
+    while (this.busy || this.baking || this.recenterElevation !== undefined || !this.rendererReady());
+    this.busy = true;
+    this.clearPreviewFence();
+    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+    this.vrFrame = frame;
+    let panorama: Panorama | null = null;
+    try {
+      await this.prepareVrScene(rendering, frame, signal);
+      panorama = rendering.createPanorama(frame);
+      const steps = Math.min(panorama.levelCount, this.vrSafety.allowedSteps);
+      while (panorama.finishedLevels < steps) {
+        if (!this.startNextVrLevel(panorama)) break;
+        await this.traceVrLevel(panorama, steps, signal);
+        this.preparedVr ??= { panorama, outlook: outlookFor(frame.camera), preparationSeconds: (performance.now() - startedAt) / 1000 };
+      }
+    } finally {
+      panorama?.dropUnfinishedLevel();
+      if (this.preparedVr?.panorama !== panorama) panorama?.dispose();
+      this.renderer.releaseStillStarMap();
+      this.busy = false;
+      this.lastTick = 0;
+    }
+  }
+
+  /** False when there is no memory for a sharper picture than the finished one. */
+  private startNextVrLevel(panorama: Panorama): boolean {
+    try {
+      panorama.startNextLevel();
+      return true;
+    } catch (problem) {
+      if (problem instanceof GpuAllocationError && panorama.finishedLevels > 0) return false;
+      throw problem;
+    }
+  }
+
+  private async traceVrLevel(panorama: Panorama, steps: number, signal: AbortSignal): Promise<void> {
+    const batch = new BatchSize();
+    const step = panorama.finishedLevels + 1;
+    let workedMs = 0;
+    for (let isFinished = false; !isFinished; ) {
+      const roundStart = performance.now();
+      // The frame between two batches belongs to the browser.
+      await this.nextJobFrame(signal);
+      if (this.vrActive) continue;
+      const percent = Math.floor(panorama.progress * 100);
+      this.vrSafety.note({ step, percent, inHeadset: false });
+      this.vrStatus.show({ phase: "working", step, steps, percent, secondsLeft: secondsLeft(workedMs, panorama.progress), canEnter: step > 1 });
+      const batchStart = performance.now();
+      isFinished = panorama.trace(batch.pixels);
+      await this.untilGpuDone(signal);
+      batch.record(performance.now() - batchStart);
+      workedMs += performance.now() - roundStart;
+    }
+  }
+
+  /** Looks more often than once per frame, because the batches of VR are shorter than one. */
+  private async untilGpuDone(signal: AbortSignal): Promise<void> {
+    const fence = this.renderer.createFence();
+    if (!fence) return;
+    try {
+      while (!this.renderer.isFenceDone(fence)) {
+        await yieldToMain(FENCE_POLL_MS);
+        signal.throwIfAborted();
+      }
+    } finally {
+      this.renderer.deleteFence(fence);
+    }
+  }
+
+  private async prepareVrScene(rendering: VrRendering, { scene, camera }: Frame, signal: AbortSignal): Promise<void> {
+    while (!rendering.isReady(scene)) await this.nextJobFrame(signal);
+    await untilAborted(this.renderer.prepareStillStarMap(scene, camera.altitude, STANDARD_STAR_MAP), signal);
+    while (camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) await this.nextJobFrame(signal);
+  }
+
+  private async nextJobFrame(signal: AbortSignal): Promise<void> {
+    await nextFrame();
+    signal.throwIfAborted();
+  }
+
+  /** A panorama belongs to one view: after any change it would show the wrong place. */
+  private discardStaleVr(): void {
+    if (!this.vrFrame || this.vrActive) return;
+    const { scene, camera, time } = this.vrFrame;
+    const isViewSame = scene === this.scene && camera === this.cameraState && time === this.clock;
+    // The keys cannot move the camera before the preparation gives the page back.
+    const wantsToMove = this.vrJob !== null && this.hasSteeringKey();
+    if (!isViewSame || wantsToMove) this.discardVr("view-changed");
+  }
+
+  private discardVr(reason: VrPreparation): void {
+    this.vrFrame = null;
+    this.vrJob?.abort(reason);
+    if (!this.preparedVr) return;
+    this.preparedVr.panorama.dispose();
+    this.preparedVr = null;
+    this.vrStatus.showIdle();
+  }
+
   private isMainViewPending(): boolean {
-    if (document.hidden || this.baking || this.contextLost || !this.rendererReady()) return true;
+    if (this.vrActive || this.vrJob || document.hidden || this.baking || this.contextLost || !this.rendererReady()) return true;
     if (this.isInteracting(performance.now())) return true;
     if (this.playing) return true;
     const budget = this.quality.getSnapshot().budget;
@@ -791,6 +1021,7 @@ export class ViewportController {
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
     this.clearPreviewFence();
+    if (request.width * request.height > TILED_EXPORT_MIN_PIXELS) this.discardVr("cancelled");
     try {
       this.releasePreviewTarget();
       await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
@@ -1011,6 +1242,7 @@ export class ViewportController {
 
   dispose(): void {
     this.disposed = true;
+    this.discardVr("cancelled");
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     if (this.notifyFrame !== 0) {
@@ -1056,6 +1288,8 @@ export class ViewportController {
     const nextHeight = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
     const rect = this.canvas.getBoundingClientRect();
     this.canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    // A new size empties the canvas, and nothing is drawn on the page while VR needs the GPU.
+    if (this.vrJob || this.vrActive) return;
     if (nextWidth === this.canvas.width && nextHeight === this.canvas.height) return;
     this.canvas.width = nextWidth;
     this.canvas.height = nextHeight;
@@ -1101,6 +1335,8 @@ export class ViewportController {
   private handleRecoverableContextLoss(problem: Error | null): void {
     if (this.contextLost) return;
     this.contextLost = true;
+    this.vrSafety.recordCrash();
+    this.discardVr("graphics-lost");
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     this.previewFence = null;
@@ -1131,6 +1367,7 @@ export class ViewportController {
     if (this.disposed || this.contextLost || document.hidden) return;
     const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
     this.lastTick = now;
+    this.discardStaleVr();
 
     if (this.busy) {
       this.scheduleTick();

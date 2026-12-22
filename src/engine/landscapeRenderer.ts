@@ -2,6 +2,7 @@ import type { CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import type { Frame, Quality, Region } from "./frame";
 import type { ResolvedScene } from "./settings";
+import type { Panorama } from "./vr/panorama";
 
 export type RenderBackend = "webgpu" | "webgl2";
 
@@ -46,6 +47,17 @@ export interface StreamingSupport {
   afterWork(): Promise<void>;
 }
 
+export interface VrRendering {
+  /** The context a headset session draws with. */
+  readonly gl: WebGL2RenderingContext;
+  /** How many pictures a panorama goes through, each sharper than the one before. */
+  readonly levelCount: number;
+  /** Builds the shaders VR needs in the background; true once a panorama can be traced. */
+  isReady(scene: ResolvedScene): boolean;
+  /** Reserves the memory of a panorama of this view. The view's terrain must be baked. */
+  createPanorama(frame: Frame): Panorama;
+}
+
 /** What the viewport needs from a graphics backend. Implemented once for WebGL 2 and once for WebGPU. */
 export interface LandscapeRenderer {
   readonly backend: RenderBackend;
@@ -54,6 +66,8 @@ export interface LandscapeRenderer {
   readonly maxImageSize: number;
   /** Set when live frames build on each other and work can be sent ahead; null when each piece must be awaited. */
   readonly streaming: StreamingSupport | null;
+  /** Null when this backend cannot draw for a headset. */
+  readonly vr: VrRendering | null;
   /** Called when a star map has loaded, so a night view can start over with it. */
   onStarMapReady: (() => void) | null;
   /** Called when the backend stops by itself while the view may be idle. */

@@ -1,6 +1,6 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
 import { ORBITAL_SKIP_BAKE_KM, UNIT } from "./bakeLayout";
-import { GpuCapabilityError, probeCapabilities, type WebGlCapabilities } from "./capabilities";
+import { GpuCapabilityError, isHeadsetBrowser, probeCapabilities, type WebGlCapabilities } from "./capabilities";
 import type { CrownModel } from "./catalog";
 import { CloudShadowMap } from "./cloudShadowMap";
 import { uploadEarthDemTexture, type EarthDem } from "./earthDem";
@@ -21,10 +21,11 @@ import {
   drawFullscreenTriangle,
   GpuContextLostError,
   type ShaderProgram,
+  type UniformValues,
 } from "./gl";
 import { GlStarCubes } from "./glStarCubes";
 import { GlTerrainTextures, type TerrainPrograms } from "./glTerrain";
-import type { AccumulateOptions, GpuFence, LandscapeRenderer, TileResolveSpec } from "./landscapeRenderer";
+import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, TileResolveSpec } from "./landscapeRenderer";
 import { NoiseVolumeBaker, uploadBlueNoiseTable } from "./noiseTextures";
 import { SceneRenderer } from "./sceneRenderer";
 import type { ResolvedScene } from "./settings";
@@ -48,6 +49,7 @@ import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./sha
 import { TerrainBake } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
 import { TreeVolumeBaker } from "./treeTextures";
+import { PanoramaRenderer } from "./vr/panoramaRenderer";
 
 /** Ping-pong index: the texture a given sample writes. */
 const slot = (sample: number) => (sample % 2) as 0 | 1;
@@ -101,6 +103,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   private disposed = false;
 
   readonly streaming = null;
+  readonly vr: PanoramaRenderer | null;
   readonly capabilities: WebGlCapabilities;
 
   private constructor(
@@ -151,7 +154,21 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     this.starMap = new StarMapLoader(new GlStarCubes(gl), {
       deviceClass: this.capabilities.deviceClass,
       maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      hasRoomForMap: !isHeadsetBrowser(),
       onReady: () => this.onStarMapReady?.(),
+    });
+    this.vr = this.createVrRendering();
+  }
+
+  /** VR averages its samples by blending into half-float cubes, so it needs a GPU that draws into them. */
+  private createVrRendering(): PanoramaRenderer | null {
+    const drawsHalfFloat = this.capabilities.probes.some(({ format, passed }) => format === "RGBA16F" && passed);
+    if (!drawsHalfFloat) return null;
+    return new PanoramaRenderer(this.gl, {
+      deviceClass: this.capabilities.deviceClass,
+      isReady: (scene) => this.isReady(scene),
+      eye: (frame) => this.basis(frame).eye,
+      sceneUniforms: (target, frame, options) => this.sceneUniforms(target, frame, options),
     });
   }
 
@@ -190,6 +207,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       this.gl.deleteTexture(this.earthDemTexture);
       for (const program of Object.values(this.programs)) program.dispose();
       for (const program of this.tracePrograms.values()) program.dispose();
+      this.vr?.dispose();
     }
     this.tracePrograms.clear();
     this.readyCrowns.clear();
@@ -305,7 +323,6 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
 
   /** Adds one jittered sample. With regions, call once per region, then `completeSample`. */
   accumulate(target: AccumulationTarget, frame: Frame, options: AccumulateOptions): void {
-    const { quality, region } = options;
     const gl = this.gl;
     if (gl.isContextLost()) throw new GpuContextLostError();
     if (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.prepare(frame.scene)) {
@@ -314,7 +331,31 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     const write = slot(target.samples);
     const read = slot(target.samples + 1);
     const sample = target.samples;
-    const basis = this.basis(frame);
+    const uniforms = this.sceneUniforms(target, frame, options);
+    const adaptive = Boolean(options.adaptive && target.refinement && sample >= WARMUP_SAMPLES);
+    if (adaptive && sample === WARMUP_SAMPLES) this.classifyPreview(target);
+    if (adaptive && target.refinement) bindTexture(gl, UNIT.refinement, gl.TEXTURE_2D, target.refinement.texture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
+    gl.viewport(0, 0, target.width, target.height);
+    this.setScissor(options.region);
+    bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
+    this.trace(frame.scene.crowns).use({
+      ...uniforms,
+      ...sampleSequenceUniforms(sample),
+      ...cameraUniforms(this.basis(frame), frame.camera.altitude),
+      adaptive: adaptive ? 1 : 0,
+      refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
+      history: UNIT.history,
+      accumQuantized: this.accumQuantized,
+      blend: sample / (sample + 1),
+    });
+    drawFullscreenTriangle(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    if (!options.region) this.completeSample(target);
+  }
+
+  /** Brings the scene's textures up to date, binds them, and returns the inputs that every ray of a frame shares. */
+  private sceneUniforms(target: ImageTarget, frame: Frame, options: AccumulateOptions): UniformValues {
     const stars = this.starsFor(target, frame, options);
     this.bindBakedTextures();
     const environment = { ...environmentUniforms(frame, this.terrain.peakHeight), ...ENVIRONMENT_UNITS };
@@ -323,19 +364,10 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     const hasLandAboveWater = this.terrain.peakHeight > frame.scene.waterLevel;
     const trees = this.treeGrid.prepare(frame, environment, hasLandAboveWater);
     this.cloudShadow.prepare(frame, environment);
-    const adaptive = Boolean(options.adaptive && target.refinement && sample >= WARMUP_SAMPLES);
-    if (adaptive && sample === WARMUP_SAMPLES) this.classifyPreview(target);
-    if (adaptive && target.refinement) bindTexture(gl, UNIT.refinement, gl.TEXTURE_2D, target.refinement.texture);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
-    gl.viewport(0, 0, target.width, target.height);
-    this.setScissor(region);
-    bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
-    this.trace(frame.scene.crowns).use({
+    return {
       ...environment,
       ...trees,
       ...waves,
-      adaptive: adaptive ? 1 : 0,
-      refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
       cloudShadowTex: UNIT.cloudShadow,
       surfaceTex: UNIT.surface,
       shadowTex: UNIT.shadow,
@@ -349,18 +381,10 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       blueNoiseTex: UNIT.blueNoise,
       starMapTex: UNIT.starMap,
       ...starUniforms(frame, stars),
-      ...sampleSequenceUniforms(sample),
-      ...cameraUniforms(basis, frame.camera.altitude),
       ...imageUniforms(target, options),
-      history: UNIT.history,
-      accumQuantized: this.accumQuantized,
-      blend: sample / (sample + 1),
       waterDetail,
-      quality,
-    });
-    drawFullscreenTriangle(gl);
-    gl.disable(gl.SCISSOR_TEST);
-    if (!region) this.completeSample(target);
+      quality: options.quality,
+    };
   }
 
   completeSample(target: AccumulationTarget): void {

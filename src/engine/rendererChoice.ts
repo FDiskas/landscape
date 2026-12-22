@@ -13,6 +13,11 @@ export function requestedBackend(query: string): RenderBackend | null {
   return BACKEND_FLAG_VALUES[new URLSearchParams(query).get("renderer") ?? ""] ?? null;
 }
 
+/** WebXR draws through WebGL, so a page that can open in a headset starts with it, unless the address says otherwise. */
+export function backendForPage(query: string, hasHeadset: boolean): RenderBackend | null {
+  return requestedBackend(query) ?? (hasHeadset ? "webgl2" : null);
+}
+
 /** Picks the graphics backend: WebGPU first, WebGL 2 for good once WebGPU has proved unreliable here. */
 export class RendererChoice {
   private losses = 0;

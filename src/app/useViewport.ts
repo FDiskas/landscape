@@ -5,8 +5,9 @@ import { GpuCapabilityError } from "../engine/capabilities";
 import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
 import type { ViewState } from "./urlState";
-import { RendererChoice, requestedBackend } from "../engine/rendererChoice";
+import { backendForPage, RendererChoice } from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
+import { prefersVrRenderer } from "./vrSupport";
 
 export interface ViewportHandlers {
   readonly onSunDrag: (angles: SunAngles) => void;
@@ -85,11 +86,11 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
     let cancelled = false;
     let showProgress = true;
     let created: ViewportController | null = null;
-    const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(requestedBackend(location.search)));
     const demPromise = demRef.current ? Promise.resolve(demRef.current) : loadEarthDem(earthDemUrl);
-    demPromise
-      .then(async (dem) => {
+    Promise.all([demPromise, prefersVrRenderer()])
+      .then(async ([dem, hasHeadset]) => {
         if (cancelled) return;
+        const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(backendForPage(location.search, hasHeadset)));
         demRef.current = dem;
         setEarthDem(dem);
         const renderer = await rendererChoice.create(canvas, dem);

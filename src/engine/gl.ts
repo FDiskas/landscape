@@ -27,6 +27,7 @@ function uniformSetters(gl: WebGL2RenderingContext): ReadonlyMap<number, Uniform
     [gl.FLOAT_VEC2, (l, v) => gl.uniform2fv(l, asArray(v))],
     [gl.FLOAT_VEC3, (l, v) => gl.uniform3fv(l, asArray(v))],
     [gl.FLOAT_VEC4, (l, v) => gl.uniform4fv(l, asArray(v))],
+    [gl.FLOAT_MAT4, (l, v) => gl.uniformMatrix4fv(l, false, asArray(v))],
     [gl.UNSIGNED_INT, (l, v) => gl.uniform1ui(l, asNumber(v))],
     [gl.INT, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.BOOL, (l, v) => gl.uniform1i(l, asNumber(v))],
@@ -73,19 +74,34 @@ function activeUniforms(gl: WebGL2RenderingContext, program: WebGLProgram): Unif
   return uniforms;
 }
 
+/** Compiles a program that shades every pixel of its target. */
+export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string, name: string): ShaderProgram {
+  return linkProgram(gl, { vertex: FULLSCREEN_VERTEX, fragment: GLSL_HEADER + fragmentSource }, name);
+}
+
+export interface ShaderSources {
+  readonly vertex: string;
+  readonly fragment: string;
+}
+
+/** Compiles a program that draws a mesh with its own vertex shader. */
+export function createMeshProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSources, name: string): ShaderProgram {
+  return linkProgram(gl, { vertex: GLSL_HEADER + vertex, fragment: GLSL_HEADER + fragment }, name);
+}
+
 /**
- * Compiles a full-screen fragment program. With KHR_parallel_shader_compile
+ * Compiles and links in the background. With KHR_parallel_shader_compile
  * the link runs in the background: a large shader takes many seconds on
  * Windows (ANGLE/D3D), and reading the link status earlier blocks the page.
  * Every active uniform must be present in the values passed to `use`, so a
  * missing input fails loudly.
  */
-export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string, name: string): ShaderProgram {
+function linkProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSources, name: string): ShaderProgram {
   const parallel = gl.getExtension("KHR_parallel_shader_compile");
   const program = gl.createProgram();
   const shaders = [
-    startShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VERTEX, name),
-    startShader(gl, gl.FRAGMENT_SHADER, GLSL_HEADER + fragmentSource, name),
+    startShader(gl, gl.VERTEX_SHADER, vertex, name),
+    startShader(gl, gl.FRAGMENT_SHADER, fragment, name),
   ];
   for (const shader of shaders) gl.attachShader(program, shader);
   gl.linkProgram(program);

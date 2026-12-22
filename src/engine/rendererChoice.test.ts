@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GpuContextLostError, WebGpuFailureError } from "./gl";
-import { RendererChoice, requestedBackend } from "./rendererChoice";
+import { RendererChoice, requestedBackend, backendForPage } from "./rendererChoice";
 
 describe("requestedBackend", () => {
   test("reads the renderer named in the page address", () => {
@@ -32,5 +32,19 @@ describe("RendererChoice", () => {
     const choice = new RendererChoice("webgpu");
     choice.recordWebGpuFailure(new WebGpuFailureError("shader"));
     expect(choice.preferred).toBe("webgl2");
+  });
+});
+
+describe("backendForPage", () => {
+  test("starts with WebGL 2 where a headset can open the page", () => {
+    expect(backendForPage("", true)).toBe("webgl2");
+  });
+
+  test("lets the address win over the headset", () => {
+    expect(backendForPage("?renderer=webgpu", true)).toBe("webgpu");
+  });
+
+  test("leaves the choice open without a headset", () => {
+    expect(backendForPage("", false)).toBeNull();
   });
 });

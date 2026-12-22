@@ -15,7 +15,7 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
   return (-b+sqrt(max(b*b-a*c,0.)))/a;
 }
 
-#ifdef SAMPLE_STATS
+#ifdef VIEW_DISTANCE
 const float REFLECTED_CLOUD_STRIDE=2.2;
 /** Distance (km) of what the camera ray shows. */
 float viewDistance=0.;
@@ -56,14 +56,14 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       if(!hidden)
 #endif
       {
-#ifdef SAMPLE_STATS
+#ifdef VIEW_DISTANCE
         // Waves blur a reflected sky, so its clouds need fewer steps.
         if(secondary)stepScale*=REFLECTED_CLOUD_STRIDE;
 #endif
         cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,max(cone,pixelAngle),cloudSunSeen);
       }
       if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
-#ifdef SAMPLE_STATS
+#ifdef VIEW_DISTANCE
         if(!secondary)viewDistance=cloudDistance;
 #endif
         return vec4(cloud.rgb,0.);
@@ -176,7 +176,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
     ray.weight*=1.-opacity;
   }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
-#ifdef SAMPLE_STATS
+#ifdef VIEW_DISTANCE
   if(!secondary)viewDistance=cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd;
 #ifdef FOLIAGE_VOLUME
   if(!secondary&&leaves.transmittance<.5)viewDistance=min(tEnd,foliageDistance(leaves));
@@ -226,7 +226,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     // sees another facet. Fold it above the mean plane at the horizon.
     if(ray.direction.y>=0.)direction.y=abs(direction.y);
   }
-#ifdef SAMPLE_STATS
+#ifdef VIEW_DISTANCE
   if(globeBlend>=1.){
     vec2 sea=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS);
     viewDistance=sea.x>0.&&sea.x<1e8?sea.x:ORBITAL_SKY_KM;
@@ -277,6 +277,10 @@ bool isSettled(ivec2 pixel){
 #else
 uniform sampler2D refinementTex;
 #endif
+#ifdef PANORAMA
+// How far (km) the light of this pixel comes from, so that each eye can see it from its own place.
+layout(location=1) out float distanceKm;
+#endif
 void main(){
   ivec2 localPixel=ivec2(gl_FragCoord.xy);
   ivec2 pixel=ivec2(tileOrigin)+localPixel;
@@ -288,10 +292,12 @@ void main(){
     return;
   }
 #else
+#ifndef PANORAMA
   if(adaptive&&texelFetch(refinementTex,localPixel/${BLOCK_SIZE},0).r<.5){
     frag=texelFetch(history,localPixel,0);
     return;
   }
+#endif
 #endif
   // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
   pixelAngle=2.*tanHalfFov/fullResolution.y;
@@ -304,6 +310,10 @@ void main(){
   lightJitter=fract(noise.x*13.7+noise.y);
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
+#ifdef PANORAMA
+  frag=result;
+  distanceKm=viewDistance;
+#else
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
 #ifdef SAMPLE_STATS
@@ -321,5 +331,6 @@ void main(){
   }else{
     frag=average;
   }
+#endif
 }
 `;

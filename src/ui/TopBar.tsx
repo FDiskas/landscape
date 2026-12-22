@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { InteractionMode } from "../app/viewport";
 import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
 import { QualityMenu, type QualityMenuProps } from "./QualityMenu";
+import { VrButton, type VrButtonProps } from "./VrButton";
 import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
@@ -14,6 +15,7 @@ export interface TopBarProps {
   readonly onShare: () => void;
   readonly onFullscreen: () => void;
   readonly onHide: () => void;
+  readonly vr: VrButtonProps;
   readonly gallery: GalleryMenuProps;
   readonly qualityMenu: QualityMenuProps;
 }
@@ -33,6 +35,7 @@ export const TopBar = memo(function TopBar({
   onShare,
   onFullscreen,
   onHide,
+  vr,
   gallery,
   qualityMenu,
 }: TopBarProps) {
@@ -71,6 +74,7 @@ export const TopBar = memo(function TopBar({
           <button type="button" className="icon-button" title="Share a link" aria-label="Share a link" onClick={onShare}>
             <ShareIcon />
           </button>
+          <VrButton {...vr} />
           <button type="button" className="icon-button fullscreen-button" title="Fullscreen (F)" aria-label="Fullscreen" onClick={onFullscreen}>
             <ExpandIcon />
           </button>

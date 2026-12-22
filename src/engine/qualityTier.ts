@@ -106,6 +106,16 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
   },
 };
 
+/** In a headset's browser the page only helps to choose a view, and leaves the GPU to VR. */
+const HEADSET_LOW: TierBudget = {
+  ...MOBILE_TIERS.low,
+  idlePixelBudget: 200_000,
+  motionPixelBudget: 100_000,
+  playPixelBudget: 140_000,
+  previewSamples: 6,
+  idleStripHeight: 96,
+};
+
 const TIER_ORDER: readonly ResolvedPreviewTier[] = ["low", "medium", "high"];
 const STABILITY_STEPS = [1, 0.78, 0.62, 0.5] as const;
 const SLOW_DESKTOP_MS = 280;
@@ -281,6 +291,7 @@ export class QualityGovernor {
   private fastStreak = 0;
   private lockedDown = false;
   private readonly streamsSamples: boolean;
+  private readonly isHeadset: boolean;
 
   constructor(
     private readonly deviceClass: DeviceClass,
@@ -290,9 +301,11 @@ export class QualityGovernor {
       readonly cores?: number;
       /** The renderer sends refinement ahead in short pieces instead of waiting for each sample. */
       readonly streamsSamples?: boolean;
+      readonly isHeadset?: boolean;
     } = {},
   ) {
     this.streamsSamples = options.streamsSamples ?? false;
+    this.isHeadset = options.isHeadset ?? false;
     this.choice = options.initialChoice ?? "auto";
     this.autoTier = initialAutoTier({ deviceClass, gpuName: options.gpuName, cores: options.cores });
   }
@@ -312,10 +325,9 @@ export class QualityGovernor {
 
   getSnapshot(): QualitySnapshot {
     const activeTier: ResolvedPreviewTier = this.choice === "auto" ? this.autoTier : this.choice;
-    const table = this.deviceClass === "mobile" ? MOBILE_TIERS : DESKTOP_TIERS;
     const stabilityScale = STABILITY_STEPS[this.stabilityIndex] ?? 0.5;
     const stabilityCapped = this.stabilityIndex > 0;
-    const scaled = scaleBudget(table[activeTier], stabilityScale, stabilityCapped);
+    const scaled = scaleBudget(this.baseBudget(activeTier), stabilityScale, stabilityCapped);
     const budget = this.streamsSamples
       ? {
           ...scaled,
@@ -331,6 +343,16 @@ export class QualityGovernor {
       notice: this.notice,
       budget,
     };
+  }
+
+  private get maxAutoTier(): ResolvedPreviewTier {
+    if (this.isHeadset) return "low";
+    return this.deviceClass === "mobile" ? "medium" : "high";
+  }
+
+  private baseBudget(tier: ResolvedPreviewTier): TierBudget {
+    if (this.isHeadset && tier === "low") return HEADSET_LOW;
+    return (this.deviceClass === "mobile" ? MOBILE_TIERS : DESKTOP_TIERS)[tier];
   }
 
   /** Records the measured wall-clock time of a preview sample; returns true if the budget changed. */
@@ -358,7 +380,7 @@ export class QualityGovernor {
     this.slowStreak = 0;
     if (this.choice === "auto" && !this.lockedDown && durationMs <= promoteLimit) {
       this.fastStreak += 1;
-      const maxAutoTier: ResolvedPreviewTier = this.deviceClass === "mobile" ? "medium" : "high";
+      const { maxAutoTier } = this;
       const currentIdx = TIER_ORDER.indexOf(this.autoTier);
       const maxIdx = TIER_ORDER.indexOf(maxAutoTier);
       if (this.fastStreak >= FAST_STREAK_TO_PROMOTE && currentIdx < maxIdx) {
