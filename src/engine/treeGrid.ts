@@ -6,7 +6,7 @@ import {
   createFramebuffer,
   createTexture2D,
   deleteRenderTexture,
-  drawFullscreenTriangle,
+  drawInStrips,
   type RenderTexture,
   type ShaderProgram,
   type UniformValues,
@@ -19,6 +19,7 @@ export const TALLEST_TREE_KM = 0.03;
 // The fractional part of the tile index stores tree height divided by this scale.
 export const TREE_HEIGHT_SCALE_KM = 0.032;
 const RECENTER_CELLS = 32;
+const TREE_STRIP_ROWS = 256;
 
 /** Snap in world cells so moving the window never changes a tree's seed or position. */
 export function treeGridOrigin(x: number, z: number): readonly [number, number] {
@@ -35,37 +36,63 @@ export function treeGridKey(scene: ResolvedScene, origin: readonly number[], env
   ].join("|");
 }
 
-/** One RGBA32F texel per potential tree. The 16 MiB window is shared by all rays and export tiles. */
+/** Lazily allocates the RGBA32F tree window only when land with forest is visible, keeping ocean and orbital scenes lean. */
 export class TreeGrid {
-  private readonly target: RenderTexture;
+  private readonly placeholder: WebGLTexture;
+  private target: RenderTexture | null = null;
   private previousKey = "";
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly program: ShaderProgram) {
-    const texture = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: TREE_GRID_SIZE, height: TREE_GRID_SIZE, mipmaps: true });
-    this.target = { texture, framebuffer: createFramebuffer(gl, texture) };
+    this.placeholder = createTexture2D(gl, { internalFormat: gl.RGBA32F, width: 1, height: 1, mipmaps: true });
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
   }
 
-  prepare({ scene, camera }: Frame, environment: UniformValues): UniformValues {
+  prepare({ scene, camera }: Frame, environment: UniformValues, hasLandAboveWater = true): UniformValues {
     const gl = this.gl;
     const treeOrigin = treeGridOrigin(camera.x, camera.z);
     const uniforms = { treeOrigin, treeGridTex: UNIT.treeGrid, fjordPreset: scene.terrain.fjordPreset ?? 0 };
-    bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, this.target.texture);
-    if (!scene.shading.forest || camera.altitude >= ORBITAL_SKIP_BAKE_KM) return uniforms;
+    if (!scene.shading.forest || !hasLandAboveWater || camera.altitude >= ORBITAL_SKIP_BAKE_KM) {
+      if (camera.altitude >= ORBITAL_SKIP_BAKE_KM || !hasLandAboveWater) this.releaseFull();
+      bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, this.placeholder);
+      return uniforms;
+    }
 
+    const target = this.ensureFull();
+    bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, target.texture);
     const key = treeGridKey(scene, treeOrigin, environment);
     if (key !== this.previousKey) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.target.framebuffer);
-      gl.viewport(0, 0, TREE_GRID_SIZE, TREE_GRID_SIZE);
       this.program.use({ ...environment, ...uniforms, surfaceTex: UNIT.surface });
-      drawFullscreenTriangle(gl);
+      drawInStrips(gl, target.framebuffer, TREE_GRID_SIZE, TREE_STRIP_ROWS);
       // A filtered height of zero excludes the entire neighbourhood.
+      bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, target.texture);
       gl.generateMipmap(gl.TEXTURE_2D);
       this.previousKey = key;
     }
     return uniforms;
   }
 
-  dispose(): void {
+  releaseFull(): void {
+    if (!this.target) return;
     deleteRenderTexture(this.gl, this.target);
+    this.target = null;
+    this.previousKey = "";
+  }
+
+  dispose(): void {
+    this.releaseFull();
+    this.gl.deleteTexture(this.placeholder);
+  }
+
+  private ensureFull(): RenderTexture {
+    if (this.target) return this.target;
+    const texture = createTexture2D(this.gl, { internalFormat: this.gl.RGBA32F, width: TREE_GRID_SIZE, height: TREE_GRID_SIZE, mipmaps: true });
+    try {
+      this.target = { texture, framebuffer: createFramebuffer(this.gl, texture) };
+      this.previousKey = "";
+      return this.target;
+    } catch (problem) {
+      this.gl.deleteTexture(texture);
+      throw problem;
+    }
   }
 }

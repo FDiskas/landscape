@@ -11,6 +11,15 @@ export interface QualityOption {
   readonly samples: number;
 }
 
+/** A finished still backed by one canvas (or ImageData) so 5K exports avoid duplicate pixel copies. */
+export interface RenderedStill {
+  readonly width: number;
+  readonly height: number;
+  readonly brightness: number;
+  encodeJpeg(quality?: number): Promise<Blob>;
+  dispose(): void;
+}
+
 const JPEG_QUALITY = 0.95;
 /** A picture under this share of the screen's brightness counts as blank and is not saved. */
 const BLANK_SHARE = 0.2;
@@ -53,6 +62,23 @@ export function fitResolution(option: ResolutionOption, limit: number): Resoluti
   return { ...option, width: Math.floor(option.width * scale), height: Math.floor(option.height * scale) };
 }
 
+/** Samples luminance from an RGBA pixel buffer (stride in pixels) and returns `{ sum, count }`. */
+export function sampleBufferBrightness(
+  data: Uint8ClampedArray,
+  pixelCount: number,
+  stride = 1,
+): { readonly sum: number; readonly count: number } {
+  let sum = 0;
+  let count = 0;
+  const step = Math.max(1, stride);
+  for (let i = 0; i < pixelCount; i += step) {
+    const at = i * 4;
+    sum += LUMA_RED * (data[at] ?? 0) + LUMA_GREEN * (data[at + 1] ?? 0) + LUMA_BLUE * (data[at + 2] ?? 0);
+    count++;
+  }
+  return { sum, count };
+}
+
 /** Mean brightness of the image as stored (0..255), from an even grid of at most about a million pixels. */
 export function meanBrightness(image: ImageData): number {
   const step = Math.max(1, Math.floor(Math.sqrt((image.width * image.height) / SAMPLED_PIXELS)));
@@ -74,11 +100,43 @@ export function looksBlank(pictureBrightness: number, screenBrightness: number):
 }
 
 export async function encodeJpeg(image: ImageData, quality = JPEG_QUALITY): Promise<Blob> {
-  const canvas = new OffscreenCanvas(image.width, image.height);
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d");
+    if (context) {
+      context.putImageData(image, 0, 0);
+      return canvas.convertToBlob({ type: "image/jpeg", quality });
+    }
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Cannot create a 2D canvas for JPEG encoding.");
   context.putImageData(image, 0, 0);
-  return canvas.convertToBlob({ type: "image/jpeg", quality });
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("JPEG encoding failed."))),
+      "image/jpeg",
+      quality,
+    );
+  });
+}
+
+export async function encodeCanvasJpeg(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  quality = JPEG_QUALITY,
+): Promise<Blob> {
+  if (typeof OffscreenCanvas !== "undefined" && canvas instanceof OffscreenCanvas) {
+    return canvas.convertToBlob({ type: "image/jpeg", quality });
+  }
+  return new Promise<Blob>((resolve, reject) => {
+    (canvas as HTMLCanvasElement).toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("JPEG encoding failed."))),
+      "image/jpeg",
+      quality,
+    );
+  });
 }
 
 export function downloadBlob(blob: Blob, fileName: string): void {

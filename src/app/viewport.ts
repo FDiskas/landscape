@@ -16,22 +16,41 @@ import {
   type CursorOffset,
   type FlightControls,
 } from "../engine/cameraFlight";
-import { DEVICE_PROFILES, REDUCED_PRECISION_NOTICE, type DeviceClass, type GpuCapabilities } from "../engine/capabilities";
+import {
+  DEVICE_PROFILES,
+  GpuCapabilityError,
+  REDUCED_PRECISION_NOTICE,
+  type DeviceClass,
+  type GpuCapabilities,
+} from "../engine/capabilities";
 import {
   sampleEarthLocation,
   seedToEarthLocation,
   type EarthDem,
   type EarthLocation,
 } from "../engine/earthDem";
-import { GpuAllocationError } from "../engine/gl";
+import { GpuAllocationError, GpuContextLostError } from "../engine/gl";
 import type { AccumulationTarget } from "../engine/accumulationTarget";
 import { QUALITY, type Frame, type Region } from "../engine/frame";
+import {
+  loadSavedPreviewTier,
+  QualityGovernor,
+  savePreviewTier,
+  type PreviewTierChoice,
+  type QualitySnapshot,
+} from "../engine/qualityTier";
 import { LandscapeRenderer } from "../engine/renderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
 import type { BirdView } from "./birds";
-import { meanBrightness } from "./exportImage";
+import {
+  encodeCanvasJpeg,
+  encodeJpeg,
+  meanBrightness,
+  sampleBufferBrightness,
+  type RenderedStill,
+} from "./exportImage";
 import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
@@ -46,8 +65,11 @@ export interface ViewportListener {
   onSunDrag(angles: SunAngles): void;
   onCameraChange(camera: CameraState): void;
   onConverge(samples: number, total: number): void;
+  onQualityChange(snapshot: QualitySnapshot): void;
+  /** Called when context recovery needs the host to remount a fresh canvas or show a still fallback. */
+  onContextRecoveryNeeded?(): void;
   /** The renderer cannot draw, for example because a shader failed to build or the WebGL context was lost. */
-  onError(message: string | null): void;
+  onError(message: string | null, fatal?: boolean): void;
 }
 
 export interface StillRequest {
@@ -60,24 +82,26 @@ export interface StillRequest {
   readonly onProgress?: (fraction: number) => void;
   readonly signal?: AbortSignal;
   /** Draws over the finished image, for example the birds, in that image's view. */
-  readonly decorate?: (context: OffscreenCanvasRenderingContext2D, view: BirdView) => void;
+  readonly decorate?: (context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, view: BirdView) => void;
 }
 
-const PREVIEW_SAMPLES = 40;
-const IDLE_PIXEL_BUDGET = 2_400_000;
-const MOTION_PIXEL_BUDGET = 920_000;
-/** Pixels drawn per frame while the animation plays. */
-const PLAY_PIXEL_BUDGET = 1_800_000;
-const SETTLE_MS = 200;
-const MAX_DEVICE_PIXEL_RATIO = 2;
-/** The size of the trial still that shows whether the device can render pictures at all. */
-const TRIAL_STILL = { width: 640, height: 360 } as const;
-/** A still the GPU cannot hold is retried at this share of each side, down to the smallest long edge. */
+const SETTLE_MS = 180;
+/** Pixel threshold above which still renders use the bounded-memory tiled pipeline. */
+const TILED_EXPORT_MIN_PIXELS = 640 * 360;
+const EXPORT_TILE_PAD = 2;
+const DESKTOP_GUIDE_MAX_EDGE = 960;
+const MOBILE_GUIDE_MAX_EDGE = 640;
+const GUIDE_MAX_SAMPLES = 6;
+const TRIAL_TILE_EDGE = 256;
+/** A still the GPU or 2D canvas cannot hold is retried at this share of each side, down to the smallest long edge. */
 const STILL_SHRINK = 0.85;
 const STILL_SMALLEST_EDGE = 640;
-const TARGET_FRAME_MS = 50;
-const SLOW_REFINEMENT_FRAME_MS = 40;
-const THUMBNAIL_IDLE_GAP_MS = 24;
+const TARGET_BATCH_MS = 42;
+const SLOW_BATCH_MS = 75;
+const DESKTOP_MAX_SAMPLE_BATCH = 8;
+const MOBILE_MAX_SAMPLE_BATCH = 3;
+const THUMBNAIL_IDLE_GAP_MS = 40;
+const CONTEXT_RESTORE_FALLBACK_MS = 2_500;
 const STAR_MAP_ACTIVE_ALTITUDE_KM = 8;
 const STAR_MAP_MIN_STRENGTH = 0.001;
 const SUN_DRAG_BEARING = 0.25;
@@ -96,11 +120,23 @@ function normalizeWheelPixels(event: WheelEvent): number {
 }
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
-const yieldToUi = (delayMs = 0) => new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+
+async function yieldToMain(delayMs = 0): Promise<void> {
+  if (delayMs > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    return;
+  }
+  const maybeScheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  if (maybeScheduler?.yield) {
+    await maybeScheduler.yield();
+    return;
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
 
 /** No still of a useful size fits in the device's graphics memory. */
 export class StillMemoryError extends Error {
-  constructor(cause: GpuAllocationError) {
+  constructor(cause: Error) {
     super(
       "This device ran out of graphics memory while preparing the picture, even at a small size. " +
         "Close other tabs and apps, then try Draft quality at \u201cThis screen\u201d. " +
@@ -125,11 +161,40 @@ function exportTiles(width: number, height: number, edge: number): Region[] {
   return tiles;
 }
 
-/** The image with something drawn over it. */
-function decorated(image: ImageData, draw: (context: OffscreenCanvasRenderingContext2D) => void): ImageData {
-  const canvas = new OffscreenCanvas(image.width, image.height);
+function guideDimensions(width: number, height: number, maxEdge: number): { readonly width: number; readonly height: number } {
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
+  return {
+    width: Math.max(16, Math.round(width * scale)),
+    height: Math.max(16, Math.round(height * scale)),
+  };
+}
+
+function createOutputCanvas(
+  width: number,
+  height: number,
+): {
+  readonly canvas: OffscreenCanvas | HTMLCanvasElement;
+  readonly context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+} {
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext("2d");
+    if (context) return { canvas, context };
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
   const context = canvas.getContext("2d");
-  if (!context) return image;
+  if (!context) throw new Error("Cannot allocate 2D canvas for wallpaper export.");
+  return { canvas, context };
+}
+
+/** The image with something drawn over it. */
+function decorated(
+  image: ImageData,
+  draw: (context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D) => void,
+): ImageData {
+  const { context } = createOutputCanvas(image.width, image.height);
   context.putImageData(image, 0, 0);
   draw(context);
   return context.getImageData(0, 0, image.width, image.height);
@@ -139,10 +204,6 @@ function isControlInputTarget(target: EventTarget | null, code?: string): boolea
   return isShortcutBlocked(target, code);
 }
 
-/**
- * Connects the renderer to a canvas: sizing, pointer and keyboard camera
- * control, progressive refinement while idle, and tiled still renders.
- */
 function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: CameraState): EarthLocation {
   if (camera.lat !== undefined && camera.lon !== undefined) {
     return sampleEarthLocation(dem, camera.lat, camera.lon);
@@ -150,9 +211,15 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
   return seedToEarthLocation(dem, settings.seed);
 }
 
+/**
+ * Connects the renderer to a canvas: adaptive preview tiers, input-first camera
+ * control, GPU-fence-paced refinement, hidden-tab pausing, context-loss recovery,
+ * and bounded-memory tiled still renders.
+ */
 export class ViewportController {
   private renderer: LandscapeRenderer;
   private readonly earthDem: EarthDem;
+  private readonly quality: QualityGovernor;
   private settings: SceneSettings;
   private scene: ResolvedScene;
   private cameraState: CameraState;
@@ -165,6 +232,7 @@ export class ViewportController {
   private readonly pointers = new Map<number, { x: number; y: number }>();
   private pinchDistance: number | null = null;
   private contextLost = false;
+  private contextRestoreTimer: ReturnType<typeof setTimeout> | null = null;
   private pointerClient: { x: number; y: number } | null = null;
   private canvasRect: { left: number; top: number; width: number; height: number } | null = null;
   private readonly keys = new Set<string>();
@@ -179,12 +247,14 @@ export class ViewportController {
   private activeFrame?: Frame;
   private activeSettings?: SceneSettings;
   private baking = false;
-  private awaitingReplacement = false;
   private recenterElevation?: number;
   private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
-  private lastIdleSampleAt = 0;
-  private yieldIdleFrame = false;
+  private previewFence: WebGLSync | null = null;
+  private previewFenceStart = 0;
+  private previewFenceIsSample = false;
+  private idleStripRow = 0;
+  private idleStripTargetKey = "";
   private pendingCameraNotify = false;
   private pendingSunNotify: SunAngles | null = null;
   private notifyFrame = 0;
@@ -206,15 +276,38 @@ export class ViewportController {
   ) {
     this.earthDem = earthDem;
     this.renderer = LandscapeRenderer.create(canvas, earthDem, () => this.onStarMapReady());
+    this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
+      initialChoice: loadSavedPreviewTier(),
+      gpuName: this.renderer.capabilities.gpu,
+      cores: typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined,
+    });
     this.settings = settings;
     this.cameraState = camera;
     this.scene = resolveScene(settings, this.resolveLocation(settings, camera));
     this.clock = settings.time;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame({ scene: this.scene, camera, time: 0 });
+    this.listener.onQualityChange(this.quality.getSnapshot());
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
     this.resize();
     this.attachInput();
+    this.scheduleTick();
+  }
+
+  get previewQuality(): QualitySnapshot {
+    return this.quality.getSnapshot();
+  }
+
+  setPreviewTier(choice: PreviewTierChoice): void {
+    savePreviewTier(choice);
+    if (!this.quality.setChoice(choice)) return;
+    this.clearPreviewFence();
+    this.idleStripRow = 0;
+    this.targetKey = "";
+    const snap = this.quality.getSnapshot();
+    this.listener.onQualityChange(snap);
+    this.listener.onConverge(0, snap.budget.previewSamples);
+    this.resize();
     this.scheduleTick();
   }
 
@@ -237,9 +330,15 @@ export class ViewportController {
   }
 
   private scheduleTick(): void {
-    if (this.animation === 0 && !this.contextLost) {
-      this.animation = requestAnimationFrame(this.tick);
-    }
+    if (this.disposed || this.animation !== 0 || this.contextLost || document.hidden) return;
+    this.animation = requestAnimationFrame(this.tick);
+  }
+
+  private clearPreviewFence(): void {
+    if (!this.previewFence) return;
+    this.renderer.deleteFence(this.previewFence);
+    this.previewFence = null;
+    this.previewFenceIsSample = false;
   }
 
   private notifyViewListeners(): void {
@@ -321,20 +420,31 @@ export class ViewportController {
 
   /** Mean brightness (0..255) of the picture on screen: what a finished still is compared with. */
   screenBrightness(): number {
+    if (this.contextLost) return 0;
     return meanBrightness(this.renderer.readCanvas());
   }
 
-  /** Reserves a small still and frees it again: the device either can render pictures or says why not. */
+  /** Reserves a small export tile target and frees it: proves whether bounded tiled export fits in VRAM. */
   checkStillSupport(): StillSupport {
+    if (this.contextLost) {
+      return {
+        available: false,
+        reason: "Graphics context is currently restoring. Wait a moment and try again.",
+      };
+    }
     if (this.busy) return { available: true, precisionNotice: this.precisionNotice };
     try {
-      this.renderer.disposeTarget(this.renderer.createStillTarget(TRIAL_STILL.width, TRIAL_STILL.height));
+      const trial = this.renderer.createTileStillTarget(TRIAL_TILE_EDGE, TRIAL_TILE_EDGE, EXPORT_TILE_PAD);
+      this.renderer.disposeTarget(trial);
       return { available: true, precisionNotice: this.precisionNotice };
     } catch (problem) {
+      if (problem instanceof GpuContextLostError) {
+        return { available: false, reason: "Graphics context reset. Wait a moment and open this panel again." };
+      }
       if (!(problem instanceof GpuAllocationError)) throw problem;
       return {
         available: false,
-        reason: `This device cannot prepare a picture of any size right now: it ran out of graphics memory. Close other tabs and apps, then open this panel again. (Technical detail: ${problem.message})`,
+        reason: `This device cannot prepare a picture right now: it ran out of graphics memory. Close other tabs and apps, then open this panel again. (Technical detail: ${problem.message})`,
       };
     }
   }
@@ -347,7 +457,7 @@ export class ViewportController {
   captureView(overlay?: HTMLCanvasElement | null): ImageData {
     const image = this.renderer.readCanvas();
     if (!overlay?.width || !overlay.height) return image;
-    return decorated(image, context => context.drawImage(overlay, 0, 0, image.width, image.height));
+    return decorated(image, (context) => context.drawImage(overlay, 0, 0, image.width, image.height));
   }
 
   /** Shared links and queued exports capture the last displayed frame before yielding. */
@@ -369,7 +479,6 @@ export class ViewportController {
   private beginBake(): void {
     if (this.baking || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM) return;
     this.baking = true;
-    this.awaitingReplacement ||= !!this.activeFrame;
     this.activeFrame = undefined;
     this.activeSettings = undefined;
     this.listener.onBaking(true);
@@ -409,7 +518,8 @@ export class ViewportController {
       clamped.fov !== this.cameraState.fov ||
       clamped.lat !== this.cameraState.lat ||
       clamped.lon !== this.cameraState.lon ||
-      clamped.offsetX !== this.cameraState.offsetX || clamped.offsetZ !== this.cameraState.offsetZ;
+      clamped.offsetX !== this.cameraState.offsetX ||
+      clamped.offsetZ !== this.cameraState.offsetZ;
     this.setPlaying(false);
     this.clock = settings.time;
     if (!settingsChanged && !cameraChanged && this.activeFrame?.time === this.clock) return this.cameraState;
@@ -449,12 +559,13 @@ export class ViewportController {
     this.playing = playing;
     // A paused frame needs a fresh history before classifying stable pixels.
     if (!playing && this.target) this.target.samples = 0;
+    this.idleStripRow = 0;
     this.scheduleTick();
   }
 
   /** The view as the birds see it: drawn into an image of the given size. */
   birdView(width: number, height: number): BirdView | null {
-    if (!this.activeFrame || this.liveTerrainStale) return null;
+    if (!this.activeFrame || this.liveTerrainStale || this.contextLost) return null;
     return this.viewOf(this.activeFrame, width, height);
   }
 
@@ -513,176 +624,365 @@ export class ViewportController {
   }
 
   /**
-   * Renders a still in tiles across animation frames so the page stays
-   * responsive. Requests run one after another, never interleaved.
+   * Renders a wallpaper or share still progressively with strictly bounded GPU memory.
+   * Requests run one after another, never interleaved, and cancel cleanly on abort.
    */
-  renderStill(request: StillRequest): Promise<ImageData> {
+  renderStill(request: StillRequest): Promise<RenderedStill> {
     const frozen = { ...request, aspect: this.aspect };
     this.stillRequests++;
-    const result = this.stillQueue.then(() => this.renderStillNow(frozen, false)).finally(() => {
-      this.stillRequests--;
-    });
+    const result = this.stillQueue
+      .then(() => this.runExport(frozen))
+      .finally(() => {
+        this.stillRequests--;
+      });
     this.stillQueue = result.catch(() => undefined);
     return result;
   }
 
   /**
-   * Renders a low-priority thumbnail only when the main 3D view has finished refining,
+   * Renders a low-priority thumbnail only when the main 3D view is idle and refined,
    * preserving the main preview target and yielding immediately if the user interacts.
    */
   renderThumbnail(request: StillRequest): Promise<ImageData> {
-    const result = this.thumbnailQueue.then(() => this.renderStillNow(request, true));
+    const result = this.thumbnailQueue.then(() => this.runThumbnail(request));
     this.thumbnailQueue = result.catch(() => undefined);
     return result;
   }
 
   private isMainViewPending(): boolean {
-    if (this.baking || this.contextLost || !this.rendererReady()) return true;
+    if (document.hidden || this.baking || this.contextLost || !this.rendererReady()) return true;
     if (this.isInteracting(performance.now())) return true;
     if (this.playing) return true;
-    const expectedKey = this.currentIdleTargetKey();
-    return !this.target || this.targetKey !== expectedKey || this.target.samples < PREVIEW_SAMPLES;
+    const budget = this.quality.getSnapshot().budget;
+    const expectedKey = this.currentIdleTargetKey(budget.idlePixelBudget, budget.quality);
+    return !this.target || this.targetKey !== expectedKey || this.target.samples < budget.previewSamples;
   }
 
-  private currentIdleTargetKey(): string {
+  private currentIdleTargetKey(idleBudget: number, quality: number): string {
     const pixels = this.canvas.width * this.canvas.height;
-    const scale = Math.min(1, Math.sqrt(IDLE_PIXEL_BUDGET / Math.max(1, pixels)));
+    const scale = Math.min(1, Math.sqrt(idleBudget / Math.max(1, pixels)));
     const width = Math.max(1, Math.round(this.canvas.width * scale));
     const height = Math.max(1, Math.round(this.canvas.height * scale));
-    return `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|0`;
+    return `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|0|${quality}`;
   }
 
   private async waitForMainPriority(signal?: AbortSignal): Promise<void> {
-    while (this.busy || this.stillRequests || this.isMainViewPending()) {
+    while (this.busy || this.stillRequests > 0 || this.isMainViewPending()) {
       if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-      await nextFrame();
+      if (document.hidden) await yieldToMain(120);
+      else await nextFrame();
     }
     if (signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
   }
 
-  private async renderStillNow(request: StillRequest, yieldToMain: boolean): Promise<ImageData> {
+  private async waitForGpuFence(fence: WebGLSync | null, signal?: AbortSignal): Promise<void> {
+    if (!fence) {
+      await nextFrame();
+      return;
+    }
+    try {
+      while (!this.renderer.isFenceDone(fence)) {
+        if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        await nextFrame();
+      }
+    } finally {
+      this.renderer.deleteFence(fence);
+    }
+  }
+
+  private async waitUntilSceneReady(scene: ResolvedScene, signal?: AbortSignal): Promise<void> {
+    while (!this.renderer.isReady(scene)) {
+      if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      await nextFrame();
+    }
+  }
+
+  private async runThumbnail(request: StillRequest): Promise<ImageData> {
     const location =
-      request.camera.lat !== undefined && request.camera.lon !== undefined &&
+      request.camera.lat !== undefined &&
+      request.camera.lon !== undefined &&
       this.earthCache?.key === `c:${request.camera.lat},${request.camera.lon}`
         ? this.earthCache.location
         : resolveEarthLocation(this.earthDem, request.settings, request.camera);
     const scene = resolveScene(request.settings, location);
-    while (!this.renderer.isReady(scene)) {
-      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-      await nextFrame();
-    }
-    if (yieldToMain) {
-      await yieldToUi(THUMBNAIL_IDLE_GAP_MS);
-      await this.waitForMainPriority(request.signal);
-    } else {
-      while (this.busy) {
-        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-        await nextFrame();
-      }
-    }
+    await this.waitUntilSceneReady(scene, request.signal);
+    await yieldToMain(THUMBNAIL_IDLE_GAP_MS);
+    await this.waitForMainPriority(request.signal);
     if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     this.busy = true;
     try {
-      if (!yieldToMain) this.releasePreviewTarget();
-      if (!yieldToMain) {
-        await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
-      }
-      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-      const target = this.allocateStillTarget(request.width, request.height, yieldToMain);
+      const target = this.renderer.createStillTarget(request.width, request.height);
       try {
         if (scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey) {
           this.liveTerrainStale = true;
         }
-        return await this.accumulateStill(target, scene, request, yieldToMain);
+        const frame: Frame = {
+          scene,
+          camera: {
+            ...request.camera,
+            fov: fovForAspect(request.camera.fov, request.aspect ?? request.width / request.height, request.width / request.height),
+          },
+          time: request.settings.time,
+          viewAspect: request.aspect,
+        };
+        for (let sample = 0; sample < request.samples; sample++) {
+          if (this.stillRequests > 0 || this.isMainViewPending()) {
+            this.busy = false;
+            this.scheduleTick();
+            await this.waitForMainPriority(request.signal);
+            this.busy = true;
+          }
+          while (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
+            if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+            await nextFrame();
+          }
+          this.renderer.accumulate(target, frame, { quality: QUALITY.low, waterDetail: 0.55 });
+          const fence = this.renderer.createFence();
+          await this.waitForGpuFence(fence, request.signal);
+          await yieldToMain(0);
+        }
+        return this.renderer.readImage(target, frame);
       } finally {
         this.renderer.disposeTarget(target);
       }
     } finally {
-      if (!yieldToMain) this.renderer.releaseStillStarMap();
       this.busy = false;
       if (this.isMainViewPending() || this.gradeDirty) this.scheduleTick();
     }
   }
 
-  private async accumulateStill(
-    target: AccumulationTarget,
-    scene: ResolvedScene,
-    request: StillRequest,
-    yieldToMain: boolean,
-  ): Promise<ImageData> {
-    const { width, height } = target;
-    const { samples } = request;
-    const quality = yieldToMain ? QUALITY.preview : QUALITY.final;
-    const frame: Frame = {
-      scene,
-      camera: { ...request.camera, fov: fovForAspect(request.camera.fov, request.aspect ?? width / height, width / height) },
-      time: request.settings.time,
-      viewAspect: request.aspect,
-    };
-    const tiles = exportTiles(width, height, this.exportTileEdge);
-    const total = tiles.length * samples;
-    let done = 0;
-    let perFrame = 1;
-    for (let sample = 0; sample < samples; sample++) {
-      for (let index = 0; index < tiles.length; ) {
-        if (yieldToMain && (this.stillRequests || this.isMainViewPending())) {
-          this.busy = false;
-          this.scheduleTick();
-          await this.waitForMainPriority(request.signal);
-          this.busy = true;
-        }
-        while (frame.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
-          if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-          await nextFrame();
-        }
-        const started = performance.now();
-        const end = Math.min(tiles.length, index + perFrame);
-        done += end - index;
-        for (; index < end; index++) this.renderer.accumulate(target, frame, { quality, region: tiles[index] });
-        request.onProgress?.(Math.min(1, done / total));
-        if (yieldToMain) await yieldToUi(0);
-        await nextFrame();
-        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
-        const elapsed = performance.now() - started;
-        perFrame = elapsed < TARGET_FRAME_MS ? perFrame + 1 : Math.max(1, perFrame - 1);
-      }
-      this.renderer.completeSample(target);
+  private async runExport(request: StillRequest): Promise<RenderedStill> {
+    const location =
+      request.camera.lat !== undefined &&
+      request.camera.lon !== undefined &&
+      this.earthCache?.key === `c:${request.camera.lat},${request.camera.lon}`
+        ? this.earthCache.location
+        : resolveEarthLocation(this.earthDem, request.settings, request.camera);
+    const scene = resolveScene(request.settings, location);
+    await this.waitUntilSceneReady(scene, request.signal);
+    while (this.busy) {
+      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      await nextFrame();
     }
-    const image = this.renderer.readImage(target, frame);
-    return request.decorate ? decorated(image, (context) => request.decorate?.(context, this.viewOf(frame, width, height))) : image;
+    if (request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+    this.busy = true;
+    this.clearPreviewFence();
+    try {
+      this.releasePreviewTarget();
+      await this.renderer.prepareStillStarMap(scene, request.camera.altitude, Math.max(request.width, request.height));
+      if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+      if (scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey) {
+        this.liveTerrainStale = true;
+      }
+      while (request.camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
+        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        await nextFrame();
+      }
+      if (request.width * request.height <= TILED_EXPORT_MIN_PIXELS) {
+        return await this.renderSmallStill(scene, request);
+      }
+      return await this.renderBoundedTiledStill(scene, request);
+    } finally {
+      this.renderer.releaseStillStarMap();
+      this.busy = false;
+      if (!this.contextLost && (this.isMainViewPending() || this.gradeDirty)) this.scheduleTick();
+    }
+  }
+
+  private async renderSmallStill(scene: ResolvedScene, request: StillRequest): Promise<RenderedStill> {
+    const target = this.renderer.createStillTarget(request.width, request.height);
+    try {
+      const frame: Frame = {
+        scene,
+        camera: {
+          ...request.camera,
+          fov: fovForAspect(request.camera.fov, request.aspect ?? request.width / request.height, request.width / request.height),
+        },
+        time: request.settings.time,
+        viewAspect: request.aspect,
+      };
+      for (let sample = 0; sample < request.samples; sample++) {
+        this.renderer.accumulate(target, frame, { quality: QUALITY.final, waterDetail: 1 });
+        request.onProgress?.(Math.min(1, (sample + 1) / request.samples));
+        await this.waitForGpuFence(this.renderer.createFence(), request.signal);
+      }
+      const raw = this.renderer.readImage(target, frame);
+      const image = request.decorate
+        ? decorated(raw, (context) => request.decorate?.(context, this.viewOf(frame, raw.width, raw.height)))
+        : raw;
+      const brightness = meanBrightness(image);
+      return {
+        width: image.width,
+        height: image.height,
+        brightness,
+        encodeJpeg: (q) => encodeJpeg(image, q),
+        dispose: () => {},
+      };
+    } finally {
+      this.renderer.disposeTarget(target);
+    }
+  }
+
+  /**
+   * Bounded-memory progressive export for Full HD up to 5K Ultra:
+   * 1) Small mipmapped global guide (<= 960 px desktop / 640 px mobile) for exact bloom & light shafts.
+   * 2) One reusable tile pair + RGBA8 readback (<= 512 px desktop / 256 px mobile) accumulated tile-by-tile,
+   *    fence-paced so the browser stays responsive, cancellable, and within a few MB of GPU memory.
+   */
+  private async renderBoundedTiledStill(scene: ResolvedScene, request: StillRequest): Promise<RenderedStill> {
+    let width = request.width;
+    let height = request.height;
+    const isMobile = this.deviceClass === "mobile";
+    const guideMaxEdge = isMobile ? MOBILE_GUIDE_MAX_EDGE : DESKTOP_GUIDE_MAX_EDGE;
+    const tileEdge = this.exportTileEdge;
+
+    let output: ReturnType<typeof createOutputCanvas> | null = null;
+    for (;;) {
+      try {
+        output = createOutputCanvas(width, height);
+        break;
+      } catch (problem) {
+        const nextW = Math.floor(width * STILL_SHRINK);
+        const nextH = Math.floor(height * STILL_SHRINK);
+        if (Math.max(nextW, nextH) < STILL_SMALLEST_EDGE) {
+          throw new StillMemoryError(problem instanceof Error ? problem : new Error(String(problem)));
+        }
+        width = nextW;
+        height = nextH;
+      }
+    }
+
+    const guideSize = guideDimensions(width, height, guideMaxEdge);
+    let guideTarget: AccumulationTarget | null = null;
+    let tileTarget: AccumulationTarget | null = null;
+    try {
+      guideTarget = this.renderer.createGuideTarget(guideSize.width, guideSize.height);
+      tileTarget = this.renderer.createTileStillTarget(tileEdge, tileEdge, EXPORT_TILE_PAD);
+    } catch (problem) {
+      if (guideTarget) this.renderer.disposeTarget(guideTarget);
+      if (tileTarget) this.renderer.disposeTarget(tileTarget);
+      if (problem instanceof GpuAllocationError) throw new StillMemoryError(problem);
+      throw problem;
+    }
+
+    try {
+      const frame: Frame = {
+        scene,
+        camera: {
+          ...request.camera,
+          fov: fovForAspect(request.camera.fov, request.aspect ?? width / height, width / height),
+        },
+        time: request.settings.time,
+        viewAspect: request.aspect,
+      };
+      const guideSamples = Math.min(request.samples, GUIDE_MAX_SAMPLES);
+      const tiles = exportTiles(width, height, tileEdge);
+      const totalSteps = guideSamples + tiles.length * request.samples;
+      let doneSteps = 0;
+
+      // Pass 1: global bloom & light-shaft pyramid
+      for (let s = 0; s < guideSamples; s++) {
+        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        this.renderer.accumulate(guideTarget, frame, { quality: QUALITY.medium, waterDetail: 0.8 });
+        doneSteps += 1;
+        request.onProgress?.(Math.min(0.99, doneSteps / totalSteps));
+        await this.waitForGpuFence(this.renderer.createFence(), request.signal);
+      }
+      this.renderer.finalizeGuide(guideTarget);
+
+      // Pass 2: tile-by-tile full-spp accumulation with adaptive fence-paced sample batching
+      const maxBatch = isMobile ? MOBILE_MAX_SAMPLE_BATCH : DESKTOP_MAX_SAMPLE_BATCH;
+      let batchSize = isMobile ? 1 : 2;
+      let brightnessSum = 0;
+      let brightnessCount = 0;
+      const sampleStride = Math.max(1, Math.floor((width * height) / 1_000_000));
+
+      for (const tile of tiles) {
+        if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+        tileTarget.samples = 0;
+        const paddedRegion: Region = {
+          x: 0,
+          y: 0,
+          width: tile.width + EXPORT_TILE_PAD * 2,
+          height: tile.height + EXPORT_TILE_PAD * 2,
+        };
+        const tileOrigin: readonly [number, number] = [tile.x - EXPORT_TILE_PAD, tile.y - EXPORT_TILE_PAD];
+        const fullResolution: readonly [number, number] = [width, height];
+
+        for (let sample = 0; sample < request.samples; ) {
+          if (this.disposed || request.signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
+          const batchEnd = Math.min(request.samples, sample + batchSize);
+          const started = performance.now();
+          for (; sample < batchEnd; sample++) {
+            this.renderer.accumulate(tileTarget, frame, {
+              quality: QUALITY.final,
+              waterDetail: 1,
+              region: paddedRegion,
+              fullResolution,
+              tileOrigin,
+            });
+            this.renderer.completeSample(tileTarget);
+            doneSteps += 1;
+          }
+          const fence = this.renderer.createFence();
+          request.onProgress?.(Math.min(0.99, doneSteps / totalSteps));
+          await this.waitForGpuFence(fence, request.signal);
+          const elapsed = performance.now() - started;
+          if (elapsed < TARGET_BATCH_MS) batchSize = Math.min(maxBatch, batchSize + 1);
+          else if (elapsed > SLOW_BATCH_MS) batchSize = Math.max(1, batchSize - 1);
+        }
+
+        const tilePixels = this.renderer.resolveAndReadTile(tileTarget, guideTarget, frame, {
+          fullWidth: width,
+          fullHeight: height,
+          tileX: tile.x,
+          tileY: tile.y,
+          tileWidth: tile.width,
+          tileHeight: tile.height,
+          pad: EXPORT_TILE_PAD,
+        });
+        const sampled = sampleBufferBrightness(tilePixels, tile.width * tile.height, sampleStride);
+        brightnessSum += sampled.sum;
+        brightnessCount += sampled.count;
+        const tileData = new ImageData(tilePixels as Uint8ClampedArray<ArrayBuffer>, tile.width, tile.height);
+        output.context.putImageData(tileData, tile.x, height - tile.y - tile.height);
+        await yieldToMain(0);
+      }
+
+      if (request.decorate) {
+        request.decorate(output.context, this.viewOf(frame, width, height));
+      }
+      request.onProgress?.(1);
+
+      const canvas = output.canvas;
+      const brightness = brightnessCount === 0 ? 0 : brightnessSum / brightnessCount;
+      return {
+        width,
+        height,
+        brightness,
+        encodeJpeg: (q) => encodeCanvasJpeg(canvas, q),
+        dispose: () => {
+          canvas.width = 0;
+          canvas.height = 0;
+        },
+      };
+    } catch (problem) {
+      output.canvas.width = 0;
+      output.canvas.height = 0;
+      throw problem;
+    } finally {
+      this.renderer.disposeTarget(tileTarget);
+      this.renderer.disposeTarget(guideTarget);
+    }
   }
 
   /** Frees the preview's textures so a large still has the whole GPU budget; the next frame makes a new one. */
   private releasePreviewTarget(): void {
+    this.clearPreviewFence();
     if (this.target) this.renderer.disposeTarget(this.target);
     this.target = null;
     this.targetKey = "";
-  }
-
-  /**
-   * Reserves the textures of a still. When the GPU cannot hold them, tries again
-   * a little smaller, so the render finishes at the largest size this device
-   * allows. The returned target's size says which size that was.
-   */
-  private allocateStillTarget(requestedWidth: number, requestedHeight: number, preservePreview = false): AccumulationTarget {
-    let width = requestedWidth;
-    let height = requestedHeight;
-    let releasedPreview = !preservePreview;
-    for (;;) {
-      try {
-        return this.renderer.createStillTarget(width, height);
-      } catch (problem) {
-        if (!(problem instanceof GpuAllocationError)) throw problem;
-        if (!releasedPreview) {
-          this.releasePreviewTarget();
-          releasedPreview = true;
-          continue;
-        }
-        const smaller = { width: Math.floor(width * STILL_SHRINK), height: Math.floor(height * STILL_SHRINK) };
-        if (Math.max(smaller.width, smaller.height) < STILL_SMALLEST_EDGE) throw new StillMemoryError(problem);
-        ({ width, height } = smaller);
-      }
-    }
+    this.idleStripRow = 0;
   }
 
   dispose(): void {
@@ -693,32 +993,41 @@ export class ViewportController {
       cancelAnimationFrame(this.notifyFrame);
       this.notifyFrame = 0;
     }
+    if (this.contextRestoreTimer !== null) {
+      clearTimeout(this.contextRestoreTimer);
+      this.contextRestoreTimer = null;
+    }
+    this.clearPreviewFence();
     this.viewListeners.clear();
     this.resizeObserver.disconnect();
     this.detachInput();
     if (this.target) this.renderer.disposeTarget(this.target);
+    this.target = null;
     this.renderer.dispose();
   }
 
   /** Restarts idle refinement when the NASA star map finishes loading, only if the active main view shows stars. */
   private onStarMapReady(): void {
-    if (this.busy) return;
+    if (this.busy || this.contextLost) return;
     const liveNeedsStars =
       this.scene.stars > STAR_MAP_MIN_STRENGTH || this.cameraState.altitude >= STAR_MAP_ACTIVE_ALTITUDE_KM;
     if (!liveNeedsStars) return;
     if (this.target) this.target.samples = 0;
     this.targetKey = "";
+    this.idleStripRow = 0;
     this.scheduleTick();
   }
 
   private touch(): void {
     this.lastInteraction = performance.now();
-    this.yieldIdleFrame = false;
+    this.clearPreviewFence();
+    this.idleStripRow = 0;
     this.scheduleTick();
   }
 
   private resize(): void {
-    const ratio = Math.min(devicePixelRatio, MAX_DEVICE_PIXEL_RATIO);
+    const maxDpr = this.quality.getSnapshot().budget.maxDpr;
+    const ratio = Math.min(devicePixelRatio || 1, maxDpr);
     const nextWidth = Math.max(1, Math.round(this.canvas.clientWidth * ratio));
     const nextHeight = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
     const rect = this.canvas.getBoundingClientRect();
@@ -727,6 +1036,7 @@ export class ViewportController {
     this.canvas.width = nextWidth;
     this.canvas.height = nextHeight;
     this.targetKey = "";
+    this.idleStripRow = 0;
     this.scheduleTick();
     this.notifyViewListeners();
   }
@@ -736,7 +1046,6 @@ export class ViewportController {
   }
 
   private rememberFrame(frame: Frame): void {
-    this.awaitingReplacement = false;
     this.activeFrame = frame;
     this.activeSettings = this.settings;
     this.notifyViewListeners();
@@ -746,7 +1055,6 @@ export class ViewportController {
     const camera = this.cameraState;
     const ready = camera.altitude >= ORBITAL_SKIP_BAKE_KM || this.renderer.prepare(this.scene, "preview");
     if (!ready) {
-      // A thumbnail can temporarily own the terrain buffers. The displayed scene is still valid.
       if (this.activeFrame?.scene.terrainKey !== this.scene.terrainKey) this.beginBake();
       return false;
     }
@@ -766,107 +1074,188 @@ export class ViewportController {
     return true;
   }
 
-  private readonly tick = (now: number): void => {
-    this.animation = 0;
-    const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
-    this.lastTick = now;
+  private handleRecoverableContextLoss(): void {
     if (this.contextLost) return;
-    if (this.busy || !this.rendererReady()) {
-      this.scheduleTick();
-      return;
-    }
-    let ready: boolean;
-    try {
-      ready = this.preparePreview();
-    } catch (problem) {
-      this.listener.onBaking(false);
-      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
-      return;
-    }
-    if (!ready) {
-      this.scheduleTick();
-      return;
-    }
-    this.flyWithKeys(dt);
-    if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.hasTerrain(this.scene)) {
-      this.scheduleTick();
-      return;
-    }
-    if (this.playing) this.clock += dt;
-    const moving = this.isInteracting(now);
-    const animating = this.playing && !moving;
-    const budget = moving ? MOTION_PIXEL_BUDGET : animating ? PLAY_PIXEL_BUDGET : IDLE_PIXEL_BUDGET;
-    const pixels = this.canvas.width * this.canvas.height;
-    const scale = Math.min(1, Math.sqrt(budget / Math.max(1, pixels)));
-    const width = Math.max(1, Math.round(this.canvas.width * scale));
-    const height = Math.max(1, Math.round(this.canvas.height * scale));
-    const target = this.ensureTarget(width, height, moving);
-    const total = moving || animating ? 1 : PREVIEW_SAMPLES;
-    const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
-    if (this.playing) target.samples = 0;
-
-    if (!animating && target.samples >= total) {
-      if (this.gradeDirty) {
-        this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
-        this.rememberFrame(frame);
-        this.gradeDirty = false;
-      }
-      if (moving || this.playing || this.keys.size > 0 || this.drag !== null) {
-        this.scheduleTick();
-      }
-      return;
-    }
-
-    // Give the browser compositor a clean frame after a heavy idle refinement sample so UI clicks stay responsive.
-    if (!moving && !animating && target.samples > 0 && this.yieldIdleFrame) {
-      this.yieldIdleFrame = false;
-      this.scheduleTick();
-      return;
-    }
-
-    this.renderer.accumulate(target, frame, {
-      quality: moving ? QUALITY.motion : QUALITY.preview,
-      adaptive: !moving && !animating,
-    });
-    this.liveTerrainStale = false;
-    this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-    // Keep the previous image on the canvas through a stationary scene
-    // change. Publish the replacement and its completion together.
-    if (!this.awaitingReplacement || target.samples >= total) {
-      this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
-      this.rememberFrame(frame);
-    }
-    this.gradeDirty = false;
-    this.listener.onConverge(animating ? total : target.samples, total);
-
-    if (!moving && !animating) {
-      if (this.lastIdleSampleAt > 0 && now - this.lastIdleSampleAt > SLOW_REFINEMENT_FRAME_MS) {
-        this.yieldIdleFrame = true;
-      }
-      this.lastIdleSampleAt = now;
-    } else {
-      this.lastIdleSampleAt = 0;
-    }
-
-    if (animating || moving || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total) {
-      this.scheduleTick();
-    }
-  };
-
-  /** False while shaders still build in the background; a failed build stops the loop and reports it. */
-  private rendererReady(): boolean {
-    try {
-      return this.renderer.isReady(this.scene);
-    } catch (problem) {
-      cancelAnimationFrame(this.animation);
-      this.animation = 0;
-      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
-      return false;
+    this.contextLost = true;
+    cancelAnimationFrame(this.animation);
+    this.animation = 0;
+    this.previewFence = null;
+    this.target = null;
+    this.targetKey = "";
+    this.idleStripRow = 0;
+    this.quality.recordFailure("context-lost");
+    this.listener.onQualityChange(this.quality.getSnapshot());
+    this.listener.onBaking(false);
+    this.listener.onError("Graphics context was reset by the device. Restoring view…", false);
+    if (this.contextRestoreTimer === null) {
+      this.contextRestoreTimer = setTimeout(() => {
+        this.contextRestoreTimer = null;
+        if (this.contextLost && !this.disposed) {
+          this.listener.onContextRecoveryNeeded?.();
+        }
+      }, CONTEXT_RESTORE_FALLBACK_MS);
     }
   }
 
-  private ensureTarget(width: number, height: number, moving: boolean): AccumulationTarget {
-    const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}`;
+  private readonly tick = (now: number): void => {
+    this.animation = 0;
+    if (this.disposed || this.contextLost || document.hidden) return;
+    const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
+    this.lastTick = now;
+
+    if (this.busy) {
+      this.scheduleTick();
+      return;
+    }
+
+    try {
+      if (!this.rendererReady()) {
+        this.scheduleTick();
+        return;
+      }
+      if (!this.preparePreview()) {
+        this.scheduleTick();
+        return;
+      }
+      this.flyWithKeys(dt);
+      if (this.cameraState.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.hasTerrain(this.scene)) {
+        this.scheduleTick();
+        return;
+      }
+
+      const moving = this.isInteracting(now);
+      // Input wins immediately: drop any idle GPU fence wait and draw the latest camera right now.
+      if (this.previewFence) {
+        if (moving) {
+          this.clearPreviewFence();
+        } else if (!this.renderer.isFenceDone(this.previewFence)) {
+          this.scheduleTick();
+          return;
+        } else {
+          const sampleElapsedMs = now - this.previewFenceStart;
+          const recordSample = this.previewFenceIsSample;
+          this.clearPreviewFence();
+          if (recordSample && this.quality.recordSampleTime(sampleElapsedMs)) {
+            this.listener.onQualityChange(this.quality.getSnapshot());
+            this.resize();
+          }
+        }
+      }
+
+      if (this.playing) this.clock += dt;
+      const animating = this.playing && !moving;
+      const snapshot = this.quality.getSnapshot();
+      const budget = snapshot.budget;
+      const pixelBudget = moving
+        ? budget.motionPixelBudget
+        : animating
+          ? budget.playPixelBudget
+          : budget.idlePixelBudget;
+      const pixels = this.canvas.width * this.canvas.height;
+      const scale = Math.min(1, Math.sqrt(pixelBudget / Math.max(1, pixels)));
+      const width = Math.max(1, Math.round(this.canvas.width * scale));
+      const height = Math.max(1, Math.round(this.canvas.height * scale));
+      const quality = moving ? QUALITY.motion : budget.quality;
+      const target = this.ensureTarget(width, height, moving, quality);
+      const total = moving || animating ? 1 : budget.previewSamples;
+      const frame: Frame = { scene: this.scene, camera: this.cameraState, time: this.clock };
+      if (this.playing) target.samples = 0;
+
+      if (!animating && target.samples >= total) {
+        if (this.gradeDirty) {
+          this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+          this.rememberFrame(frame);
+          this.gradeDirty = false;
+        }
+        if (moving || this.playing || this.keys.size > 0 || this.drag !== null) {
+          this.scheduleTick();
+        }
+        return;
+      }
+
+      const useStrips = !moving && !animating && budget.idleStripHeight > 0 && target.samples > 0;
+      if (useStrips) {
+        if (this.idleStripTargetKey !== this.targetKey) {
+          this.idleStripRow = 0;
+          this.idleStripTargetKey = this.targetKey;
+        }
+        const stripHeight = Math.min(budget.idleStripHeight, target.height - this.idleStripRow);
+        const region: Region = { x: 0, y: this.idleStripRow, width: target.width, height: stripHeight };
+        this.renderer.accumulate(target, frame, {
+          quality,
+          waterDetail: budget.waterDetail,
+          region,
+          adaptive: true,
+        });
+        this.idleStripRow += stripHeight;
+        if (this.idleStripRow >= target.height) {
+          this.idleStripRow = 0;
+          this.renderer.completeSample(target);
+          this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+          this.rememberFrame(frame);
+          this.gradeDirty = false;
+          this.listener.onConverge(target.samples, total);
+          this.previewFence = this.renderer.createFence();
+          this.previewFenceStart = now;
+          this.previewFenceIsSample = target.samples >= 3;
+        } else {
+          this.previewFence = this.renderer.createFence();
+          this.previewFenceStart = now;
+          this.previewFenceIsSample = false;
+        }
+      } else {
+        this.idleStripRow = 0;
+        const firstSampleFast = !moving && !animating && target.samples === 0 && this.deviceClass === "mobile";
+        this.renderer.accumulate(target, frame, {
+          quality: firstSampleFast ? QUALITY.low : quality,
+          waterDetail: moving ? 0.5 : budget.waterDetail,
+          adaptive: !moving && !animating,
+        });
+        this.liveTerrainStale = false;
+        this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
+        this.renderer.resolve(target, frame, { framebuffer: null, width: this.canvas.width, height: this.canvas.height });
+        this.rememberFrame(frame);
+        this.gradeDirty = false;
+        this.listener.onConverge(animating ? total : target.samples, total);
+        if (!moving && !animating) {
+          this.previewFence = this.renderer.createFence();
+          this.previewFenceStart = now;
+          // Ignore samples 1..2 which include one-time wave, tree-grid, and cloud-shadow bakes.
+          this.previewFenceIsSample = target.samples >= 3;
+        }
+      }
+
+      if (animating || moving || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
+        this.scheduleTick();
+      }
+    } catch (problem) {
+      if (problem instanceof GpuContextLostError || this.renderer.isContextLost) {
+        this.handleRecoverableContextLoss();
+        return;
+      }
+      if (problem instanceof GpuAllocationError) {
+        this.releasePreviewTarget();
+        this.renderer.releaseTransientCaches();
+        if (this.quality.recordFailure("oom")) {
+          this.listener.onQualityChange(this.quality.getSnapshot());
+          this.resize();
+          this.scheduleTick();
+          return;
+        }
+      }
+      this.listener.onBaking(false);
+      const fatal = problem instanceof GpuCapabilityError;
+      this.listener.onError(problem instanceof Error ? problem.message : String(problem), fatal);
+    }
+  };
+
+  /** False while shaders or startup volumes still build incrementally; throws on build failure. */
+  private rendererReady(): boolean {
+    return this.renderer.isReady(this.scene);
+  }
+
+  private ensureTarget(width: number, height: number, moving: boolean, quality: number): AccumulationTarget {
+    const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}|${quality}`;
     const sized = this.target && this.target.width === width && this.target.height === height;
     if (!sized) {
       if (this.target) this.renderer.disposeTarget(this.target);
@@ -945,6 +1334,8 @@ export class ViewportController {
     if (event.pointerType === "mouse" && event.button !== 0 && event.button !== 2) return;
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    this.lastInteraction = performance.now();
+    this.clearPreviewFence();
     if (this.pointers.size >= 2) {
       this.drag = null;
       this.pinchDistance = this.currentPinchDistance();
@@ -975,7 +1366,6 @@ export class ViewportController {
       return;
     }
     if (!this.drag || this.drag.pointerId !== event.pointerId) return;
-    // Clear stale mouse drags if the button was released outside the window without firing pointerup.
     if (event.pointerType === "mouse" && event.buttons === 0) {
       this.drag = null;
       this.pointers.delete(event.pointerId);
@@ -1040,30 +1430,36 @@ export class ViewportController {
 
   private readonly onContextLost = (event: Event): void => {
     event.preventDefault();
-    this.contextLost = true;
     this.renderer.dispose();
-    this.target = null;
-    this.targetKey = "";
-    this.listener.onError("Graphics context was reset by the device. Waiting to restore…");
+    this.handleRecoverableContextLoss();
   };
 
   private readonly onContextRestored = (): void => {
+    if (this.contextRestoreTimer !== null) {
+      clearTimeout(this.contextRestoreTimer);
+      this.contextRestoreTimer = null;
+    }
     try {
       this.renderer = LandscapeRenderer.create(this.canvas, this.earthDem, () => this.onStarMapReady());
       this.contextLost = false;
       this.liveTerrainStale = false;
       this.target = null;
       this.targetKey = "";
-      this.listener.onError(null);
+      this.idleStripRow = 0;
+      this.listener.onError(null, false);
+      this.resize();
       this.touch();
     } catch (problem) {
-      this.listener.onError(problem instanceof Error ? problem.message : String(problem));
+      if (problem instanceof GpuContextLostError) {
+        this.handleRecoverableContextLoss();
+        return;
+      }
+      this.listener.onError(problem instanceof Error ? problem.message : String(problem), problem instanceof GpuCapabilityError);
     }
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     this.boost = event.shiftKey;
-    // Modifier shortcuts (e.g. Cmd+A on macOS) swallow keyup; drop held flight keys so the camera never keeps spinning.
     if (event.metaKey || event.ctrlKey || event.altKey) {
       this.clearHeldInput();
       return;
@@ -1075,6 +1471,8 @@ export class ViewportController {
     if (!MOVE_KEYS.has(event.code)) return;
     event.preventDefault();
     this.keys.add(event.code);
+    this.lastInteraction = performance.now();
+    this.clearPreviewFence();
     this.scheduleTick();
   };
 
@@ -1126,7 +1524,21 @@ export class ViewportController {
   };
 
   private readonly onVisibilityChange = (): void => {
-    if (document.hidden) this.clearHeldInput();
+    if (document.hidden) {
+      this.clearHeldInput();
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
+      this.clearPreviewFence();
+      return;
+    }
+    this.lastTick = 0;
+    if (this.playing || this.baking || this.gradeDirty || this.isMainViewPending()) {
+      this.scheduleTick();
+    }
+  };
+
+  private readonly onPageHide = (): void => {
+    this.dispose();
   };
 
   private readonly onContextMenu = (event: Event): void => event.preventDefault();
@@ -1147,6 +1559,7 @@ export class ViewportController {
     addEventListener("keyup", this.onKeyUp);
     addEventListener("focusin", this.onFocusIn);
     addEventListener("blur", this.onBlur);
+    addEventListener("pagehide", this.onPageHide);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
   }
 
@@ -1166,6 +1579,7 @@ export class ViewportController {
     removeEventListener("keyup", this.onKeyUp);
     removeEventListener("focusin", this.onFocusIn);
     removeEventListener("blur", this.onBlur);
+    removeEventListener("pagehide", this.onPageHide);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
   }
 }

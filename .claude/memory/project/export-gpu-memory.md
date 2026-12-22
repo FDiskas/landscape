@@ -2,10 +2,11 @@
 name: export-gpu-memory
 description: Why wallpaper export failed on phones ("cannot render to a float texture"), how still targets are now reserved and shrunk, and how to test it headlessly
 keywords: [export, still, phone, android, framebuffer, out of memory, RGBA16F, texStorage2D, GpuAllocationError]
-updated: 2026-12-18
+updated: 2026-12-21
 ---
 
 ### Rule / Fact
+- **Bounded-memory 2-pass tiled export (current):** Stills above `640×360` render in `ViewportController.renderBoundedTiledStill`: Pass 1 renders a small mipmapped global bloom/shaft guide (`<= 960 px` desktop, `<= 640 px` mobile, up to 6 spp) and calls `finalizeGuide`; Pass 2 allocates one reusable padded tile target (`512+4 px` desktop, `256+4 px` mobile) plus one tile RGBA8 readback, accumulates each tile to full requested spp (`Draft 8`, `High 24`, `Ultra 64`) with adaptive GPU-fence batching, resolves via `finish` using `guideTex` + `guideLodShift`, and writes directly into one `OffscreenCanvas`/`HTMLCanvasElement` (`RenderedStill`) without duplicating a 59 MB 5K `ImageData`. Peak GPU allocation stays ~12 MB even at 5K (`5120×2880`). Only stills `<= 640×360` use `createStillTarget`.
 - The accumulation pair was always RGBA16F with mipmaps; erosion and the height probe need RGBA32F/RG32F render targets. So a device that runs the app at all can render RGBA32F, and a float-format fallback for accumulation only matters when RGBA16F alone fails.
 - `src/engine/capabilities.ts` probes by drawing into a 16 px mipmapped texture (status, clear to 3.5, mip generation, read-back >= 3.15). Enable `OES_texture_float_linear` BEFORE probing: generateMipmap on RG32F fails without it and a strict probe then rejects a working GPU. Chain: RGBA16F, RGBA32F, RGBA8 (log-encoded fourth root, 0..64, stochastic rounding, in `ACCUMULATION_CODEC`). The surface bake follows the working half-float format. RGBA8 is reachable only through `?accum=u8` or a driver whose 16F and 32F both fail the probe.
 - Debug flags: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`. Mobile profile: 256 px tiles, save panel on Draft. The panel runs `checkStillSupport` (a 640x360 still) on open; failure disables Render and offers the on-screen view.

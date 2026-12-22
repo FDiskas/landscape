@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { InteractionMode } from "../app/viewport";
 import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
+import { QualityMenu, type QualityMenuProps } from "./QualityMenu";
 import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
@@ -14,6 +15,7 @@ export interface TopBarProps {
   readonly onFullscreen: () => void;
   readonly onHide: () => void;
   readonly gallery: GalleryMenuProps;
+  readonly qualityMenu: QualityMenuProps;
 }
 
 const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: () => React.JSX.Element }[] = [
@@ -32,6 +34,7 @@ export const TopBar = memo(function TopBar({
   onFullscreen,
   onHide,
   gallery,
+  qualityMenu,
 }: TopBarProps) {
   return (
     <header className="topbar">
@@ -75,7 +78,10 @@ export const TopBar = memo(function TopBar({
             <HideIcon />
           </button>
         </div>
-        <GalleryMenu {...gallery} />
+        <div className="top-right-menus">
+          <QualityMenu {...qualityMenu} />
+          <GalleryMenu {...gallery} />
+        </div>
       </div>
     </header>
   );

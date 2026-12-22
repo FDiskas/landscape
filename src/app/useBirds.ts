@@ -30,5 +30,8 @@ export function useBirds(controller: ViewportController | null, overlayRef: RefO
       observer.disconnect();
     };
   }, [controller, overlayRef, flock]);
-  return useMemo(() => (context: OffscreenCanvasRenderingContext2D, view: BirdView) => flock.draw(context, view), [flock]);
+  return useMemo(
+    () => (context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, view: BirdView) => flock.draw(context, view),
+    [flock],
+  );
 }

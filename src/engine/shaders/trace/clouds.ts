@@ -753,8 +753,8 @@ vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,floa
   float cachedMidT=-1e9;
   float lastTau=1.5;
 
-  int maxSteps=inMotion?18:CLOUD_MAX_STEPS;
-  int sunSteps=inMotion?1:CLOUD_SUN_STEPS;
+  int maxSteps=inMotion?18:quality==1?32:quality==2?48:CLOUD_MAX_STEPS;
+  int sunSteps=inMotion?1:quality==1?3:quality==2?4:CLOUD_SUN_STEPS;
 
   for(int i=0;i<CLOUD_MAX_STEPS;i++){
     if(i>=maxSteps||t>=t1)break;

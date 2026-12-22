@@ -31,9 +31,9 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   float veil=1.;
   vec4 cloud=vec4(0,0,0,1);
   float cloudSunSeen=1.;
-  bool fine=quality!=0&&waterDetail>.7;
+  bool fine=quality>=3&&waterDetail>.7;
   // Changing roughness must not switch the sky to a different lighting pass.
-  float stepScale=quality==0?2.4:fine?.75:1.3;
+  float stepScale=quality==0?2.4:quality==1?1.65:quality==2?1.15:fine?.75:1.3;
 #ifdef FOLIAGE_VOLUME
   bool hidden=false;
   FoliageView leaves;
@@ -57,7 +57,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
       float tLocalMax=min(MAX_DIST,tExit>0.?tExit+.05:MAX_DIST);
       tLocalMax=min(tLocalMax,max(WAVE_LIMIT_KM,tWater+.002));
-      int steps=quality==0?220:fine?560:360;
+      int steps=quality==0?200:quality==1?260:quality==2?380:fine?560:360;
       PlantProbe plants;
       bool wet;
 
@@ -228,23 +228,24 @@ float blueNoise(ivec2 pixel,ivec2 shift){
 uniform sampler2D refinementTex;
 uniform bool adaptive;
 void main(){
-  ivec2 pixel=ivec2(gl_FragCoord.xy);
-  if(adaptive&&texelFetch(refinementTex,pixel/${BLOCK_SIZE},0).r<.5){
-    frag=texelFetch(history,pixel,0);
+  ivec2 localPixel=ivec2(gl_FragCoord.xy);
+  ivec2 pixel=ivec2(tileOrigin)+localPixel;
+  if(adaptive&&texelFetch(refinementTex,localPixel/${BLOCK_SIZE},0).r<.5){
+    frag=texelFetch(history,localPixel,0);
     return;
   }
   // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
-  pixelAngle=2.*tanHalfFov/resolution.y;
-  vec2 uv=(2.*(gl_FragCoord.xy+subpixel)-resolution)/resolution.y;
+  pixelAngle=2.*tanHalfFov/fullResolution.y;
+  vec2 uv=(2.*(tileOrigin+gl_FragCoord.xy+subpixel)-fullResolution)/fullResolution.y;
   vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
   float jitter=fract(blueNoise(pixel,ivec2(0))+sequence);
   jitterGlobal=fract(jitter*7.31+.37);
-  vec3 noise=hashCell(ivec3(gl_FragCoord.xy,int(sequence*4096.)),29u);
+  vec3 noise=hashCell(ivec3(pixel,int(sequence*4096.)),29u);
   voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
   lightJitter=fract(noise.x*13.7+noise.y);
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
-  vec4 previous=texelFetch(history,pixel,0);
+  vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
   vec4 average=mix(result,previous,blend);
   if(accumQuantized>0.){
