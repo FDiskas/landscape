@@ -189,7 +189,6 @@ describe("Real Earth water, clouds, sliders, and solar orientation", () => {
     expect(highSys.layers.cirrus.effectiveBaseKm).toBeGreaterThan(highSys.layers.altostratus.effectiveBaseKm + 2.0);
     expect(lowSys.layers.cumulonimbus.effectiveCoverage).toBeGreaterThan(0.5);
     expect(lowSys.layers.nimbostratus.effectiveCoverage).toBeGreaterThan(0.5);
-    expect(Math.hypot(...lowScene.weatherAnchor)).toBeCloseTo(1, 5);
   });
 
   test("adaptSolarForLocation preserves angles in the same hemisphere and flips when crossing the equator", () => {

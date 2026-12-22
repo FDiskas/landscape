@@ -15,13 +15,13 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
   return (-b+sqrt(max(b*b-a*c,0.)))/a;
 }
 
+/** Transmittance below which a pixel shows the clouds rather than what is behind them. */
+const float CLOUD_SHOWS=.6;
 #ifdef VIEW_DISTANCE
 const float REFLECTED_CLOUD_STRIDE=2.2;
 /** Distance (km) of what the camera ray shows. */
 float viewDistance=0.;
 const float ORBITAL_SKY_KM=4000.;
-/** Transmittance below which a pixel shows the clouds rather than what is behind them. */
-const float CLOUD_SHOWS=.6;
 #endif
 
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,out float tEnd){
@@ -31,7 +31,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   vec3 color=skyRadiance(rd,pixelAngle,air);
   // When viewing strictly from above clouds that sit cleanly above every mountain peak, trace clouds first so
   // opaque cloud pixels skip terrain, water, globe, and valley-fog marching completely (one call site per heavy function).
-  bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudTop,maxHeight)+.4&&cloudBase>maxHeight+.15&&cloudGlobalCover>.005;
+  bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudShellTop,maxHeight)+.4&&cloudShellBase>maxHeight+.15;
   tEnd=MAX_DIST;
   float tCloudEnd=1e9;
   float spray=0.;
@@ -152,7 +152,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
     float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
     color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
   }
-  vec4 rain=rainVolume(ro,rd,tEnd,max(cone,pixelAngle),jitter);
+  vec4 rain=rainVolume(ro,rd,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd,max(cone,pixelAngle),jitter);
   color=color*rain.a+rain.rgb;
   ray.weight*=rain.a;
   open*=rain.a;
@@ -233,7 +233,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   }
 #endif
   if(globeBlend<=0.)return local;
-  return mix(local,renderOrbitalView(ro,rd),globeBlend);
+  return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
 }
 
 /**

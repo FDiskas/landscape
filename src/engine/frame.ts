@@ -1,5 +1,6 @@
 import { ORBITAL_SKIP_BAKE_KM } from "./bakeLayout";
 import type { CameraState } from "./camera";
+import type { LightningFlash } from "./lightning";
 import type { ResolvedScene } from "./settings";
 
 export const QUALITY = { motion: 0, low: 1, medium: 2, high: 3, preview: 3, final: 3 } as const;
@@ -20,6 +21,8 @@ export interface Frame {
   readonly viewAspect?: number;
   /** How far (0..1) the baked patch of terrain shows in the place of the map of the region; 1 when left out. */
   readonly patchShare?: number;
+  /** Lightning that strikes now; only the lens pass draws it. */
+  readonly flash?: LightningFlash;
 }
 
 /** Whether a frame shows the baked patch of terrain: not from high up, nor while the view is between two patches. */

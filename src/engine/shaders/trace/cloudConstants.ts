@@ -4,36 +4,34 @@ const glslFloat = (value: number) => value.toFixed(3);
 
 /** Tuning constants of the unified 10-layer spherical cloud system. */
 export const CLOUD_CONSTANTS = /* glsl */ `
-// Physical water-cloud extinction (1/km): balanced for rich contrast without per-pixel speckling in dark rain decks.
-const float CLOUD_EXTINCTION=44.;
-const float CLOUD_SUN_DEPTH_CAP=18.;
+// Extinction (1/km) in the heart of a cumulus: for the eye, and for the light, which scatters on forward.
+const float CLOUD_EXTINCTION=54.;
+const float CLOUD_LIGHT_EXTINCTION=46.;
+// Light toward the sun: first step (km), how many, and the depth past which more cloud changes nothing.
+const float CLOUD_SUN_STEP_KM=.045;
+const float CLOUD_SUN_DEPTH_CAP=28.;
+// Size of the shapes a light step sees, as a share of its length: smaller ones average out along it.
+const float CLOUD_SUN_BLUR=.42;
 const int CLOUD_SUN_STEPS=4;
-// Far cloud trace reach (km) in atmospheric views; aerial haze early-outs before this near ground, while high views reach the curved horizon.
+// The cloud field changes more slowly than a true distance: this turns its fall toward the sun into a cosine.
+const float CLOUD_FACING_GAIN=1.15;
+// How far (km) a ray follows the low clouds once it has reached them.
 const float CLOUD_FAR_KM=420.;
-// Low/vertical cloud macro, billow, wisp and micro scales (km) in world-fixed spherical coordinates.
-const float CLOUD_SHAPE_KM=10.5, CLOUD_SHAPE_ALT_KM=15.4, CLOUD_BILLOW_KM=1.55, CLOUD_WISP_KM=.48;
-// Downwind lean of cumulus turrets and wide upper-level spreading of a cumulonimbus anvil (km).
-const float CLOUD_WIND_SHEAR_KM=.65, CLOUD_ANVIL_SHEAR_KM=14.0;
 // Half-width (km) of Earth's curved shadow edge on clouds at twilight.
 const float CLOUD_EARTH_SHADOW_SOFT_KM=1.4;
-// Footprint (km/px) distance-merging windows so fine detail hands over smoothly to its mean without repeating lattices or speckle.
-const float CLOUD_BILLOW_FADE_NEAR=.018, CLOUD_BILLOW_FADE_FAR=.095;
-const float CLOUD_WISP_FADE_NEAR=.006, CLOUD_WISP_FADE_FAR=.038;
-const float CLOUD_MICRO_KM=.19, CLOUD_MICRO_FADE_NEAR=.0025, CLOUD_MICRO_FADE_FAR=.011, CLOUD_EDGE_ERODE=.12;
-// Soft precipitation virga scale beneath rain-bearing bases (Ns, Cb).
-const float CLOUD_VIRGA_KM=.85;
-// Smooth aerodynamic terrain lift and wide clearance so clouds never show hard vertical walls against mountain peaks.
-const float CLOUD_RIDGE_REACH_KM=.85, CLOUD_RIDGE_LIFT=.32;
+// Clouds keep this far (km) off the cliffs they stand beside.
 const float CLOUD_WALL_CLEARANCE_KM=.38, CLOUD_WALL_REACH_KM=.25, CLOUD_WALL_FOOTPRINT_KM=.04;
 // Footprint (km) of a shadow sample.
 const float CLOUD_SHADOW_FOOTPRINT_KM=.105;
-// Cloud march step budget tuned for desktop and mobile frame budgets.
-const int CLOUD_MAX_STEPS=88;
-const float CLOUD_OPAQUE=.06, CLOUD_HAZED_OUT=.04;
-const float CLOUD_MIN_STEP=.037, CLOUD_STEP_GROWTH=.018, CLOUD_EMPTY_STRIDE=3.4;
+// Steps of a view ray, its shortest step (km) at a cloud's surface and how that grows with distance.
+const int CLOUD_MAX_STEPS=96;
+const float CLOUD_OPAQUE=.02, CLOUD_HAZED_OUT=.03;
+const float CLOUD_MIN_STEP=.022, CLOUD_STEP_GROWTH=.0055;
+/** Steps a ray takes at least from the top of the low clouds to where it leaves them. */
+const float CLOUD_LEAST_STEPS=18.;
+// How often a view ray may turn back to a surface that it stepped over.
+const int CLOUD_RETURNS=6;
 const float VOLUME_TEXELS=128.;
-// Anvil vertical band inside a Cumulonimbus layer (fraction of Cb thickness).
-const float CLOUD_ANVIL_FROM=.66, CLOUD_ANVIL_TO=.98;
 // Base zenith optical depths of High and Mid genera (thin ice veils stay translucent; mid layers shade clearly).
 const float CIRRUS_TAU=${glslFloat(CLOUD_GENERA.cirrus.baseOpticalDepth)};
 const float CIRROCUMULUS_TAU=${glslFloat(CLOUD_GENERA.cirrocumulus.baseOpticalDepth)};

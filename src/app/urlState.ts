@@ -3,17 +3,85 @@ import { clampAltitude, clampPitch, defaultCamera, type CameraState } from "../e
 import { CROWN_MODELS, LANDSCAPES, LIGHTING, type CrownModel, type LandscapeId, type LightingId } from "../engine/catalog";
 import {
   decodeCloudLayers,
+  defaultCloudLayers,
   encodeCloudLayers,
   isCloudGenusId,
   isCloudMode,
   normalizeCloudHeightMeters,
   singleGenusLayers,
 } from "../engine/cloudLayers";
+import { MOST_PLACES_LEFT, type WeatherPlace } from "../engine/weatherPlaces";
 import { clampSeed, defaultSettings, type SceneSettings } from "../engine/settings";
 
 export interface ViewState {
   readonly settings: SceneSettings;
   readonly camera: CameraState;
+}
+
+const PLACE_SEPARATOR = "!";
+const FIELD_SEPARATOR = "~";
+
+function encodeWeatherPlaces(places: readonly WeatherPlace[]): string {
+  return places
+    .map(({ latDeg, lonDeg, weather }) => {
+      const { clouds, cloudStorminess, cloudHeight, cloudMode, cloudLayers } = weather;
+      const layers = cloudMode === "manual" ? encodeCloudLayers(cloudLayers) : "";
+      const numbers = [latDeg, lonDeg, clouds, cloudStorminess, cloudHeight].map((value) => rounded(value, SETTING_DECIMALS));
+      return [...numbers, cloudMode, layers].join(FIELD_SEPARATOR).replace(/~+$/, "");
+    })
+    .join(PLACE_SEPARATOR);
+}
+
+function decodeWeatherPlaces(encoded: string | null): readonly WeatherPlace[] {
+  if (!encoded) return [];
+  return encoded.split(PLACE_SEPARATOR).slice(0, MOST_PLACES_LEFT).flatMap((place) => {
+    const [lat, lon, clouds, storminess, height, mode = null, layers = null] = place.split(FIELD_SEPARATOR);
+    const [latDeg = NaN, lonDeg = NaN, cover = NaN, cloudStorminess = NaN, cloudHeight = NaN] = [lat, lon, clouds, storminess, height].map(Number);
+    if (![latDeg, lonDeg, cover, cloudStorminess, cloudHeight].every(Number.isFinite) || !isCloudMode(mode)) return [];
+    const cloudLayers = decodeCloudLayers(layers) ?? defaultCloudLayers();
+    return [{ latDeg, lonDeg, weather: { clouds: cover, cloudStorminess, cloudHeight, cloudMode: mode, cloudLayers } }];
+  });
+}
+
+/**
+ * Short names of the settings in a link. A link holds only what differs from the defaults, and the view in one field.
+ * Never give an old name to another setting: links that people have saved would change.
+ */
+const SHORT_NAMES = {
+  landscape: "l", lighting: "i", seed: "s", time: "t", season: "se", crowns: "cr",
+  relief: "re", erosion: "er", water: "wa", ripples: "ri", greenery: "gr", forest: "fo", flowers: "fl", snow: "sn", waterModel: "wm",
+  bearing: "b", elevation: "e", haze: "h", fog: "f", fogHeight: "ft",
+  clouds: "c", cloudStorminess: "cs", cloudHeight: "ch", cloudMode: "cm", cloudLayers: "cl", weatherPlaces: "wp",
+  exposure: "ex", contrast: "co", saturation: "sa", warmth: "wt", bloom: "bl", grain: "gn", vignette: "vi",
+} as const satisfies Record<keyof SceneSettings, string>;
+/** The field that holds the view. Only short links have it. */
+const VIEW_FIELD = "v";
+/** What the view field lists, and the decimals that keep each within a pixel of where it was. */
+const VIEW_PARTS = [
+  ["lat", 5], ["lon", 5], ["x", 4], ["z", 4], ["altitude", 5], ["yaw", 4], ["pitch", 4], ["fov", 2],
+  ["offsetX", 2], ["offsetZ", 2], ["weatherLat", 4], ["weatherLon", 4],
+] as const satisfies readonly (readonly [keyof CameraState, number])[];
+const VIEW_SEPARATOR = ",";
+const SETTING_DECIMALS = 4;
+
+const rounded = (value: number, decimals: number) => String(Number(value.toFixed(decimals)));
+
+/** The parameters of a link under their long names, whichever kind of link it is. */
+function longParams(hash: string): URLSearchParams {
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const view = params.get(VIEW_FIELD);
+  if (view === null) return params;
+  const long = new URLSearchParams();
+  for (const [key, short] of Object.entries(SHORT_NAMES)) {
+    const value = params.get(short);
+    if (value !== null) long.set(key, value);
+  }
+  view.split(VIEW_SEPARATOR).forEach((value, index) => {
+    const part = VIEW_PARTS[index];
+    if (part && value !== "") long.set(`c.${part[0]}`, value);
+  });
+  if (!long.has("c.lat")) long.set("c.origin", "seed");
+  return long;
 }
 
 const CAMERA_KEYS = ["x", "z", "altitude", "yaw", "pitch", "fov"] as const;
@@ -55,7 +123,7 @@ function readOptionalNumber(params: URLSearchParams, key: string): number | unde
  * (`cloudType`, km-offset `cloudHeight`, missing coordinates).
  */
 export function readViewState(hash: string): ViewState {
-  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const params = longParams(hash);
   const landscape = params.get("landscape");
   const lighting = params.get("lighting");
   const resolvedLandscape = isLandscape(landscape) ? landscape : undefined;
@@ -105,8 +173,11 @@ export function readViewState(hash: string): ViewState {
     cloudMode,
     cloudLayers,
     cloudHeight,
+    weatherPlaces: decodeWeatherPlaces(params.get("weatherPlaces")),
     exposure,
   };
+  const weatherLat = readOptionalNumber(params, "c.weatherLat");
+  const weatherLon = readOptionalNumber(params, "c.weatherLon");
   const offsetX = readOptionalNumber(params, "c.offsetX");
   const offsetZ = readOptionalNumber(params, "c.offsetZ");
   const camera = readNumbers(params, defaultCamera(settings.landscape, settings.seed), "c.");
@@ -115,6 +186,7 @@ export function readViewState(hash: string): ViewState {
     camera: {
       ...camera,
       ...(offsetX !== undefined && offsetZ !== undefined ? { offsetX, offsetZ } : {}),
+      ...(weatherLat !== undefined && weatherLon !== undefined ? { weatherLat, weatherLon } : {}),
       pitch: clampPitch(camera.pitch),
       altitude: clampAltitude(camera.altitude),
       ...(hasExplicitCoords
@@ -126,11 +198,32 @@ export function readViewState(hash: string): ViewState {
   };
 }
 
+/** A link to a view, as short as it can be: see SHORT_NAMES. */
 export function writeViewState({ settings, camera }: ViewState): string {
+  const defaults = defaultSettings(settings.landscape, settings.lighting);
+  const fields: string[] = [];
+  const full = new URLSearchParams(describeViewState({ settings, camera }).slice(1));
+  for (const key of Object.keys(SHORT_NAMES) as (keyof SceneSettings)[]) {
+    const value = settings[key];
+    const text = full.get(key);
+    const isNamed = key === "landscape" || key === "lighting";
+    if (text === null || (!isNamed && value === defaults[key])) continue;
+    fields.push(`${SHORT_NAMES[key]}=${typeof value === "number" ? rounded(value, SETTING_DECIMALS) : encodeURI(text)}`);
+  }
+  const view = VIEW_PARTS.map(([key, decimals]) => (camera[key] === undefined ? "" : rounded(camera[key], decimals))).join(VIEW_SEPARATOR);
+  return `#${fields.join("&")}&${VIEW_FIELD}=${view.replace(/,+$/, "")}`;
+}
+
+/** Every setting of a view by its full name, defaults too: what a stored picture of the view is found by. */
+export function describeViewState({ settings, camera }: ViewState): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(settings)) {
     if (key === "waterModel") {
       if (value) params.set(key, JSON.stringify(value));
+      continue;
+    }
+    if (key === "weatherPlaces") {
+      if (settings.weatherPlaces.length > 0) params.set(key, encodeWeatherPlaces(settings.weatherPlaces));
       continue;
     }
     if (key === "cloudLayers") {
@@ -146,6 +239,10 @@ export function writeViewState({ settings, camera }: ViewState): string {
   if (camera.offsetX !== undefined && camera.offsetZ !== undefined) {
     params.set("c.offsetX", String(camera.offsetX));
     params.set("c.offsetZ", String(camera.offsetZ));
+  }
+  if (camera.weatherLat !== undefined && camera.weatherLon !== undefined) {
+    params.set("c.weatherLat", String(Number(camera.weatherLat.toFixed(PRECISION))));
+    params.set("c.weatherLon", String(Number(camera.weatherLon.toFixed(PRECISION))));
   }
   if (camera.lat !== undefined && camera.lon !== undefined) {
     params.set("c.lat", String(Number(camera.lat.toFixed(PRECISION))));

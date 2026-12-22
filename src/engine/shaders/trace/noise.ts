@@ -9,7 +9,6 @@ vec3 voxelDither;
 float lightJitter;
 
 float hg(float mu,float g){float d=1.+g*g-2.*g*mu;return (1.-g*g)/(d*sqrt(d));}
-float cloudStep(float t,float scale){return max(CLOUD_MIN_STEP,t*CLOUD_STEP_GROWTH)*scale;}
 
 // Two oblique cuts through the volume have no common planar period.
 // The long cut displaces the short one. Each has its own footprint.

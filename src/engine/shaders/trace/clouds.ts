@@ -1,3 +1,7 @@
+import { CLOUD_MARCH } from "./cloudMarch";
+import { WEATHER_FRONTS } from "./weatherFronts";
+import { WEATHER_REGIONS } from "./weatherRegions";
+
 /**
  * Local 10-layer spherical cloud renderer:
  * - High ice shells (Cirrus, Cirrocumulus, Cirrostratus) at 6–13 km ASL
@@ -6,30 +10,23 @@
  * One single source of truth for Auto and Manual modes, depth-sorted from the surface to high flight.
  */
 export const CLOUDS = /* glsl */ `
+${WEATHER_REGIONS}
+${WEATHER_FRONTS}
 // ---------------------------------------------------------------- clouds
-/** World-fixed 3D coordinate on the sphere for cloud noise at physical scale tileKm. */
-vec3 sphereCloudCoord(vec3 ecef,float altKm,float tileKm){
-  return ecef*((EARTH_RADIUS+altKm)/tileKm);
-}
+/** What the planet's weather adds to the clouds of the ray being drawn. */
+float cloudFront=0.;
+/** Distance (km) at which the thin layers fade into the air. From high up they show farther. */
+float layerDistance(float t){return t-1.6*max(cameraAltitudeKm-10.,0.);}
+/** Share of a thin layer that the planet's weather leaves in place. */
+float frontShare(){return cloudFront==0.?1.:2.*smoothstep(-2.6,2.6,cloudFront);}
 
-/** High-precision local world-fixed coordinate modulo 48 km for fine near-camera micro detail. */
-vec3 localFineCoord(vec3 p,float tileKm){
-  vec3 dispEcef=p.x*earthEast+p.y*earthUp+p.z*earthNorth;
-  return (cloudOriginFrac*48.+dispEcef)/tileKm;
-}
-
-/** Decorrelated, zero-mean isotropic 3D warp vector from independent rotated noise samples. */
-vec3 isotropicWarp(float a,float b,float c){
-  return vec3(a-.50,b-.50,c-.50);
-}
-
-/** World-fixed ECEF coordinate rotated into a layer's wind frame (x = along wind, y = across wind, z = radial). */
+/** World-fixed ECEF coordinate rotated into a layer's wind frame at the place of the weather (x = along wind, y = across wind, z = radial). */
 vec3 windAlignedCoord(vec3 ecef,float altKm,float tileKm,vec2 windDir,float driftKm){
-  vec3 windEcef=windDir.x*earthEast+windDir.y*earthNorth;
-  vec3 crossEcef=-windDir.y*earthEast+windDir.x*earthNorth;
+  vec3 windEcef=windDir.x*cloudEast+windDir.y*cloudNorth;
+  vec3 crossEcef=-windDir.y*cloudEast+windDir.x*cloudNorth;
   vec3 drifted=normalize(ecef-windEcef*(driftKm/EARTH_RADIUS));
   float scale=(EARTH_RADIUS+altKm)/tileKm;
-  return vec3(dot(drifted,windEcef),dot(drifted,crossEcef),dot(drifted,earthUp))*scale;
+  return vec3(dot(drifted,windEcef),dot(drifted,crossEcef),dot(drifted,cloudUp))*scale;
 }
 
 /** Intersects ray (ro, rd) with a thin spherical cloud shell at altKm ASL, valid from below, above, or orbit. */
@@ -137,7 +134,7 @@ vec4 shadeHighShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float csWeight
   vec3 u=normalize(p-EARTH_CENTER);
   float cosInc=abs(dot(u,rd));
   float slant=1./(.42+.58*cosInc);
-  float farAtten=(1.-smoothstep(155.,295.,t));
+  float farAtten=(1.-smoothstep(155.,295.,layerDistance(t)));
   float horizonSoft=smoothstep(.022,.11,cosInc)*farAtten;
   float effTau=min(tau*slant*horizonSoft,1.15);
   if(effTau<=.001)return vec4(0,0,0,1);
@@ -195,7 +192,7 @@ vec4 evalHighLayer(vec3 ro,vec3 rd,float tEnd,float cone,out float tHigh,out flo
       ?evalCirrusTau(ecef,altKm,fp,cfg,windDir)
       :(k==1?evalCirrocumulusTau(ecef,altKm,fp,cfg,windDir)
             :evalCirrostratusTau(ecef,altKm,fp,cfg,windDir));
-    tau*=nearFade;
+    tau*=nearFade*frontShare()*regionalShell(ecef,fp);
     if(tau<=.001)continue;
     float csW=k==2?sat(tau/(CIRROSTRATUS_TAU*.65)):0.;
     float layerSun;
@@ -220,25 +217,25 @@ float evalAltocumulusTau(vec3 ecef,float altKm,float fp,vec4 cfg,vec2 windDir){
   float dens=cfg.z,scl=max(cfg.w,.35);
   float drift=cloudTime*.034;
   vec3 p=windAlignedCoord(ecef,altKm,13.*scl,windDir,drift)+cloudSeed*2.7+vec3(1.9,4.3,0.);
-  float lodBank=log2(max(fp*VOLUME_TEXELS/(16.*scl),1.));
-  float cellKeep=1.-smoothstep(.02,.14,fp);
-  float bank=cloudStructure(textureLod(noiseTex,p*vec3(.23,.48,.5)+vec3(.13,.61,.41),lodBank).r);
-  float cells=.52;
+  float bank=cloudStructure(textureLod(noiseTex,p*vec3(.36,.44,.5)+vec3(.13,.61,.41),log2(max(fp*VOLUME_TEXELS/(32.*scl),1.))).r);
+  float cellKeep=1.-smoothstep(.05,.24,fp);
+  float puff=.5,crumb=.5;
   if(cellKeep>.01){
-    float lodW=log2(max(fp*VOLUME_TEXELS/(20.*scl),1.));
-    float w1=textureLod(noiseTex,p*vec3(.32,.42,.5)+vec3(.27,.51,.13),lodW).r;
-    float w2=textureLod(noiseTex,CLOUD_ROT3*p*vec3(.36,.46,.5)+vec3(.61,.17,.43),lodW).r;
-    float lodCell=log2(max(fp*VOLUME_TEXELS/(3.6*scl),1.));
-    // Shaded rounded cellular rolls/puffs organized across the mid-level flow (gentle warp AFTER scaling = zero marble swirls).
-    vec3 cellCoord=p*vec3(.85,1.9,1.4)+vec3((w1-.75)*.64,(w2-.75)*.72,0.);
-    float cellsRaw=normWorley(textureLod(noiseTex,cellCoord+vec3(.47,.19,.83),lodCell).g)*.64
-      +normWorley(textureLod(noiseTex,cellCoord*1.9+vec3(.21,.73,.11),lodCell+1.).b)*.36;
-    cells=mix(.52,cellsRaw,cellKeep);
+    // Rows of round puffs lie across the wind, each a few hundred metres wide.
+    vec2 bend=vec2(bank-.5,textureLod(noiseTex,p*.62+vec3(.27,.51,.13),0.).g-.48);
+    vec3 row=vec3(p.xy*vec2(3.7,2.7)+bend*vec2(.5,.34),p.z);
+    float lod=log2(max(fp*VOLUME_TEXELS*3.7/(13.*scl),1.));
+    puff=normWorley(textureLod(noiseTex,row,lod).g);
+    vec4 fine=textureLod(noiseTex,CLOUD_ROT3*row*3.1,lod+1.6);
+    crumb=normWorley(fine.g)+.9*(fine.b-.48)+.55*(fine.a-.48);
+    puff=mix(.5,puff,cellKeep);
+    crumb=mix(.5,crumb,cellKeep);
   }
-  float field=bank*.68+cells*.32;
-  float mask=cloudCoverMask(field,bankedCloudCover(cover,bank),.24);
-  float puffMod=mix(.62,.25+.75*smoothstep(.18,.85,cells),cellKeep);
-  return mask*puffMod*ALTOCUMULUS_TAU*dens*(.48+.65*cover);
+  float held=bankedCloudCover(cover,bank);
+  float gaps=mix(.62,.16,held);
+  float body=smoothstep(gaps-.02,gaps+.46,puff*.64+crumb*.36);
+  float mask=cloudCoverMask(bank*.72+puff*.28,held,.20);
+  return mask*body*ALTOCUMULUS_TAU*dens*(.55+1.9*puff);
 }
 
 float evalAltostratusTau(vec3 ecef,float altKm,float fp,vec4 cfg,vec2 windDir){
@@ -263,7 +260,7 @@ float highLayerShadow(vec3 p){
   float sunElev=dot(u,sunDir);
   if(sunElev<=.01)return 1.;
   float alt=pointAltitudeKm(p);
-  float slant=1./(.38+.62*sunElev);
+  float slant=regionalShell(pointEcef(p),.25)/(.38+.62*sunElev);
   float vis=1.;
   if(cloudCi.x>.004&&alt<cloudCi.y){
     float t=hitCloudShell(p,sunDir,cloudCi.y,1e6);
@@ -283,6 +280,9 @@ float highLayerShadow(vec3 p){
   return vis;
 }
 
+/** The shadow of a mid layer sets in over this height (km). At once, it would draw a level line across every tower. */
+const float MID_SHADOW_ONSET_KM=1.6;
+
 /** Sun transmittance through the mid mixed shells (Ac/As) above world point p. */
 float midLayerShadow(vec3 p){
   if(cloudAc.x<=.004&&cloudAs.x<=.004)return 1.;
@@ -290,20 +290,20 @@ float midLayerShadow(vec3 p){
   float sunElev=dot(u,sunDir);
   if(sunElev<=.01)return 1.;
   float alt=pointAltitudeKm(p);
-  float slant=1./(.38+.62*sunElev);
+  float slant=regionalShell(pointEcef(p),.25)/(.38+.62*sunElev);
   float vis=1.;
   if(cloudAc.x>.004&&alt<cloudAc.y-.05){
     float tHit=hitCloudShell(p,sunDir,cloudAc.y,1e6);
     if(tHit>0.){
       float tau=evalAltocumulusTau(pointEcef(p+sunDir*tHit),cloudAc.y,.22,cloudAc,cloudAcWind);
-      vis*=exp(-tau*slant*.68);
+      vis*=exp(-tau*slant*.68*smoothstep(0.,MID_SHADOW_ONSET_KM,cloudAc.y-alt));
     }
   }
   if(cloudAs.x>.004&&alt<cloudAs.y-.05){
     float tHit=hitCloudShell(p,sunDir,cloudAs.y,1e6);
     if(tHit>0.){
       float tau=evalAltostratusTau(pointEcef(p+sunDir*tHit),cloudAs.y,.25,cloudAs,cloudAsWind);
-      vis*=exp(-tau*slant*.72);
+      vis*=exp(-tau*slant*.72*smoothstep(0.,MID_SHADOW_ONSET_KM,cloudAs.y-alt));
     }
   }
   return vis;
@@ -314,7 +314,7 @@ vec4 shadeMidShell(vec3 ro,vec3 rd,float t,float altKm,float tau,float sunEdge,f
   vec3 u=normalize(p-EARTH_CENTER);
   float cosInc=abs(dot(u,rd));
   float slant=1./(.44+.56*cosInc);
-  float farAtten=(1.-smoothstep(165.,310.,t));
+  float farAtten=(1.-smoothstep(165.,310.,layerDistance(t)));
   float horizonSoft=smoothstep(.03,.15,cosInc)*farAtten;
   float effTau=tau*slant*horizonSoft;
   if(effTau<=.002)return vec4(0,0,0,1);
@@ -367,15 +367,15 @@ vec4 evalMidLayer(vec3 ro,vec3 rd,float tEnd,float cone,out float tMid){
     float fp=max(t*cone,.01);
     float tau=(k==0
       ?evalAltocumulusTau(ecef,altKm,fp,cfg,windDir)
-      :evalAltostratusTau(ecef,altKm,fp,cfg,windDir))*nearFade;
+      :evalAltostratusTau(ecef,altKm,fp,cfg,windDir))*nearFade*frontShare()*regionalShell(ecef,fp);
     if(tau<=.002)continue;
 
     float sunEdge=.55;
     if(k==0&&tau>.03){
-      float offsetKm=clamp(fp*10.,.45,6.);
+      float offsetKm=clamp(fp*10.,.30,6.);
       vec3 ecefSun=pointEcef(p+sunDir*offsetKm);
       float tauSun=evalAltocumulusTau(ecefSun,altKm,fp,cfg,windDir)*nearFade;
-      sunEdge=sat(.55+(tau-tauSun)*1.35);
+      sunEdge=.5+.5*tanh((tau-tauSun)*.9);
     }
     vec4 col=shadeMidShell(ro,rd,t,altKm,tau,sunEdge,k==1?1.:0.);
     if(col.a<.999){
@@ -390,513 +390,60 @@ vec4 evalMidLayer(vec3 ro,vec3 rd,float tEnd,float cone,out float tMid){
   return vec4(accRgb,accA);
 }
 
-// ---------------------------------------------------------------- low & vertical 3D volume layers (Cu, Sc, St, Ns, Cb)
-struct LowBodySample{
-  float density;
-  float h;
-  float rough;
-  float darkness;
-  float precipitation;
-  float extScale;
-  float iceTop;
-  float detailScale;
-  vec3 macroWarp;
-};
+${CLOUD_MARCH}
+/** Clouds along a ray: light (premultiplied), transmittance and opacity-weighted distance, before the air in front. */
+struct CloudColumn{vec3 light;float transmit;float depth;};
 
-/**
- * Evaluates all enabled Low & Vertical genera (Cu, Sc, St, Ns, Cb) at world point p in one unified pass.
- * Each genus respects its own base altitude, thickness, coverage, density, scale, and wind direction.
- */
-LowBodySample cloudBody(vec3 p,vec3 ecef,float altKm,float footprint){
-  LowBodySample s;
-  s.precipitation=0.;
-  s.density=0.;s.h=0.;s.rough=1.;s.darkness=.25;s.extScale=1.;s.iceTop=0.;s.detailScale=1.;s.macroWarp=vec3(0);
-  if(altKm<cloudBase-.25||altKm>cloudTop+.05)return s;
-
-  float lodMacro=log2(max(footprint*VOLUME_TEXELS/60.,1.));
-  vec4 macroA=textureLod(noiseTex,ecef*92.+cloudSeed*.71,lodMacro);
-  vec4 macroB=textureLod(noiseTex,CLOUD_ROT3*(ecef*165.+vec3(.31,.67,.19))+cloudSeed*.43,lodMacro);
-  float nA=normWorley(macroA.g);
-  float nB=normWorley(macroB.g);
-  float nBb=normWorley(macroB.b);
-  s.macroWarp=isotropicWarp(nA,nB,nBb);
-
-  float ridge;
-  float clearance=cloudClearance(p,altKm,footprint,ridge);
-  // Smooth, wide terrain feathering prevents hard vertical cloud edges against mountain peaks.
-  float wall=smoothstep(-.05,CLOUD_WALL_CLEARANCE_KM*(.7+.6*nB),clearance);
-  if(wall<=.002)return s;
-
-  float cellResolve=1.-smoothstep(.12,.68,footprint);
-  float macroBody=sat(nA*.52+nB*.30+nBb*.18);
-  float driftBase=cloudTime*.030;
-
-  float bestD=0.;
-  float sumD=0.;
-  float sumH=0.,sumRough=0.,sumDark=0.,sumExt=0.,sumIce=0.,sumScale=0.;
-
-  // 1. Cumulus (Cu): crisp flat condensation base, sunlit cauliflower domes, clean sky gaps.
-  if(cloudCu.x>.004&&altKm>=cloudCu.y-.08&&altKm<=cloudCu.y+cloudCu.z+.05){
-    float cov=cloudCu.x;
-    float h=(altKm-cloudCu.y)/max(cloudCu.z,.2);
-    float baseLift=ridge*CLOUD_RIDGE_LIFT*.25+(nBb-.5)*.04;
-    float base=max(.04+baseLift,0.);
-    float puffTop=mix(.46,1.,sat((nA*.55+nB*.45-.22)/.58)*(.55+.45*cov));
-    float grad=smoothstep(base,base+.08,h)*(1.-smoothstep(puffTop*.42,puffTop,h))*wall;
-    if(grad>.002){
-      float scl=max(cloudCuGeom.x,.35);
-      vec2 wDir=cloudCuGeom.yz;
-      float field=macroBody;
-      if(cellResolve>.01){
-        float shear=h*CLOUD_WIND_SHEAR_KM;
-        vec3 cA=windAlignedCoord(ecef,altKm+cloudEvolve,CLOUD_SHAPE_KM*scl,wDir,driftBase+shear);
-        cA.xy*=vec2(.72,1.08);
-        cA+=s.macroWarp*.35;
-        float lodA=log2(max(footprint*VOLUME_TEXELS/(CLOUD_SHAPE_KM*scl),1.));
-        vec4 sA=textureLod(noiseTex,cA,lodA);
-        float cells=normWorley(sA.g*.625+sA.b*.25+sA.a*.125)*.66+nB*.34;
-        float lobes=cloudStructure(sA.r)*.66+nA*.34;
-        field=mix(macroBody,sat(lobes*.50+cells*.50),cellResolve);
-      }
-      float mask=cloudCoverMask(field,bankedCloudCover(cov,macroBody),.2);
-      float d=sat(mask*(.55+.55*field))*grad;
-      if(d>.002){
-        bestD=max(bestD,d);
-        sumD+=d;sumH+=d*h;sumRough+=d*1.0;sumDark+=d*.26;sumExt+=d*cloudCu.w;sumScale+=d*scl;
-      }
-    }
-  }
-
-  // 2. Stratocumulus (Sc): lumpy wind-aligned rolls and broad banks with narrow sky breaks.
-  if(cloudSc.x>.004&&altKm>=cloudSc.y-.08&&altKm<=cloudSc.y+cloudSc.z+.05){
-    float cov=cloudSc.x;
-    float h=(altKm-cloudSc.y)/max(cloudSc.z,.2);
-    float base=max(.04+(nBb-.5)*.05+ridge*CLOUD_RIDGE_LIFT*.25,0.);
-    float scTop=mix(.62,.96,nB*.6+nA*.4);
-    float grad=smoothstep(base,base+.12,h)*(1.-smoothstep(scTop*.50,scTop,h))*wall;
-    if(grad>.002){
-      float scl=max(cloudScGeom.x,.35);
-      vec2 wDir=cloudScGeom.yz;
-      float field=macroBody;
-      if(cellResolve>.01){
-        vec3 cA=windAlignedCoord(ecef,altKm+cloudEvolve*.8,12.*scl,wDir,driftBase)*vec3(.65,1.35,1.)+s.macroWarp*.20;
-        float lodA=log2(max(footprint*VOLUME_TEXELS/(12.*scl),1.));
-        float rA=normWorley(textureLod(noiseTex,cA,lodA).g);
-        field=mix(macroBody,sat(rA*.66+macroBody*.34),cellResolve);
-      }
-      float mask=cloudCoverMask(field,cov,.16);
-      float d=sat(mask*(.52+.52*field))*grad;
-      if(d>.002){
-        bestD=max(bestD,d);
-        sumD+=d;sumH+=d*h;sumRough+=d*.62;sumDark+=d*.44;sumExt+=d*cloudSc.w*.92;sumScale+=d*scl;
-      }
-    }
-  }
-
-  // 3. Stratus (St): smooth, flat, soft low grey deck (no cauliflower towers, no speckle).
-  if(cloudSt.x>.004&&altKm>=cloudSt.y-.08&&altKm<=cloudSt.y+cloudSt.z+.05){
-    float cov=cloudSt.x;
-    float h=(altKm-cloudSt.y)/max(cloudSt.z,.2);
-    float base=max(.04+(nA-.5)*.04,0.);
-    float grad=smoothstep(base,base+.16,h)*(1.-smoothstep(.58,.96,h))*wall;
-    if(grad>.002){
-      float scl=max(cloudStGeom.x,.35);
-      vec2 wDir=cloudStGeom.yz;
-      vec3 cS=windAlignedCoord(ecef,altKm,26.*scl,wDir,driftBase*.85)+s.macroWarp*.12;
-      float lodS=log2(max(footprint*VOLUME_TEXELS/(26.*scl),1.));
-      float swell=cloudStructure(textureLod(noiseTex,cS,lodS).r)*.70+macroBody*.30;
-      float mask=cloudCoverMask(swell,cov,.16);
-      float d=sat(mask*(.55+.35*swell))*grad*.82;
-      if(d>.002){
-        bestD=max(bestD,d);
-        sumD+=d;sumH+=d*h;sumRough+=d*.12;sumDark+=d*.54;sumExt+=d*cloudSt.w*.68;sumScale+=d*scl;
-      }
-    }
-  }
-
-  // 4. Nimbostratus (Ns): thick, dark brooding rain deck with sagging virga curtains and deep shade.
-  if(cloudNs.x>.004&&altKm>=cloudNs.y-.22&&altKm<=cloudNs.y+cloudNs.z+.05){
-    float cov=cloudNs.x;
-    float h=(altKm-cloudNs.y)/max(cloudNs.z,.3);
-    float scl=max(cloudNsGeom.x,.35);
-    vec2 wDir=cloudNsGeom.yz;
-    vec3 cN=windAlignedCoord(ecef,altKm,22.*scl,wDir,driftBase)+s.macroWarp*.14;
-    float lodN=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
-    float deck=cloudStructure(textureLod(noiseTex,cN,lodN).r)*.64+macroBody*.36;
-    float virga=0.;
-    if(h<.14&&footprint<.06){
-      float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
-      float vTex=textureLod(noiseTex,sphereCloudCoord(ecef,altKm*.18,CLOUD_VIRGA_KM),vLod).g;
-      virga=smoothstep(.54,.86,vTex)*.45;
-    }
-    float lower=max(.04-virga*.10,-.07);
-    float grad=smoothstep(lower,lower+.16+.10*virga,h)*(1.-smoothstep(.60,.97,h))*wall;
-    if(grad>.002){
-      float mask=cloudCoverMask(deck,cov,.105);
-      float d=sat(mask*(.60+.40*deck))*grad;
-      if(d>.002){
-        bestD=max(bestD,d);
-        s.precipitation=sat(d*cloudNs.w);
-        sumD+=d;sumH+=d*sat(h);sumRough+=d*.22;sumDark+=d*.88;sumExt+=d*cloudNs.w*1.05;sumScale+=d*scl;
-      }
-    }
-  }
-
-  // 5. Cumulonimbus (Cb): massive towering storm cores with dark rain bases and wide downwind glaciated anvil.
-  if(cloudCb.x>.004&&altKm>=cloudCb.y-.22&&altKm<=cloudCb.y+cloudCb.z+.05){
-    float cov=cloudCb.x;
-    float h=(altKm-cloudCb.y)/max(cloudCb.z,.5);
-    float scl=max(cloudCbGeom.x,.35);
-    vec2 wDir=cloudCbGeom.yz;
-    float towerShear=h*1.35;
-    vec3 cCore=windAlignedCoord(ecef,altKm*.35+cloudEvolve,15.*scl,wDir,driftBase+towerShear)+s.macroWarp*.22;
-    float lodC=log2(max(footprint*VOLUME_TEXELS/(15.*scl),1.));
-    vec4 sC=textureLod(noiseTex,cCore,lodC);
-    float coreField=sat(normWorley(sC.g*.625+sC.b*.25+sC.a*.125)*.55+cloudStructure(sC.r)*.45);
-    float virga=0.;
-    if(h<.10&&footprint<.06){
-      float vLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_VIRGA_KM,1.));
-      virga=smoothstep(.56,.88,textureLod(noiseTex,sphereCloudCoord(ecef,altKm*.15,CLOUD_VIRGA_KM),vLod).g)*.42;
-    }
-    float lower=max(.03-virga*.06,-.03);
-    float towerGrad=smoothstep(lower,lower+.08+.04*virga,h)*(1.-smoothstep(.74,.92,h))*wall;
-    float towerMask=cloudCoverMask(coreField,cov,.135);
-    float towerD=sat(towerMask*(.62+.46*coreField))*towerGrad;
-
-    float anvilD=0.;
-    float icePart=0.;
-    float anvilSlab=smoothstep(CLOUD_ANVIL_FROM-.04,CLOUD_ANVIL_FROM+.06,h)*(1.-smoothstep(CLOUD_ANVIL_TO-.08,CLOUD_ANVIL_TO,h));
-    if(anvilSlab>.002){
-      float anvilShear=towerShear+max(h-CLOUD_ANVIL_FROM+.06,0.)*CLOUD_ANVIL_SHEAR_KM;
-      vec3 cAnv=windAlignedCoord(ecef,altKm*.25,22.*scl,wDir,driftBase+anvilShear)*vec3(.48,1.15,1.)+s.macroWarp*.12;
-      float lodAnv=log2(max(footprint*VOLUME_TEXELS/(22.*scl),1.));
-      float anvNoise=cloudStructure(textureLod(noiseTex,cAnv,lodAnv).r)*.39+coreField*.61;
-      float anvilCover=sat(cov*1.15+.09*smoothstep(.22,.62,cov));
-      float anvMask=cloudCoverMask(anvNoise,anvilCover,.11);
-      anvilD=anvilSlab*anvMask*(.60+.40*anvNoise)*.92;
-      icePart=smoothstep(CLOUD_ANVIL_FROM,CLOUD_ANVIL_FROM+.10,h);
-    }
-
-    float d=max(towerD,anvilD);
-    if(d>.002){
-      s.precipitation=max(s.precipitation,sat(towerD*cloudCb.w));
-      float cbRough=mix(.68,.18,icePart);
-      bestD=max(bestD,d);
-      sumD+=d;sumH+=d*sat(h);sumRough+=d*cbRough;sumDark+=d*mix(.90,.20,icePart);
-      sumExt+=d*cloudCb.w*mix(1.08,.74,icePart);sumIce+=d*icePart;sumScale+=d*scl;
-    }
-  }
-
-  if(sumD<=.002)return s;
-  float inv=1./sumD;
-  s.density=sat(bestD);
-  s.h=sumH*inv;
-  s.rough=sumRough*inv;
-  s.darkness=sumDark*inv;
-  s.extScale=sumExt*inv;
-  s.iceTop=sumIce*inv;
-  s.detailScale=sumScale*inv;
-  return s;
+CloudColumn nearerOver(CloudColumn a,CloudColumn b){
+  if(a.transmit>=.9999)return b;
+  if(b.transmit>=.9999)return a;
+  // A layer has some thickness, so where it runs into a tower it sinks in gradually. A hard order would draw a line.
+  float soft=.3+.14*min(a.depth,b.depth);
+  float first=smoothstep(-soft,soft,b.depth-a.depth);
+  float transmit=a.transmit*b.transmit;
+  vec3 light=a.light*mix(b.transmit,1.,first)+b.light*mix(1.,a.transmit,first);
+  float shareA=(1.-a.transmit)*mix(b.transmit,1.,first);
+  return CloudColumn(light,transmit,mix(b.depth,a.depth,sat(shareA/(1.-transmit))));
 }
 
-// Match the optical shape along the camera and sun rays at the scale of a billow.
-float cloudBillow(vec4 noiseSample){
-  float field=dot(noiseSample.gba,vec3(.72,.20,.08));
-  return clamp(.53+(field-.48)*1.91,.08,.88);
-}
-float billowCarve(float billow,float upper,float rough){
-  return (1.-billow)*mix(.35,.57,upper)*rough;
-}
+/** All cloud layers along a ray, sorted by distance. The same for views from the ground and from space. */
+CloudColumn gatherClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float sunSeen){
+  sunSeen=1.;
+  CloudColumn clear=CloudColumn(vec3(0),1.,-1.);
+  if(tEnd<=0.)return clear;
+  vec2 deck=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+max(cloudShellTop,4.));
+  float reach=max(deck.x,0.);
+  cloudFront=cloudFrontAt(pointEcef(ro+rd*reach),reach*cone);
 
-/**
- * Multi-scale 3D billowing & turbulent detail with footprint-driven distance merging:
- * carves bold sunlit cauliflower turrets on Cu/Cb, chunky rolls on Sc, and keeps St/Ns silky and speckle-free.
- */
-float cloudDetail(vec3 p,vec3 ecef,float altKm,LowBodySample body,float footprint,out float cavity){
-  float rough=body.rough;
-  float scl=body.detailScale;
-  float upper=smoothstep(.04,.30,body.h);
-  float billowKeep=1.-smoothstep(CLOUD_BILLOW_FADE_NEAR,CLOUD_BILLOW_FADE_FAR,footprint);
-
-  float billow=.56;
-  vec3 bGba=vec3(.50);
-  if(billowKeep>.01&&rough>.06){
-    vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(ecef,altKm-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
-    float bLod=log2(max(footprint*VOLUME_TEXELS/(CLOUD_BILLOW_KM*scl),1.));
-    vec4 b=textureLod(noiseTex,bCoord+voxelDither*(.55/VOLUME_TEXELS),bLod);
-    billow=mix(.56,cloudBillow(b),billowKeep);
-    bGba=vec3(normWorley(b.g),normWorley(b.b),normWorley(b.a));
+  float depth=tEnd;
+  vec4 low=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,depth);
+  CloudColumn total=CloudColumn(low.rgb,low.a,depth);
+  bool below=pointAltitudeKm(ro)<cloudShellBase;
+  if(below&&low.a<=CLOUD_OPAQUE)total.transmit=low.a;
+  else{
+    vec4 mid=evalMidLayer(ro,rd,tEnd,cone,depth);
+    total=nearerOver(total,CloudColumn(mid.rgb,mid.a,depth));
+    float iceSun;
+    vec4 high=evalHighLayer(ro,rd,tEnd,cone,depth,iceSun);
+    total=nearerOver(total,CloudColumn(high.rgb,high.a,depth));
+    sunSeen=mid.a*iceSun;
   }
-  float carve=billowCarve(billow,upper,rough);
-  cavity=mix(.48,billow,(.45+.55*upper)*rough);
-  float d=sat(remap(body.density,carve,1.,0.,1.));
-  if(d<=0.)return 0.;
-
-  float wispKeep=1.-smoothstep(CLOUD_WISP_FADE_NEAR,CLOUD_WISP_FADE_FAR,footprint);
-  float wispCutWeight=mix(.14,.23,upper)*rough;
-  float wisp=.54;
-  vec3 wGba=vec3(.50);
-  if(wispKeep>.01&&rough>.08){
-    vec3 wCoord=sphereCloudCoord(ecef,altKm+cloudEvolve*5.0,CLOUD_WISP_KM*scl)+isotropicWarp(bGba.x,bGba.y,bGba.z)*.32;
-    float wLod=log2(max(footprint*VOLUME_TEXELS/(CLOUD_WISP_KM*scl),1.));
-    vec4 wTex=textureLod(noiseTex,wCoord+voxelDither*(.55/VOLUME_TEXELS),wLod);
-    wisp=mix(.54,normWorley(wTex.g*.72+wTex.b*.28),wispKeep);
-    wGba=vec3(normWorley(wTex.g),normWorley(wTex.b),normWorley(wTex.a));
-  }
-  float wispCut=(1.-wisp)*wispCutWeight;
-  d=sat(remap(d,wispCut,1.,0.,1.));
-  if(d<=0.)return 0.;
-  cavity=sat(cavity+(wisp-.54)*.40*(.45+.55*upper)*rough);
-
-  float finest=1.-smoothstep(CLOUD_MICRO_FADE_NEAR,CLOUD_MICRO_FADE_FAR,footprint);
-  if(finest>.01&&rough>.12&&length(p.xz)<LOCAL_PATCH_LIMIT_KM){
-    vec3 mCoord=CLOUD_ROT3*localFineCoord(p,CLOUD_MICRO_KM)+isotropicWarp(wGba.x,wGba.y,wGba.z)*.16+vec3(.37,.11,.61);
-    float mLod=log2(max(footprint*VOLUME_TEXELS/CLOUD_MICRO_KM,1.));
-    vec4 m=textureLod(noiseTex,mCoord+voxelDither*(.45/VOLUME_TEXELS),mLod);
-    float micro=m.g*.6+m.b*.4;
-    float rimBand=smoothstep(.02,.24,d)*(1.-smoothstep(.26,.68,d));
-    float bite=(.55+.35*upper)*rough*finest;
-    d-=CLOUD_EDGE_ERODE*bite*rimBand*sat((.56-micro)*2.2);
-    cavity=sat(cavity+(micro-.5)*.38*finest*rough);
-    if(d<=0.)return 0.;
-  }
-  return sat(pow(d,1.15+.45*rough)*mix(1.22,1.12,rough));
+  sunSeen*=low.a;
+  return total;
 }
 
-/**
- * Optical depth toward the sun through the low/vertical volume.
- * Geometric steps share a cloudBody call site to keep shader link time down.
- */
-float sunOpticalDepth(vec3 p,float jitter,float distKm,int steps){
-  float depth=0.,len=.11*(.78+.44*jitter);
-  vec3 q=p;
-  for(int i=0;i<CLOUD_SUN_STEPS;i++){
-    if(i>=steps)break;
-    q+=sunDir*len;
-    float qAlt=pointAltitudeKm(q);
-    if(qAlt>cloudTop+.05)break;
-    vec3 qEcef=pointEcef(q);
-    float sampleFp=min(.24,len*.4);
-    LowBodySample body=cloudBody(q,qEcef,qAlt,sampleFp);
-    if(body.density>0.){
-      float carve=.18*body.rough;
-      if(i==0&&steps>1&&distKm<22.&&body.rough>.22){
-        float scl=body.detailScale;
-        vec3 bCoord=CLOUD_ROT3*sphereCloudCoord(qEcef,qAlt-body.h*.24+cloudEvolve*2.4,CLOUD_BILLOW_KM*scl)+body.macroWarp*1.05;
-        vec4 b=textureLod(noiseTex,bCoord,log2(max(len*VOLUME_TEXELS/(CLOUD_BILLOW_KM*scl),1.)));
-        carve=billowCarve(cloudBillow(b),smoothstep(.04,.30,body.h),body.rough);
-      }
-      float ext=CLOUD_EXTINCTION*body.extScale*1.48;
-      depth+=pow(sat(remap(body.density,carve,1.,0.,1.)),1.12)*len*ext*(i==0?1.45:1.95);
-      if(depth>CLOUD_SUN_DEPTH_CAP)break;
-    }
-    len*=2.1;
-  }
-  return depth;
-}
-
-vec3 overcastSky(float cover);
-
-/**
- * Volumetric raymarch of all enabled Low & Vertical cloud layers (Cu, Sc, St, Ns, Cb).
- * Energy-conserving 4-order Mie-to-isotropic multiple scattering, cool blue-slate bases, warm sunlit tops.
- */
-vec4 traceLowClouds(vec3 ro,vec3 rd,float tEnd,float jitter,float stepScale,float cone,out float depth){
-  depth=tEnd;
-  if(cloudTop<=cloudBase+.01)return vec4(0,0,0,1);
-
-  vec2 topHit=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+cloudTop);
-  if(topHit.y<=0.)return vec4(0,0,0,1);
-  float t0=max(topHit.x,0.);
-  float t1=min(min(topHit.y,tEnd),CLOUD_FAR_KM);
-
-  float shellBottom=max(cloudBase-.22,0.);
-  vec2 baseHit=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+shellBottom);
-  float eyeAlt=pointAltitudeKm(ro);
-  if(eyeAlt<shellBottom){
-    if(baseHit.y<=0.)return vec4(0,0,0,1);
-    t0=max(t0,baseHit.y);
-  }else if(baseHit.x>t0&&baseHit.x<t1){
-    t1=baseHit.x;
-  }
-  if(t1<=t0)return vec4(0,0,0,1);
-
-  float mu=dot(rd,sunDir);
-  float humid=cloudHumidity();
-  float phase0=.16+.34*hg(mu,.72)+.05*hg(mu,.90)+.15*hg(mu,-.28)+humid*.05*hg(mu,.80);
-  float phase1=.25+.22*hg(mu,.40);
-  float phase2=.24+.06*mu;
-  float phase3=.095;
-  float backlit=smoothstep(.06,.94,mu);
-
-  float shellSpan=t1-t0;
-
-  vec3 slate=mix(skyLight,overcastSky(1.),.48)*vec3(.78,.93,1.18);
-  float nearWater=1.-smoothstep(.2,1.6,cloudBase-waterLevel);
-  vec3 groundLight=bounce*mix(vec3(1),vec3(.78,.94,1.16),.72*nearWater);
-
-  float transmittance=1.;
-  vec3 light=vec3(0);
-  float weight=0.,weightedT=0.;
-
-  bool inMotion=quality==0;
-  // Limit undersampling of backlit edges. Cover at least a full layer even
-  // when the sun is low and the ray crosses the shell at a shallow angle.
-  float stepCap=inMotion?1e6:max(.115,shellSpan/float(CLOUD_MAX_STEPS));
-  float initStep=min(cloudStep(t0,stepScale),stepCap);
-  float emptyStride=inMotion?CLOUD_EMPTY_STRIDE:2.1;
-  // Use one full low-discrepancy cycle per pixel, independent of the sub-voxel shift.
-  float startJitter=inMotion?jitter:fract(voxelDither.x+.5-blueSequence.x+sequence);
-  float t=t0+initStep*emptyStride*startJitter;
-
-  float cachedMidShadow=1.;
-  float cachedMidT=-1e9;
-  float lastTau=1.5;
-
-  int maxSteps=inMotion?18:quality==1?32:quality==2?48:CLOUD_MAX_STEPS;
-  int sunSteps=inMotion?1:quality==1?3:quality==2?4:CLOUD_SUN_STEPS;
-
-  for(int i=0;i<CLOUD_MAX_STEPS;i++){
-    if(i>=maxSteps||t>=t1)break;
-    float ds=min(cloudStep(t,stepScale),stepCap);
-    vec3 p=ro+rd*t;
-    float altKm=pointAltitudeKm(p);
-    float seen=exp(-(RAYLEIGH.g*airPath(ro,rd,t,RAYLEIGH_FALLOFF)+MIE*airPath(ro,rd,t,MIE_FALLOFF))*haze);
-    if(seen<CLOUD_HAZED_OUT)break;
-
-    vec3 u=normalize(p-EARTH_CENTER);
-    vec3 ecefHere=localDirToEcef(u);
-    float fp=max(t*cone,inMotion?.045:ds*.043);
-    LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
-    if(body.density<=0.){
-      t+=ds*emptyStride;
-      continue;
-    }
-
-    // Sample thin, backlit borders more closely than dense interiors.
-    if(!inMotion&&body.density<.45)ds*=.64;
-    float cavity;
-    float d=cloudDetail(p,ecefHere,altKm,body,fp,cavity);
-    if(d>.002){
-      float h=body.h;
-      float under=1.-smoothstep(0.,.28,h);
-      float farFade=(1.-smoothstep(CLOUD_FAR_KM*.38,CLOUD_FAR_KM*.78,t));
-      float hazeMask=smoothstep(CLOUD_HAZED_OUT,.50,seen);
-      float dark=body.darkness;
-      float sigma=d*CLOUD_EXTINCTION*body.extScale*hazeMask*farFade*(1.+.28*dark*under);
-
-      if(!inMotion&&(cloudAc.x>.004||cloudAs.x>.004)&&t<95.&&(t-cachedMidT>max(16.,t*.20))){
-        cachedMidShadow=midLayerShadow(p);
-        cachedMidT=t;
-      }
-
-      float tau=transmittance>.24?sunOpticalDepth(p,fract(lightJitter+float(i)*.618),t,sunSteps)*.70:lastTau;
-      lastTau=tau;
-      // Include extinction inside this step, before the first light sample.
-      tau+=min(sigma*.05,2.);
-      float sunElev=mix(sunDir.y,dot(u,sunDir),smoothstep(18.,80.,t+cameraAltitudeKm));
-      float lowSun=1.-smoothstep(.08,.50,sunElev);
-      vec3 localSun=cloudSunAtElev(altKm,sunElev)*cachedMidShadow;
-      vec3 topSun=localSun*mix(vec3(1.),vec3(1.06,1.01,.93),lowSun*smoothstep(.25,.85,h));
-      vec3 liningColour=localSun*mix(vec3(1),vec3(1.14,.88,.64),lowSun);
-      float liningPhase=hg(mu,.88)*(.008+.025*lowSun);
-
-      float open=sat(h*1.18);
-      float powder=mix(1.,sat(1.-exp(-d*4.8)),.68*(1.-.48*backlit)*(.35+.65*body.rough));
-      float single=phase0*exp(-tau)*powder;
-      float multiple=phase1*exp(-tau*.38)+phase2*exp(-tau*.13)+phase3*exp(-tau*.038);
-
-      vec3 multiNeutral=vec3(dot(localSun,vec3(.2126,.7152,.0722)));
-      vec3 multipleColour=mix(localSun,multiNeutral*mix(vec3(.88,.94,1.08),vec3(.94,.98,1.08),body.iceTop),.46);
-      // Diffuse skylight entering through the cloud top attenuates
-      // along the vertical column, independent of the solar chord.
-      float roof=exp(-body.extScale*(1.-h)*(.62+1.85*dark)*(.59+.64*d));
-      float baseShade=mix(.18,1.,roof)*(1.-under*(.23+.46*dark));
-
-      vec3 localSky=skyLight*vec3(.88,.96,1.14);
-      float skyOcc=exp(-d*(1.-h)*1.05)*(.58+.42*cavity);
-      vec3 fill=localSky*(.05+.12*h+(.18+.42*h)*open)*skyOcc+groundLight*(.15+.18*(1.-h));
-      float shoulder=mix(.94,.48+.24*open,backlit);
-
-      float billowKeep=1.-smoothstep(CLOUD_BILLOW_FADE_NEAR,CLOUD_BILLOW_FADE_FAR,fp);
-      float cavityContrast=sat((cavity-.5)*1.45+.5);
-      float lobe=mix(1.,.66+.68*cavityContrast,body.rough*billowKeep);
-
-      vec3 coolFill=slate*under*(.13+.15*dark);
-      float rim=smoothstep(.02,.24,d)*(1.-smoothstep(.24,.74,d));
-      vec3 lining=liningColour*liningPhase*rim*exp(-tau*.55)*smoothstep(.35,.85,body.rough);
-
-      float selfShade=mix(.52,1.,smoothstep(.0,.68,h))*(1.-.24*under);
-      vec3 radiance=((topSun*single+multipleColour*multiple*baseShade)*selfShade+fill+coolFill)*shoulder*lobe+lining;
-
-      float stepT=exp(-sigma*ds);
-      float absorbed=transmittance*(1.-stepT);
-      light+=radiance*absorbed;
-      weight+=absorbed;weightedT+=absorbed*t;
-      transmittance*=stepT;
-      if(transmittance<CLOUD_OPAQUE)break;
-    }
-    t+=ds;
-  }
-  if(weight>0.)depth=weightedT/weight;
-  return vec4(light,transmittance);
-}
-
-#ifdef VIEW_DISTANCE
 /** Distance (km) of the clouds the last ray met, weighted by opacity. */
-float cloudDistance;
-#endif
+float cloudDistance=MAX_DIST;
 
-/**
- * Evaluates and depth-sorts all three spherical cloud altitude bands (low/vertical, mid, high)
- * into premultiplied hazed radiance (rgb) and combined transmittance (a).
- */
+/** The clouds along a ray through the air in front of them: premultiplied light and transmittance. */
 vec4 evaluateAllClouds(
   vec3 ro,vec3 rd,float tEnd,vec3 air,float jitter,float stepScale,float cone,
   out float sunSeen
 ){
-  sunSeen=1.;
-#ifdef VIEW_DISTANCE
+  CloudColumn clouds=gatherClouds(ro,rd,tEnd,jitter,stepScale,cone,sunSeen);
   cloudDistance=MAX_DIST;
-#endif
-  if(cloudGlobalCover<=.004)return vec4(0,0,0,1);
-
-  bool belowLow=pointAltitudeKm(ro)<cloudBase;
-  float tLow=tEnd;
-  vec4 lowCol=traceLowClouds(ro,rd,tEnd,jitter,stepScale,cone,tLow);
-  float tMid=-1.;
-  vec4 midCol=(belowLow&&lowCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalMidLayer(ro,rd,tEnd,cone,tMid);
-  float tHigh=-1.,highSun=1.;
-  vec4 highCol=(belowLow&&lowCol.a*midCol.a<=CLOUD_OPAQUE)?vec4(0,0,0,1):evalHighLayer(ro,rd,tEnd,cone,tHigh,highSun);
-
-  float totalTrans=lowCol.a*midCol.a*highCol.a;
-  sunSeen=lowCol.a*midCol.a*highSun;
-  if(totalTrans>.999)return vec4(0,0,0,1);
-
-  vec4 c0=lowCol,c1=midCol,c2=highCol;
-  float d0=lowCol.a<.999?tLow:-1.;
-  float d1=midCol.a<.999?tMid:-1.;
-  float d2=highCol.a<.999?tHigh:-1.;
-  if(d0<d1){vec4 tc=c0;c0=c1;c1=tc;float td=d0;d0=d1;d1=td;}
-  if(d1<d2){vec4 tc=c1;c1=c2;c2=tc;float td=d1;d1=d2;d2=td;}
-  if(d0<d1){vec4 tc=c0;c0=c1;c1=tc;float td=d0;d0=d1;d1=td;}
-
-  // Composite back-to-front (d0 >= d1 >= d2) and apply aerial perspective once at the opacity-weighted depth.
-  vec3 light=vec3(0);
-  float wSum=0.,wDepth=0.,remA=1.;
-  if(d2>0.&&c2.a<.999){float op=remA*(1.-c2.a);wSum+=op;wDepth+=op*d2;remA*=c2.a;}
-  if(d1>0.&&c1.a<.999){float op=remA*(1.-c1.a);wSum+=op;wDepth+=op*d1;remA*=c1.a;}
-  if(d0>0.&&c0.a<.999){float op=remA*(1.-c0.a);wSum+=op;wDepth+=op*d0;remA*=c0.a;}
-
-  if(d0>0.&&c0.a<.999)light=light*c0.a+c0.rgb;
-  if(d1>0.&&c1.a<.999)light=light*c1.a+c1.rgb;
-  if(d2>0.&&c2.a<.999)light=light*c2.a+c2.rgb;
-
-  vec4 combined=vec4(light,totalTrans);
-  if(wSum<=1e-4)return combined;
-#ifdef VIEW_DISTANCE
-  cloudDistance=wDepth/wSum;
-#endif
-  return vec4(hazedVolume(combined,ro,rd,wDepth/wSum,air),totalTrans);
+  if(clouds.transmit>.999)return vec4(0,0,0,1);
+  cloudDistance=clouds.depth;
+  return vec4(hazedVolume(vec4(clouds.light,clouds.transmit),ro,rd,clouds.depth,air),clouds.transmit);
 }
 `;

@@ -4,10 +4,10 @@ import { solarAnglesForLocation } from "../engine/earthBiome";
 import { DEFAULT_SEED, defaultSettings, withLighting, type SceneSettings } from "../engine/settings";
 import { seasonDeclination } from "../engine/waterModel";
 import { GALLERY } from "./gallery";
-import { writeViewState, type ViewState } from "./urlState";
+import { describeViewState, readViewState, writeViewState, type ViewState } from "./urlState";
 
 /** Bump whenever shaders, palette, or lighting change so older cached previews are never served. */
-export const PREVIEW_RENDERER_VERSION = "r20261221v1";
+export const PREVIEW_RENDERER_VERSION = "r20261222v8";
 
 export const PRESET_THUMB_SIZE = { width: 192, height: 108, samples: 6 } as const;
 export const GALLERY_THUMB_SIZE = { width: 320, height: 180, samples: 8 } as const;
@@ -33,8 +33,9 @@ export function hashPreviewState(canonicalState: string): string {
   return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }
 
+/** Goes through the link, so that a view opened from its own link is found under the same key. */
 export function previewHashForView(view: ViewState): string {
-  return hashPreviewState(writeViewState(view).replace(/^#/, ""));
+  return hashPreviewState(describeViewState(readViewState(writeViewState(view))).replace(/^#/, ""));
 }
 
 export function previewImageUrl(hash: string): string {

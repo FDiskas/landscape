@@ -54,6 +54,8 @@ export function moveToPatch(camera: CameraState, step: PatchStep): CameraState {
     pitch: clampPitch(Math.asin(Math.max(-1, Math.min(1, forward[1])))),
     lat: step.to.latDeg,
     lon: step.to.lonDeg,
+    weatherLat: camera.weatherLat ?? step.from.latDeg,
+    weatherLon: camera.weatherLon ?? step.from.lonDeg,
     offsetX: (camera.offsetX ?? 0) + camera.x - x,
     offsetZ: (camera.offsetZ ?? 0) + camera.z - z,
   };

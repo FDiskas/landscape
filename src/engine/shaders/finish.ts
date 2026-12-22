@@ -1,4 +1,5 @@
 import { ACCUMULATION_CODEC, COMMON } from "./common";
+import { LIGHTNING } from "./lightning";
 
 /** Bloom, tone curve and colour grade of one point of the picture, for the lens pass and for VR. */
 export const GRADE = /* glsl */ `
@@ -72,6 +73,7 @@ uniform vec2 emitter;
 uniform vec3 shaft;
 out vec4 frag;
 ${GRADE}
+${LIGHTNING}
 vec3 lightShafts(vec2 uv,float noise,float guideLodBase){
   vec2 ray=emitter-uv;
   float r=cropScale.y*length(ray*vec2(fullResolution.x/fullResolution.y,1.));
@@ -116,6 +118,7 @@ void main(){
   vec3 random=hashCell(ivec3(pixel,17),503u);
   float noise=texelFetch(blueNoiseTex,(pixel+ivec2(128.*hashCell(ivec3(pixel>>7,9),9u).xy))&127,0).r;
   hdr+=lightShafts(uv,noise,guideLod);
+  hdr=withLightning(hdr,uv,guideLod);
   vec3 c=graded(hdr);
   vec2 edge=(uv-.5)*cropScale;
   c*=1.-vignette*dot(edge,edge)*1.25;

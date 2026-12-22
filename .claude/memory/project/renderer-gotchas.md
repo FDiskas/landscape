@@ -8,7 +8,7 @@ updated: 2026-12-19
 
 ### Rule / Fact
 - Goal: renders as close to real landscape photos as possible, near and far. The user judges close-ups too. The look follows Cloud Lab (MIT); README.md credits it. Keep that credit.
-- **Do not change the water surface shading** (`waterNormal`, `shadeWater`: waves, Fresnel, absorption, foam). The user rated the water the strongest part. Haze is not part of that: water, its reflections, terrain and clouds all go through the same `aerialPerspective`/`hazedClouds`, or the lake stays dark and sharp while its shores fade (the user flagged this).
+- **Do not change the water surface shading** (`waterNormal`, `shadeWater`: waves, Fresnel, absorption, foam). The user rated the water the strongest part. Haze is not part of that: water, its reflections, terrain and clouds all go through the same `airBetween`, or the lake stays dark and sharp while its shores fade (the user flagged this).
 - The user runs the dev server on port 3000. Do not start a second one.
 - `<main data-refined="true">` means the preview has converged (40 samples). Headless screenshot tests wait for it. Headless Chrome with `--headless=new --use-angle=d3d11 --enable-gpu` on its own debug port renders WebGL2 fine on the Windows dev machine.
 - Top-down debug view: `c.altitude=3&c.pitch=-1.39` (pitch in radians).
@@ -33,6 +33,7 @@ updated: 2026-12-19
 - Fog is a marched volume (`traceFog`, one call site in `renderView`), not part of `airBetween`, and is cloud touching the surface: base on the water and ground, top at Fog top above the water or valley floor. Model, user rules and tests: [[fog-model-and-tests]].
 - Sun path: `rigAtElevation` (settings.ts) scales a preset's colours by the clear-sky ramp (twilight, blue hour, sunset, golden, morning, noon) between the preset's sun height and the slider's, so moving the sun reddens the beam and sky, and adds exposure compensation. Moonlight (`stars>=1`) is exempt. At the preset's own height it returns the preset unchanged (thumbnails are unaffected).
 - Distant woods (beyond the modelled crowns) get crown-scale albedo/AO texture and broadleaf patches in `shadeTerrain`. Low sun adds horizon fill to terrain shade (`lowSun`).
+- Views from above: `airBetween` replaces the sky model's dark colour under the horizon with a pale glow (`AIR_BELOW_GLOW`), or land seen from the air turns deep blue.
 - Haze is sun-aware (Dec 2026): `airSunShare` (`trace/sky.ts`) marches 6 samples along the view ray, each with 3 heightfield taps toward the sun, and `airBetween` dims/blues the scatter where the air is in mountain shadow. It is inlined at every `airBetween` call site (6), so keep its loops short. Finish pass uses Hill's ACES fit (AP1 matrices, input scale 1.58 ≈ old Narkowicz×.78 mid-grey) plus per-preset `grade` (shadow/highlight tint, punch) from `LIGHTING` in catalog.ts. Snow has wrap lighting, blue sub-surface term and glitter in `shadeTerrain`.
 - Birds (`src/app/birds.ts`) are drawn only when their wingspan is ≥ ~1% of the image height (`SPAN_SHARE`); smaller ones read as dirt specks (user feedback). The flock spawns 50–120 m ahead and flies off at a slant, so it stays in view.
 - PowerShell `WriteAllLines` writes CRLF and breaks later multi-line text patches. Write with `WriteAllText` and LF.

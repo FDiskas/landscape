@@ -19,6 +19,7 @@ updated: 2026-12-22
 
 ### How to apply
 - The trace pass uses all 16 sampled textures that WebGPU guarantees. A new one must replace an old one.
+- The only uniform arrays that the translator takes are of `vec4` (`cloudStack`).
 - A new GLSL construct may need translator support. Run `bun test` (it translates the real shaders) before a visual check.
 - A broken WebGPU shader falls back silently except for a console error. In any comparison, first check that `canvas.getContext("webgpu")` is not null, or WebGL is compared with itself.
 - Reconstruction faults come from wrong distances: clouds need `cloudDistance`, volume crowns `foliageDistance`. A new see-through layer must set `viewDistance` too.

@@ -27,6 +27,7 @@ import {
   seedToEarthLocation,
   type EarthDem,
   type EarthLocation,
+  type EarthCoords,
 } from "../engine/earthDem";
 import { GpuAllocationError, GpuContextLostError } from "../engine/gl";
 import { QUALITY, showsPatch, type Frame, type Quality, type Region } from "../engine/frame";
@@ -38,10 +39,13 @@ import {
   type QualitySnapshot,
   type TierBudget,
 } from "../engine/qualityTier";
-import type { GpuFence, ImageTarget, LandscapeRenderer, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
+import type { GpuFence, ImageTarget, LandscapeRenderer, PresentMode, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
 import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
-import { areSettingsEqual, isGradeOnlyChange, resolveScene, type ResolvedScene, type SceneSettings } from "../engine/settings";
+import { LightningStorm, type LightningFlash } from "../engine/lightning";
+import { areSettingsEqual, isGradeOnlyChange, isWeatherChange, resolveScene, type ResolvedScene, type WeatherSites, type SceneSettings } from "../engine/settings";
+import { patchOrigin, placeUnder } from "../engine/patchFrame";
+import { withWeatherFoundHere, withWeatherSetHere, type PlacedSettings } from "../engine/weatherPlaces";
 import type { ViewState } from "./urlState";
 import { outlookFor } from "../engine/vr/roomAnchor";
 import type { VrPicture } from "../engine/vr/vrPicture";
@@ -73,6 +77,8 @@ export interface ViewportListener {
   onBaking(active: boolean): void;
   onSunDrag(angles: SunAngles): void;
   onCameraChange(camera: CameraState): void;
+  /** The clouds that the settings show are now those of another place. */
+  onWeatherPlaced(settings: SceneSettings): void;
   onConverge(samples: number, total: number): void;
   onQualityChange(snapshot: QualitySnapshot): void;
   /** Called when context recovery needs the host to remount a fresh canvas or show a still fallback. */
@@ -225,6 +231,22 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
   return seedToEarthLocation(dem, settings.seed);
 }
 
+/** Pause (ms) after a flight step that ends the flight. */
+const ARRIVAL_DELAY_MS = 700;
+
+function cameraWeather({ latDeg, lonDeg }: EarthCoords): Pick<CameraState, "weatherLat" | "weatherLon"> {
+  return { weatherLat: latDeg, weatherLon: lonDeg };
+}
+
+/** The land at the places where the user set clouds. The first is the place in view, unless the view has left it since. */
+function weatherSitesOf(dem: EarthDem, { settings, camera }: ViewState, viewed: EarthLocation): WeatherSites {
+  const { weatherLat, weatherLon } = camera;
+  return {
+    active: weatherLat === undefined || weatherLon === undefined ? viewed : sampleEarthLocation(dem, weatherLat, weatherLon),
+    left: settings.weatherPlaces.map(({ latDeg, lonDeg }) => sampleEarthLocation(dem, latDeg, lonDeg)),
+  };
+}
+
 export interface ViewportHost {
   readonly canvas: HTMLCanvasElement;
   readonly earthDem: EarthDem;
@@ -294,12 +316,20 @@ export class ViewportController {
   private readonly patches: TerrainPatches;
   private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
+  private weatherCache: { key: string; sites: WeatherSites } | null = null;
+  private pendingWeatherNotify = false;
+  private arrivalTimer: ReturnType<typeof setTimeout> | undefined;
   private previewFence: GpuFence | null = null;
   private previewFenceStart = 0;
   private previewFenceIsSample = false;
   /** Rows that the fenced strip has; 0 when it was a whole sample. */
   private previewFenceRows = 0;
   private readonly pacer = new GpuPacer();
+  private readonly storm = new LightningStorm();
+  private flash: LightningFlash | null = null;
+  private strikeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** People who ask for less motion get no flashes. */
+  private readonly prefersCalm = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly liveResolution: LiveResolution;
   private readonly stripSize: StripSize;
   private idleSampleMs = 0;
@@ -339,7 +369,7 @@ export class ViewportController {
     this.scene = this.resolveCurrentScene(settings, camera);
     this.patches = new TerrainPatches({
       renderer: this.renderer,
-      resolveScene: (origin) => this.resolveCurrentScene(this.settings, origin),
+      resolveScene: (origin) => this.resolveCurrentScene(this.settings, { ...origin, ...cameraWeather(this.weatherPlace) }),
       hasRoom: () => !this.pacer.isFull,
     });
     this.clock = settings.time;
@@ -431,6 +461,10 @@ export class ViewportController {
       const angles = this.pendingSunNotify;
       this.pendingSunNotify = null;
       this.listener.onSunDrag(angles);
+    }
+    if (this.pendingWeatherNotify) {
+      this.pendingWeatherNotify = false;
+      this.listener.onWeatherPlaced(this.settings);
     }
     if (this.pendingCameraNotify) {
       this.pendingCameraNotify = false;
@@ -533,7 +567,53 @@ export class ViewportController {
   }
 
   private resolveCurrentScene(settings: SceneSettings, camera: CameraState): ResolvedScene {
-    return resolveScene(settings, this.resolveLocation(settings, camera));
+    const viewed = this.resolveLocation(settings, camera);
+    return resolveScene(settings, viewed, this.resolveWeatherSites(settings, camera, viewed));
+  }
+
+  private resolveWeatherSites(settings: SceneSettings, camera: CameraState, viewed: EarthLocation): WeatherSites {
+    if (camera.weatherLat === undefined && settings.weatherPlaces.length === 0) return { active: viewed, left: [] };
+    const key = JSON.stringify([
+      camera.weatherLat ?? viewed.latDeg,
+      camera.weatherLon ?? viewed.lonDeg,
+      settings.weatherPlaces.map(({ latDeg, lonDeg }) => [latDeg, lonDeg]),
+    ]);
+    if (this.weatherCache?.key !== key) this.weatherCache = { key, sites: weatherSitesOf(this.earthDem, { settings, camera }, viewed) };
+    return this.weatherCache.sites;
+  }
+
+  /** The place whose clouds the settings show. */
+  private get weatherPlace(): EarthCoords {
+    const { weatherLat, weatherLon } = this.cameraState;
+    if (weatherLat !== undefined && weatherLon !== undefined) return { latDeg: weatherLat, lonDeg: weatherLon };
+    return patchOrigin({ scene: this.scene, camera: this.cameraState });
+  }
+
+  private get placeInView(): EarthCoords {
+    return placeUnder({ scene: this.scene, camera: this.cameraState });
+  }
+
+  /** Keeps the settings and the place that they are for together, and tells the page about both. */
+  private placeWeather({ settings, place }: PlacedSettings): SceneSettings {
+    this.cameraState = { ...this.cameraState, ...cameraWeather(place) };
+    this.pendingCameraNotify = true;
+    this.pendingWeatherNotify = true;
+    this.scheduleUiNotify();
+    return settings;
+  }
+
+  /** Once a flight has ended at a place that has clouds of its own, the panel shows those. */
+  private scheduleArrival(): void {
+    clearTimeout(this.arrivalTimer);
+    if (this.settings.weatherPlaces.length === 0) return;
+    this.arrivalTimer = setTimeout(() => {
+      const found = withWeatherFoundHere({ settings: this.settings, place: this.weatherPlace }, this.placeInView);
+      if (!found) return;
+      this.settings = this.placeWeather(found);
+      this.changeScene(this.settings, this.cameraState);
+      this.traceVersion += 1;
+      this.touch();
+    }, ARRIVAL_DELAY_MS);
   }
 
   private beginBake(): void {
@@ -555,10 +635,17 @@ export class ViewportController {
     this.scene = next;
   }
 
-  setSettings(settings: SceneSettings): void {
+  setSettings(wanted: SceneSettings): void {
+    // The page does not know of a place that was left a moment ago, so the places here count.
+    let settings = { ...wanted, weatherPlaces: this.settings.weatherPlaces };
     if (areSettingsEqual(this.settings, settings)) return;
     const gradeOnly = isGradeOnlyChange(this.settings, settings);
     if (settings.time !== this.settings.time) this.clock = settings.time;
+    if (isWeatherChange(this.settings, settings)) {
+      const before = { settings: this.settings, place: this.weatherPlace };
+      const placed = withWeatherSetHere(before, settings, this.placeInView);
+      if (placed.place !== before.place) settings = this.placeWeather(placed);
+    }
     this.settings = settings;
     this.changeScene(settings, this.cameraState);
     if (gradeOnly && this.target && this.target.samples > 0) {
@@ -583,6 +670,8 @@ export class ViewportController {
       clamped.fov !== this.cameraState.fov ||
       clamped.lat !== this.cameraState.lat ||
       clamped.lon !== this.cameraState.lon ||
+      clamped.weatherLat !== this.cameraState.weatherLat ||
+      clamped.weatherLon !== this.cameraState.weatherLon ||
       clamped.offsetX !== this.cameraState.offsetX ||
       clamped.offsetZ !== this.cameraState.offsetZ;
     this.setPlaying(false);
@@ -663,6 +752,7 @@ export class ViewportController {
   private applyFlightCamera(camera: CameraState, seconds = 0): void {
     const clamped: CameraState = { ...camera, pitch: clampPitch(camera.pitch), altitude: clampAltitude(camera.altitude) };
     this.applyPatchView(this.patches.move(this.currentFrame, clamped, seconds));
+    this.scheduleArrival();
     this.touch();
   }
 
@@ -864,7 +954,7 @@ export class ViewportController {
       this.earthCache?.key === `c:${request.camera.lat},${request.camera.lon}`
         ? this.earthCache.location
         : resolveEarthLocation(this.earthDem, request.settings, request.camera);
-    const scene = resolveScene(request.settings, location);
+    const scene = resolveScene(request.settings, location, weatherSitesOf(this.earthDem, request, location));
     await this.waitUntilSceneReady(scene, request.signal);
     await yieldToMain(THUMBNAIL_IDLE_GAP_MS);
     await this.waitForMainPriority(request.signal);
@@ -951,7 +1041,7 @@ export class ViewportController {
       camera.lat !== undefined && camera.lon !== undefined && this.earthCache?.key === `c:${camera.lat},${camera.lon}`
         ? this.earthCache.location
         : resolveEarthLocation(this.earthDem, settings, camera);
-    const scene = resolveScene(settings, location);
+    const scene = resolveScene(settings, location, weatherSitesOf(this.earthDem, { settings, camera }, location));
     const stopIfCancelled = () => {
       if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
     };
@@ -1180,6 +1270,7 @@ export class ViewportController {
   dispose(): void {
     this.disposed = true;
     this.discardVr();
+    clearTimeout(this.arrivalTimer);
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     if (this.notifyFrame !== 0) {
@@ -1190,6 +1281,7 @@ export class ViewportController {
       clearTimeout(this.contextRestoreTimer);
       this.contextRestoreTimer = null;
     }
+    if (this.strikeTimer !== null) clearTimeout(this.strikeTimer);
     this.clearPreviewFence();
     this.viewListeners.clear();
     this.resizeObserver.disconnect();
@@ -1327,6 +1419,7 @@ export class ViewportController {
         return;
       }
 
+      this.followStorm(now / 1000);
       const moving = this.isInteracting(now) || this.patches.isSettling(this.currentFrame);
       if (this.renderer.streaming) {
         this.drawStreamed(this.renderer.streaming, { moving, deltaSeconds: dt });
@@ -1379,7 +1472,7 @@ export class ViewportController {
 
       if (!animating && target.samples >= total) {
         if (this.gradeDirty) {
-          this.renderer.present(target, frame, isLive ? "live" : "still");
+          this.present(target, frame, isLive ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
         }
@@ -1411,7 +1504,7 @@ export class ViewportController {
           this.renderer.completeSample(target);
           this.liveTerrainStale = false;
           this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-          this.renderer.present(target, frame, isLive ? "live" : "still");
+          this.present(target, frame, isLive ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
           this.listener.onConverge(target.samples, total);
@@ -1434,7 +1527,7 @@ export class ViewportController {
         });
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-        this.renderer.present(target, frame, isLive ? "live" : "still");
+        this.present(target, frame, isLive ? "live" : "still");
         this.rememberFrame(frame);
         this.gradeDirty = false;
         this.listener.onConverge(animating ? total : target.samples, total);
@@ -1473,6 +1566,27 @@ export class ViewportController {
     }
   };
 
+  /** Lets lightning strike. A still view then only repeats the lens pass, and rests between two strikes. */
+  private followStorm(now: number): void {
+    if (this.prefersCalm.matches) return;
+    const { eye, forward } = this.renderer.basis(this.currentFrame);
+    const wasLit = this.flash !== null;
+    this.flash = this.storm.flashAt(now, this.scene, { eye, forward, groundHeight: (x, z) => this.renderer.surfaceLevel(this.scene, x, z) });
+    if (this.strikeTimer !== null) clearTimeout(this.strikeTimer);
+    this.strikeTimer = null;
+    if (this.flash || wasLit) {
+      this.gradeDirty = true;
+      this.scheduleTick();
+      return;
+    }
+    const wait = this.storm.secondsToNext(now);
+    if (wait !== null) this.strikeTimer = setTimeout(() => this.scheduleTick(), wait * 1000);
+  }
+
+  private present(target: ImageTarget, frame: Frame, mode: PresentMode): void {
+    this.renderer.present(target, this.flash ? { ...frame, flash: this.flash } : frame, mode);
+  }
+
   /** Settles once the GPU has drawn the frame just sent. Looks more often than once per frame, to measure it well. */
   private async afterLiveFrame(): Promise<void> {
     const fence = this.renderer.createFence();
@@ -1502,7 +1616,7 @@ export class ViewportController {
     const target = this.targetWithin(this.liveResolution.pixels(mostPixels), "live", quality);
     target.samples = 0;
     this.renderer.accumulate(target, frame, { quality, waterDetail: budget.waterDetail, live: true });
-    this.renderer.present(target, frame, "live");
+    this.present(target, frame, "live");
     this.pacer.track(streaming.afterWork(), (milliseconds) => this.liveResolution.record(milliseconds, mostPixels));
     this.liveTerrainStale = false;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
@@ -1537,11 +1651,11 @@ export class ViewportController {
     this.liveTerrainStale = false;
     if (target.samples > samplesBefore || (this.gradeDirty && target.samples > 0)) {
       this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-      this.renderer.present(target, frame, "still");
+      this.present(target, frame, "still");
       this.rememberFrame(frame);
       this.gradeDirty = false;
-      this.listener.onConverge(target.samples, budget.previewSamples);
     }
+    this.listener.onConverge(target.samples + this.idleStripRow / target.height, budget.previewSamples);
     if (target.samples < budget.previewSamples) this.scheduleTick();
   }
 

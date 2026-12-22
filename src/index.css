@@ -1014,6 +1014,42 @@ button {
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+.cloud-auto-line {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-auto-sky[open] .cloud-auto-line {
+  white-space: normal;
+}
+
+.cloud-auto-sky .cloud-layer-summary::after {
+  content: "›";
+  color: var(--muted);
+  transition: rotate 0.2s ease;
+}
+
+.cloud-auto-sky[open] .cloud-layer-summary::after {
+  rotate: 90deg;
+}
+
+.cloud-auto-list {
+  margin: 0;
+  padding: 4px 10px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  list-style: none;
+}
+
+.cloud-auto-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
 .cloud-derived-note {
   margin: 0 0 8px;
   color: var(--muted);
@@ -1253,6 +1289,14 @@ button {
   pointer-events: none;
   contain: layout style;
   transition: opacity 0.25s ease;
+  /* A short stop between two moves is no reason to flash the bar. */
+  animation: refine-appear 0.3s ease 0.35s backwards;
+}
+
+@keyframes refine-appear {
+  from {
+    opacity: 0;
+  }
 }
 
 .refine-bar {

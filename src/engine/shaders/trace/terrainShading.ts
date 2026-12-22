@@ -357,7 +357,10 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo=mix(albedo,snowColour,snowCover*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);
-  float sunVis=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover;
+  float ridgeShade=textureLod(shadowTex,xz/tileSize,0.).r;
+  float sunVis=sunShadow(ridgeShade)*cover;
+  // At the edge of a shadow the last light has crossed the most air, so blue fades first.
+  vec3 penumbra=pow(vec3(max(ridgeShade,.001)),vec3(0.,.2,.5));
   vec3 sky=overcastSky(cover)*mix(vec3(1.),vec3(.9,1.,.96),floorShade);
   // A low cloud deck spreads the horizon light over the exposed floodplain.
   float skyView=cloudSunDiffusion*smoothstep(.62,1.,nBase.y)*sat(ao);
@@ -378,7 +381,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // so a slope in shade keeps a pale fill instead of going dark. Steep faces also catch light
   // thrown back from sunlit ground below.
   float sideways=1.-n.y*n.y;
-  vec3 light=sunColor*diffuse*sunVis*(1.-.24*lowSun)
+  vec3 light=sunColor*penumbra*diffuse*sunVis*(1.-.24*lowSun)
     +sky*occlusion*(.62+.6*n.y)*(1.+.3*lowSun)
     +bounce*occlusion*(.6-.4*n.y)
     +sunColor*occlusion*max(sunDir.y,0.)*sideways*.016

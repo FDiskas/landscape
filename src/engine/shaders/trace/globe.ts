@@ -1,12 +1,10 @@
 import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
 import { REGION_KM } from "../../regionRelief";
 import { ORBITAL_ATMOSPHERE } from "./orbitalAtmosphere";
-import { ORBITAL_CLOUDS } from "./orbitalClouds";
 
 /** Real-Earth spherical globe, unified distant water/biomes, and orbital atmosphere. */
 export const GLOBE = /* glsl */ `
 ${ORBITAL_ATMOSPHERE}
-${ORBITAL_CLOUDS}
 // ---------------------------------------------------------------- globe
 const float GLOBE_ATMO_KM=110.;
 const float GLOBE_MAX_PEAK_KM=10.5;
@@ -293,17 +291,22 @@ float intersectGlobe(vec3 ro,vec3 rd,float tMin){
   return sea.x>tMin&&sea.x<1e8?sea.x:-1.;
 }
 
-vec4 renderOrbitalView(vec3 ro,vec3 rd){
+/** Clouds in high views: length of the steps, and the light and steps of their shadows on the ground. */
+const float ORBITAL_CLOUD_STRIDE=1.5,ORBITAL_SHADE_FLOOR=.12;
+const int ORBITAL_SHADOW_STEPS=7;
+
+vec4 renderOrbitalView(vec3 ro,vec3 rd,float jitter){
   vec2 air=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS+GLOBE_ATMO_KM);
   float tGlobe=air.y>0.?intersectGlobe(ro,rd,0.):-1.;
   bool hitsPlanet=tGlobe>0.;
   float tEnd=hitsPlanet?tGlobe:air.y;
-  CloudColumn clouds=orbitalClouds(ro,rd,tEnd);
+  float sunSeen;
+  CloudColumn clouds=gatherClouds(ro,rd,tEnd,jitter,ORBITAL_CLOUD_STRIDE,pixelAngle,sunSeen);
   vec3 background=vec3(0);
   if(hitsPlanet){
     if(clouds.transmit>CLOUD_OPAQUE){
       vec3 p=ro+rd*tGlobe;
-      background=shadeGlobeHit(p,rd,tGlobe,orbitalCloudShadow(p,tGlobe*pixelAngle));
+      background=shadeGlobeHit(p,rd,tGlobe,max(ORBITAL_SHADE_FLOOR,cloudTransmittance(p,ORBITAL_SHADOW_STEPS)));
     }
   }else{
     float aSun=max(0.,1.-dot(rd,sunDir));

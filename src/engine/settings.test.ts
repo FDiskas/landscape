@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GALLERY } from "../app/gallery";
-import { readViewState, writeViewState } from "../app/urlState";
+import { describeViewState, readViewState, writeViewState } from "../app/urlState";
 import { defaultCamera, landscapeCamera } from "./camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./catalog";
 import { singleGenusLayers } from "./cloudLayers";
@@ -167,6 +167,19 @@ describe("gallery and urlState round-trip", () => {
     expect(restored).toEqual(original);
   });
 
+  test("a link leaves out what is at its default and reads the same again", () => {
+    const view = { settings: { ...defaultSettings("fjord", "noon"), clouds: 0.81 }, camera: { ...GALLERY[0]!.view.camera } };
+    const link = writeViewState(view);
+    expect(link).toStartWith("#l=fjord&i=noon&c=0.81&v=");
+    expect(writeViewState(readViewState(link))).toBe(link);
+  });
+
+  test("links with full names still open, and become short", () => {
+    const { settings, camera } = readViewState(describeViewState(GALLERY[0]!.view));
+    expect({ settings, camera }).toEqual(GALLERY[0]!.view);
+    expect(writeViewState({ settings, camera }).length).toBeLessThan(describeViewState(GALLERY[0]!.view).length / 2);
+  });
+
   test("legacy prod share links without coordinates open at the landscape preset coordinates with positive cloudHeight", () => {
     const legacyHash =
       "#landscape=fjord&seed=51147&lighting=golden&clouds=0.45&cloudHeight=0&fog=0&exposure=0&c.x=-0.8481&c.z=-8.9194&c.altitude=0.1&c.yaw=0.1&c.pitch=-0.05&c.fov=60";
@@ -233,4 +246,14 @@ test("the shape key belongs to the planet, not to the place or the light", () =>
   expect(elsewhere.terrainKey).not.toBe(terrainKey);
   expect(resolveScene({ ...settings, elevation: settings.elevation + 5 }).shapeKey).toBe(shapeKey);
   expect(resolveScene({ ...settings, seed: settings.seed + 1 }).shapeKey).not.toBe(shapeKey);
+});
+
+test("a flight leaves the axes and the wind of the clouds where they are", () => {
+  const settings = defaultSettings("alpine", "noon");
+  const start = DEFAULT_EARTH_LOCATION;
+  const pattern = (view: typeof start) => {
+    const { cloudEast, cloudUp, cloudNorth, cloudCiWind, cloudAcWind } = resolveScene(settings, view, { active: start, left: [] }).shading;
+    return { cloudEast, cloudUp, cloudNorth, cloudCiWind, cloudAcWind };
+  };
+  expect(pattern({ ...start, latDeg: start.latDeg + 3, lonDeg: start.lonDeg + 5 })).toEqual(pattern(start));
 });

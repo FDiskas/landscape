@@ -96,6 +96,19 @@ describe("Auto weather generator", () => {
     expect(layers.cumulonimbus.thicknessMeters).toBeGreaterThanOrEqual(8000);
   });
 
+  test("lifts the storm base clear of high summits", () => {
+    const summits: EarthLocation = { ...NORWAY_FJORD, elevationKm: 1.84, localReliefKm: 0.73 };
+    const { nimbostratus } = deriveAutoCloudLayers({
+      earth: summits,
+      biome: resolveEarthBiome(summits),
+      lighting: "storm",
+      sunElevationDeg: 9,
+      storminess: 0.85,
+      fog: 0,
+    });
+    expect(nimbostratus.baseMeters).toBeGreaterThan((summits.elevationKm + summits.localReliefKm) * 1000 + 1000);
+  });
+
   test("clear morning derives cumulus and cirrus wisps without a storm deck", () => {
     const layers = deriveAutoCloudLayers({
       earth: NORWAY_FJORD,

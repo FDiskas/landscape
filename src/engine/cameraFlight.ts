@@ -163,5 +163,14 @@ export function recenterCameraOnEarth(camera: CameraState, fallbackOrigin: Earth
   const baseOrigin = { latDeg: camera.lat ?? fallbackOrigin.latDeg, lonDeg: camera.lon ?? fallbackOrigin.lonDeg };
   const nextCoords = cameraEarthCoords(baseOrigin, camera);
   const nextYaw = transportYaw(baseOrigin, nextCoords, camera.yaw);
-  return { ...camera, x: 0, z: 0, yaw: nextYaw, lat: nextCoords.latDeg, lon: nextCoords.lonDeg };
+  return {
+    ...camera,
+    x: 0,
+    z: 0,
+    yaw: nextYaw,
+    lat: nextCoords.latDeg,
+    lon: nextCoords.lonDeg,
+    weatherLat: camera.weatherLat ?? baseOrigin.latDeg,
+    weatherLon: camera.weatherLon ?? baseOrigin.lonDeg,
+  };
 }

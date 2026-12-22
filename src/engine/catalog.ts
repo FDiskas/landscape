@@ -173,7 +173,7 @@ export const LIGHTING = {
   },
   morning: {
     name: "Clear morning", bearing: 105, elevation: 24,
-    zenith: [0.006, 0.062, 0.215], horizon: [0.52, 0.89, 1.32], below: [0.076, 0.22, 0.47],
+    zenith: [0.028, 0.098, 0.262], horizon: [0.60, 0.90, 1.24], below: [0.076, 0.22, 0.47],
     direct: [2.68, 2.53, 2.32], sky: [0.3, 0.48, 0.8], bounce: [0.13, 0.16, 0.2],
     mist: 0.7, halo: 0.32, clouds: 0.42, fog: 0.5, cirrus: 0.3, stars: 0, exposure: -0.1,
     cloudType: { dewSpread: 8, tower: 0.15, layer: 0, dark: 0.3 },
@@ -181,7 +181,7 @@ export const LIGHTING = {
   },
   noon: {
     name: "High summer", bearing: 165, elevation: 55,
-    zenith: [0.01, 0.07, 0.25], horizon: [0.6, 0.95, 1.35], below: [0.1, 0.25, 0.5],
+    zenith: [0.034, 0.108, 0.29], horizon: [0.68, 0.96, 1.27], below: [0.1, 0.25, 0.5],
     direct: [3, 2.9, 2.75], sky: [0.33, 0.52, 0.88], bounce: [0.15, 0.17, 0.2],
     mist: 0.78, halo: 0.25, clouds: 0.5, fog: 0, cirrus: 0.2, stars: 0, exposure: -0.3,
     cloudType: { dewSpread: 12, tower: 0.15, layer: 0, dark: 0.3 },
@@ -189,7 +189,7 @@ export const LIGHTING = {
   },
   golden: {
     name: "Golden hour", bearing: 60, elevation: 7,
-    zenith: [0.009, 0.061, 0.185], horizon: [0.96, 0.69, 0.49], below: [0.047, 0.121, 0.248],
+    zenith: [0.022, 0.082, 0.2], horizon: [0.96, 0.71, 0.5], below: [0.047, 0.121, 0.248],
     direct: [4.84, 2.27, 0.89], sky: [0.3, 0.46, 0.8], bounce: [0.15, 0.115, 0.1],
     mist: 1.04, halo: 0.92, clouds: 0.45, fog: 0, cirrus: 0.45, stars: 0, exposure: 0,
     cloudType: { dewSpread: 9, tower: 0.15, layer: 0.55, dark: 0.3 },

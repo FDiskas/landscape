@@ -7,7 +7,7 @@ updated: 2026-12-22
 
 ### Rule / Fact
 - `src/engine/shaders/trace.ts` only joins GLSL chunks from `src/engine/shaders/trace/*.ts` (one `/* glsl */` template per file) and adds `#define FOLIAGE_VOLUME` for volume crowns. The joined text is the old single shader, so no behaviour changed.
-- Chunk order is the GLSL declaration order: a name must be declared before use. Order: `uniforms`, `landConstants`, `airConstants`, `fogConstants`, `cloudConstants`, `noise`, `ground`, `landCover`, `forest`, `groundDetail`, `plantModels`, `plantField`, `plantBounds`, `foliageView`, `plantProbe`, `march`, `weather`, `sky`, `clouds`, `fog`, `cloudShade`, `surfaceShading`, `meadow`, `terrainShading`, `water`, `globe`, `frame`.
+- Chunk order is the GLSL declaration order: a name must be declared before use. Order: `uniforms`, `landConstants`, `airConstants`, `fogConstants`, `cloudConstants`, `noise`, `ground`, `landCover`, `forest`, `groundDetail`, `plantModels`, `plantField`, `plantBounds`, `foliageView`, `plantProbe`, `march`, `weather`, `sky`, `clouds`, `fog`, `cloudShade`, `surfaceShading`, `meadow`, `terrainShading`, `water`, `globe`, `frame`. `clouds` pulls in `cloudMarch` (which pulls in `cloudField`) and `weatherFronts`.
 - Renderer side: `webglRenderer.ts` (accumulate, resolve, read back) and `webgpu/webgpuRenderer.ts` both extend `sceneRenderer.ts` and implement `landscapeRenderer.ts`. `terrainBake.ts` (CPU `groundHeight`, bake order) is shared; `glTerrain.ts` holds its WebGL side. WebGL also uses `heightfieldBake.ts` (terrain draw and erosion), `accumulationTarget.ts`, `noiseTextures.ts`, `frameUniforms.ts` (cloud layer, sun shafts), `bakeLayout.ts` (`UNIT`, `TILE_KM`, `HEIGHTMAP_SIZE`), `frame.ts` (`Frame`, `Quality`, `Region`).
 
 ### Why

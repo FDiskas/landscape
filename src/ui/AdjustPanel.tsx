@@ -3,7 +3,6 @@ import { MAX_ALTITUDE_KM, MIN_ALTITUDE_KM, type CameraState } from "../engine/ca
 import { CROWN_MODELS, type CrownModel } from "../engine/catalog";
 import type {
   CloudGenusId,
-  CloudLayersState,
   CloudLayerState,
   CloudMode,
   ResolvedCloudSystem,
@@ -23,8 +22,7 @@ interface AdjustPanelProps {
   readonly camera: CameraState;
   /** Surface elevation (km ASL) beneath the camera, used to show both AGL and ASL height. */
   readonly surfaceElevationKm: number;
-  /** Live derived cloud layers (Auto) and effective resolved system from the single source of truth. */
-  readonly derivedCloudLayers: CloudLayersState;
+  /** The clouds in the sky now, whether Auto or the user set them. */
   readonly resolvedCloudSystem: ResolvedCloudSystem;
   readonly onSetting: (key: AdjustableKey, value: number) => void;
   readonly onCrowns: (crowns: CrownModel) => void;
@@ -170,7 +168,6 @@ export const AdjustPanel = memo(function AdjustPanel({
   settings,
   camera,
   surfaceElevationKm,
-  derivedCloudLayers,
   resolvedCloudSystem,
   waterModel, playing, onWaterChange,
   onSetting,
@@ -271,7 +268,6 @@ export const AdjustPanel = memo(function AdjustPanel({
 
   const controls = controlsForTab(tabId);
   const sliders = controls.map(control => <ControlView key={control.id} control={control} />);
-  const displayLayers = settings.cloudMode === "auto" ? derivedCloudLayers : settings.cloudLayers;
 
   const tabBar = (
     <nav className="adjust-tabs" role="tablist" aria-label="Adjust groups">
@@ -316,7 +312,7 @@ export const AdjustPanel = memo(function AdjustPanel({
         {tabId === "sky" && (
           <CloudLayerEditor
             mode={settings.cloudMode}
-            layers={displayLayers}
+            layers={settings.cloudLayers}
             resolved={resolvedCloudSystem}
             activeSliderId={activeSliderId}
             onSliderDragStart={setActiveSliderId}

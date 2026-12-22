@@ -1,7 +1,7 @@
 import { FunctionEmitter, safeName, samplerReference, type FunctionSignature, type ModuleScope, type NamedValue } from "./functionEmitter";
 import { parseGlsl } from "./parser";
 import type { GlobalDeclaration, ShaderItem, StructDefinition } from "./syntax";
-import { isSampler, layoutUniforms, textureDimension, wgslType, type UniformField } from "./wgslTypes";
+import { isSampler, layoutUniforms, textureDimension, wgslType, type UniformDeclaration, type UniformField } from "./wgslTypes";
 
 export interface TextureBinding {
   readonly name: string;
@@ -34,7 +34,7 @@ class ShaderModule implements ModuleScope {
   private readonly structs = new Map<string, StructDefinition>();
   private readonly functions = new Map<string, FunctionSignature[]>();
   private readonly definitions = new Map<string, ModuleDefinition>();
-  private readonly uniforms: { readonly name: string; readonly type: string }[] = [];
+  private readonly uniforms: UniformDeclaration[] = [];
   private readonly outputs: { readonly name: string; readonly type: string; readonly location: number }[] = [];
 
   constructor(items: readonly ShaderItem[]) {
@@ -75,7 +75,10 @@ class ShaderModule implements ModuleScope {
     const reached = this.reachableFrom(safeName(ENTRY_FUNCTION));
     const { fields, byteLength } = layoutUniforms(this.uniforms.filter(({ name, type }) => !isSampler(type) && reached.has(uniformKey(name))));
     const textures = this.bindTextures(reached);
-    const members = fields.map(({ name, type }) => `${safeName(name)}: ${type === "bool" ? "u32" : wgslType(type)},`);
+    const members = fields.map(({ name, type, arraySize }) => {
+      const element = type === "bool" ? "u32" : wgslType(type);
+      return `${safeName(name)}: ${arraySize ? `array<${element}, ${arraySize}>` : element},`;
+    });
     const code = [
       fields.length > 0 ? `struct Uniforms {\n${members.join("\n")}\n}\n@group(0) @binding(0) var<uniform> U: Uniforms;` : "",
       ...textures.map((texture) => this.textureDeclaration(texture)),
@@ -103,8 +106,9 @@ class ShaderModule implements ModuleScope {
     const { type, items } = declaration;
     for (const { name, arraySize, initializer } of items) {
       if (storage === "uniform") {
-        this.uniforms.push({ name, type });
-        this.globals.set(name, uniformValue(name, type));
+        const size = arraySize && new FunctionEmitter(this).emitConstant(arraySize).code;
+        this.uniforms.push({ name, type, arraySize: size ? parseInt(size, 10) : undefined });
+        this.globals.set(name, { ...uniformValue(name, type), arraySize: size });
       } else if (storage === "const") {
         const size = arraySize && new FunctionEmitter(this).emitConstant(arraySize).code;
         const value = new FunctionEmitter(this).emitConstant(initializer!);

@@ -38,10 +38,8 @@ vec3 sunTransmission(float h,float mu){
   return exp(-MOLECULAR*molecules-aerosolExtinction()*dust-OZONE*ozone)*lit;
 }
 
-// One opacity-weighted depth per cloud column. Integrate the air on both sides
-// in the same pass so cloud tops hide the haze and terrain underneath them.
-struct CloudColumn{vec3 light;float transmit;float depth;};
-
+// Integrate the air on both sides of the clouds in the same pass,
+// so cloud tops hide the haze and terrain underneath them.
 vec3 globeAtmosphere(vec3 ro,vec3 rd,float t0,float t1,CloudColumn cloud,vec3 background){
   float mu=dot(rd,sunDir);
   float phaseR=.75*(1.+mu*mu);

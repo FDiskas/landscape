@@ -74,7 +74,7 @@ function CropFrame({ aspect }: { aspect: number }) {
 const RefineStatus = memo(function RefineStatus({ store, error }: { readonly store: RefinementStore; readonly error: string | null }) {
   const refinement = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const refining =
-    refinement?.visible && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+    refinement && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
   const refinePercent = refining !== null ? Math.round(refining * 100) : 0;
   return (
     <>
@@ -107,6 +107,9 @@ export function App() {
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const birdsRef = useRef<HTMLCanvasElement>(null);
+  const onWeatherPlaced = useCallback(({ clouds, cloudStorminess, cloudMode, cloudHeight, cloudLayers, weatherPlaces }: SceneSettings) => {
+    setSettings((current) => ({ ...current, clouds, cloudStorminess, cloudMode, cloudHeight, cloudLayers, weatherPlaces }));
+  }, []);
   const onSunDrag = useCallback((angles: { readonly bearing: number; readonly elevation: number }) => {
     setSettings((current) => ({ ...current, ...angles }));
   }, []);
@@ -126,6 +129,7 @@ export function App() {
   } = useViewport(canvasRef, { settings, camera }, {
     onSunDrag,
     onCameraChange: setCamera,
+    onWeatherPlaced,
   });
 
   const currentEarthLocation = useMemo(() => {
@@ -370,14 +374,8 @@ export function App() {
 
   const handleCloudLayerChange = useCallback((id: CloudGenusId, patch: Partial<CloudLayerState>) => {
     setSettings((current) => {
-      const baseLayers =
-        current.cloudMode === "auto" ? resolveScene(current, currentEarthRef.current).derivedCloudLayers : current.cloudLayers;
-      const nextLayer = clampCloudLayer(id, { ...baseLayers[id], ...patch });
-      return {
-        ...current,
-        cloudMode: "manual",
-        cloudLayers: { ...baseLayers, [id]: nextLayer },
-      };
+      const layer = clampCloudLayer(id, { ...current.cloudLayers[id], ...patch });
+      return { ...current, cloudLayers: { ...current.cloudLayers, [id]: layer } };
     });
   }, []);
 
@@ -443,7 +441,7 @@ export function App() {
       const nextSettings: SceneSettings = { ...currentSettings, water: 0, ...nextSolar };
       const isOrbital = currentCamera.altitude >= ORBITAL_ALTITUDE_KM || !earthDem;
       const nextCamera = isOrbital
-        ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg }
+        ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg, weatherLat: undefined, weatherLon: undefined }
         : frameEarthTarget(sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg), currentCamera.fov);
       applyView({ settings: nextSettings, camera: nextCamera });
     },
@@ -564,7 +562,6 @@ export function App() {
               waterModel={liveScene.waterModel}
               playing={playing}
               onWaterChange={changeWater}
-              derivedCloudLayers={liveScene.derivedCloudLayers}
               resolvedCloudSystem={liveScene.cloudSystem}
               onSetting={handleSetting}
               onCrowns={handleCrowns}

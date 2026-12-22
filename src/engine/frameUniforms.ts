@@ -4,6 +4,7 @@ import { celestialFrameForSky } from "./celestial";
 import { enuFrameAt, worldTileOrigin } from "./earthDem";
 import type { Frame } from "./frame";
 import type { UniformValues } from "./gl";
+import { lightningUniforms } from "./lightning";
 import type { AccumulateOptions, ImageTarget, TileResolveSpec } from "./landscapeRenderer";
 import type { ResolvedScene } from "./settings";
 
@@ -145,6 +146,7 @@ export function finishUniforms(
     cropScale,
     ...frame.scene.grade,
     ...sunShaftUniforms(basis, frame.scene, aspect, cropScale),
+    ...lightningUniforms(frame.flash, basis, aspect),
     resolution: [size.width, size.height],
     fullResolution: [size.width, size.height],
     tileOrigin: [0, 0],
@@ -162,6 +164,7 @@ export function tileFinishUniforms(frame: Frame, basis: CameraBasis, { spec, gui
     cropScale,
     ...frame.scene.grade,
     ...sunShaftUniforms(basis, frame.scene, aspect, cropScale),
+    ...lightningUniforms(frame.flash, basis, aspect),
     resolution: [spec.tileWidth, spec.tileHeight],
     fullResolution: [spec.fullWidth, spec.fullHeight],
     tileOrigin: [spec.tileX, spec.tileY],

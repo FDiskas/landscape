@@ -22,41 +22,33 @@ vec3 overcastSky(float cover){
 float sunShadow(float shadow){return shadow*sunRise();}
 
 /**
- * Density the sun's beam meets at a point inside the low/vertical cloud volume: uses the exact same
- * cloudBody as primary rays so every cloud casts a matching shadow directly onto terrain and water.
- */
-float cloudShadowDensity(vec3 p,float altKm,float fp){
-  vec3 ecefHere=pointEcef(p);
-  LowBodySample body=cloudBody(p,ecefHere,altKm,fp);
-  // Integrate the resolved body at the footprint of the weather map.
-  return sat(remap(body.density,.12,.88,0.,1.))*body.extScale;
-}
-
-/**
  * Share of the sun's beam the three cloud bands let through to world point p (1 = sunlit, ~0.025 = deep storm shade).
  */
 float cloudTransmittance(vec3 p,int samples){
-  if(cloudGlobalCover<=.004)return 1.;
   vec3 u=normalize(p-EARTH_CENTER);
   float sunElev=mix(sunDir.y,dot(u,sunDir),smoothstep(18.,80.,cameraAltitudeKm));
   if(sunElev<=.01)return 1.;
 
   float vis=highLayerShadow(p)*midLayerShadow(p);
-  if(cloudTop<=cloudBase+.01)return vis;
+  if(cloudShellTop<=cloudShellBase+.01)return vis;
   float pAlt=pointAltitudeKm(p);
-  if(pAlt>=cloudTop)return vis;
+  if(pAlt>=cloudShellTop)return vis;
 
-  float startAlt=max(pAlt,cloudBase);
-  float remaining=max(cloudTop-startAlt,0.);
+  float startAlt=max(pAlt,cloudShellBase);
+  float remaining=max(cloudShellTop-startAlt,0.);
   float slope=max(sunElev,.01);
   float fp=max(CLOUD_SHADOW_FOOTPRINT_KM,cameraAltitudeKm*.012);
   float d=0.;
-  // Integrate the remaining column continuously as a slope enters the cloud.
+  Weather weather=weatherAt(pointEcef(p),fp,cloudFront);
+  // Integrate the remaining column continuously as a slope enters the cloud. The samples lie closer together low
+  // down, where the shallow clouds are.
   for(int i=0;i<samples;i++){
-    float targetAlt=startAlt+remaining*(float(i)+.5)/float(samples);
+    float share=(float(i)+.5)/float(samples);
+    float targetAlt=startAlt+remaining*share*share;
     float delta=max(targetAlt-pAlt,0.);
     float t=2.*delta/(slope+sqrt(slope*slope+2.*delta/EARTH_RADIUS));
-    d+=cloudShadowDensity(p+sunDir*t,targetAlt,fp);
+    CloudPoint c=cloudAt(p+sunDir*t,targetAlt,weather,fp,true);
+    d+=c.density*c.extinction*2.*share;
   }
   d*=remaining/float(samples);
   float column=d*3.1/max(.27,slope);
@@ -76,8 +68,8 @@ float rainColumn(vec2 xz,float floorKm){
     if(height<=floorKm)continue;
     vec2 above=xz-rainDrift()*(height-floorKm);
     vec3 p=vec3(above.x,height-earthDrop(length(above)),above.y);
-    LowBodySample body=cloudBody(p,pointEcef(p),height,CLOUD_SHADOW_FOOTPRINT_KM);
-    peak=max(peak,body.precipitation);
+    vec3 ecef=pointEcef(p);
+    peak=max(peak,cloudAt(p,height,weatherAt(ecef,CLOUD_SHADOW_FOOTPRINT_KM,0.),CLOUD_SHADOW_FOOTPRINT_KM,false).rain);
   }
   return smoothstep(.13,.96,peak)*(1.-.6*aridity);
 }

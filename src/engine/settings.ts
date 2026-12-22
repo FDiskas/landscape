@@ -22,6 +22,9 @@ import {
   type CloudMode,
   type ResolvedCloudSystem,
 } from "./cloudLayers";
+import { cloudStackUniforms } from "./cloudStack";
+import type { CloudWeather, WeatherPlace } from "./weatherPlaces";
+import { MOST_WEATHER_PLACES, placeShares } from "./weatherRegion";
 import { resolveEarthBiome } from "./earthBiome";
 import { enuFrameAt, worldTileOrigin, type EarthLocation } from "./earthDem";
 import { fogWeatherUniform, resolveFogWeather } from "./fogWeather";
@@ -60,6 +63,8 @@ export interface SceneSettings {
    */
   readonly fog: number;
   readonly fogHeight: number;
+  /** Clouds that the user set at other places than the one that the cloud settings above are for, latest first. */
+  readonly weatherPlaces: readonly WeatherPlace[];
   readonly bearing: number;
   readonly elevation: number;
   /** User exposure trim in EV (0 = neutral preset auto-exposure). */
@@ -74,7 +79,7 @@ export interface SceneSettings {
 
 export type AdjustableKey = Exclude<
   keyof SceneSettings,
-  "landscape" | "lighting" | "seed" | "crowns" | "cloudMode" | "cloudLayers" | "waterModel" | "season"
+  "landscape" | "lighting" | "seed" | "crowns" | "cloudMode" | "cloudLayers" | "weatherPlaces" | "waterModel" | "season"
 >;
 
 export interface SliderSpec {
@@ -296,11 +301,11 @@ export function lightingDefaults(id: LightingId) {
 }
 
 export function defaultSettings(landscape: LandscapeId = "alpine", lighting: LightingId = "golden"): SceneSettings {
-  return { landscape, seed: DEFAULT_SEED, time: 0, season: "summer", waterModel: null, ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS, ...lightingDefaults(lighting) };
+  return { landscape, seed: DEFAULT_SEED, time: 0, season: "summer", waterModel: null, weatherPlaces: [], ...TERRAIN_DEFAULTS, ...NATURE_DEFAULTS, ...lightingDefaults(lighting) };
 }
 
 export function withLandscape(settings: SceneSettings, id: LandscapeId): SceneSettings {
-  return { ...settings, landscape: id, seed: DEFAULT_SEED, ...TERRAIN_DEFAULTS, ripples: settings.ripples, ...NATURE_DEFAULTS };
+  return { ...settings, landscape: id, seed: DEFAULT_SEED, weatherPlaces: [], ...TERRAIN_DEFAULTS, ripples: settings.ripples, ...NATURE_DEFAULTS };
 }
 
 /**
@@ -330,6 +335,17 @@ export function areSettingsEqual(first: SceneSettings, second: SceneSettings): b
 }
 
 /** True when only Film post-processing fields changed, so accumulated 3D samples stay valid. */
+/** Whether the user has set other clouds. They then belong to the place in view. */
+export function isWeatherChange(previous: SceneSettings, next: SceneSettings): boolean {
+  return (
+    previous.clouds !== next.clouds ||
+    previous.cloudStorminess !== next.cloudStorminess ||
+    previous.cloudMode !== next.cloudMode ||
+    previous.cloudHeight !== next.cloudHeight ||
+    !areCloudLayersEqual(previous.cloudLayers, next.cloudLayers)
+  );
+}
+
 export function isGradeOnlyChange(previous: SceneSettings, next: SceneSettings): boolean {
   if (previous === next) return false;
   let gradeChanged = false;
@@ -373,7 +389,8 @@ export interface ResolvedScene {
   readonly reliefKey: string;
   /** The settings that shape the land everywhere on Earth: with the same key, two places belong to the same planet. */
   readonly shapeKey: string;
-  readonly weatherAnchor: Vec3;
+  /** How much (0..1) of the clouds that the user set reaches this place. */
+  readonly weatherShare: number;
   readonly waterModel: WaterModel;
   readonly seed: number;
   readonly shadowKey: string;
@@ -448,7 +465,81 @@ function localBaseWaterLevelKm(context: WaterContext): number {
   return earth.patchMinElevationKm - DRY_VALLEY_WATER_DROP_KM;
 }
 
-export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEFAULT_EARTH_LOCATION): ResolvedScene {
+/** Cloud cover and diffusion of the sun over a region that has weather of its own. */
+const COVER_ELSEWHERE = 0.35;
+const DIFFUSION_ELSEWHERE = 0.12;
+
+interface WeatherAt {
+  readonly place: EarthLocation;
+  readonly weather: CloudWeather;
+}
+
+/** Where the clouds are: `active` is the place that the cloud settings are for, `left` are the places set before. */
+export interface WeatherSites {
+  readonly active: EarthLocation;
+  readonly left: readonly EarthLocation[];
+}
+
+/** The clouds of one place, by its land, its season and the light. */
+function resolvePlaceWeather(settings: SceneSettings, { place, weather }: WeatherAt) {
+  const declinationDeg = seasonDeclination(settings.season, place.latDeg);
+  const biome = resolveEarthBiome({ ...place, declinationDeg });
+  const derivedLayers = deriveAutoCloudLayers({
+    earth: place,
+    declinationDeg,
+    biome,
+    lighting: settings.lighting,
+    sunElevationDeg: settings.elevation,
+    storminess: weather.cloudStorminess,
+    fog: settings.fog,
+  });
+  const system = resolveCloudSystem({
+    layers: weather.cloudMode === "auto" ? derivedLayers : weather.cloudLayers,
+    globalClouds: weather.clouds,
+    cloudHeightMeters: normalizeCloudHeightMeters(weather.cloudHeight),
+  });
+  return { biome, derivedLayers, system, up: enuFrameAt(place.latDeg, place.lonDeg).up };
+}
+
+type CloudUniforms = Record<string, number | readonly number[]>;
+
+const THIN_LAYERS = ["cloudCi", "cloudCc", "cloudCs", "cloudAc", "cloudAs"] as const;
+
+/**
+ * Wind and size of the thin layers' pattern, which come from one place alone. Blended on the way from one place to
+ * another, they would turn and stretch the whole sky around that place.
+ */
+function thinLayerPatterns(place: CloudUniforms, blended: CloudUniforms): CloudUniforms {
+  return Object.fromEntries(
+    THIN_LAYERS.flatMap((key) => [
+      [`${key}Wind`, place[`${key}Wind`]!],
+      [key, [...(blended[key] as readonly number[]).slice(0, 3), (place[key] as readonly number[])[3]!]],
+    ]),
+  );
+}
+
+/** The uniforms of the clouds that several places have, by how much each counts. */
+function blendCloudUniforms(places: readonly CloudUniforms[], shares: readonly number[]): CloudUniforms {
+  const total = shares.reduce((sum, share) => sum + share, 0);
+  const [first] = places;
+  if (!first || places.length === 1 || total <= 0) return first ?? {};
+  const average = (read: (place: CloudUniforms) => number) =>
+    places.reduce((sum, place, index) => sum + (read(place) * shares[index]!) / total, 0);
+  return Object.fromEntries(
+    Object.entries(first).map(([key, value]) => [
+      key,
+      typeof value === "number"
+        ? average((place) => place[key] as number)
+        : value.map((_, component) => average((place) => (place[key] as readonly number[])[component]!)),
+    ]),
+  );
+}
+
+export function resolveScene(
+  settings: SceneSettings,
+  earth: EarthLocation = DEFAULT_EARTH_LOCATION,
+  { active, left }: WeatherSites = { active: earth, left: [] },
+): ResolvedScene {
   const land = LANDSCAPES[settings.landscape];
   const preset = LIGHTING[settings.lighting];
   const rig = rigAtElevation(preset, settings.elevation);
@@ -571,22 +662,20 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     mix(land.rock[2], biome.rockTint[2], rockBiomeWeight),
   ];
 
-  const derivedCloudLayers = deriveAutoCloudLayers({
-    earth,
-    declinationDeg,
-    biome,
-    lighting: settings.lighting,
-    sunElevationDeg: settings.elevation,
-    storminess: settings.cloudStorminess,
-    fog: settings.fog,
-  });
-  const activeLayers = settings.cloudMode === "auto" ? derivedCloudLayers : settings.cloudLayers;
-  const cloudHeightMeters = normalizeCloudHeightMeters(settings.cloudHeight);
-  const cloudSystem = resolveCloudSystem({
-    layers: activeLayers,
-    globalClouds: settings.clouds,
-    cloudHeightMeters,
-  });
+  const weathers = [
+    resolvePlaceWeather(settings, { place: active, weather: settings }),
+    ...left.slice(0, MOST_WEATHER_PLACES - 1).map((place, index) => resolvePlaceWeather(settings, { place, weather: settings.weatherPlaces[index]!.weather })),
+  ];
+  const { derivedLayers: derivedCloudLayers, biome: weatherBiome } = weathers[0]!;
+  const shares = placeShares(weathers.map(({ up }) => up), enu.up);
+  const weatherShare = Math.max(...shares);
+  const cloudSystem = weathers[weatherShare > 0 ? shares.indexOf(weatherShare) : 0]!.system;
+  const cloudsElsewhere = resolveCloudSystem({ layers: derivedCloudLayers, globalClouds: 1, cloudHeightMeters: DEFAULT_CLOUD_HEIGHT_M });
+  // Where no place reaches, the one that the settings show counts, and it takes over gradually.
+  const blendShares = shares.map((share, index) => (index === 0 ? share + 1 - weatherShare : share));
+  const placeUniforms = weathers.map(({ system }) => cloudSystemUniforms(system));
+  const blendedUniforms = blendCloudUniforms(placeUniforms, blendShares);
+  const cloudUniforms = { ...blendedUniforms, ...thinLayerPatterns(placeUniforms[0]!, blendedUniforms) };
 
   const fogWeather = resolveFogWeather({
     sunElevationDeg: settings.elevation,
@@ -596,6 +685,8 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
     storminess: clamp(settings.cloudStorminess + (settings.lighting === "storm" ? 0.45 : 0), 0, 1),
   });
   const haze = settings.haze * rig.mist;
+  // Not the axes of the view: those move along with a flight, and would take the thin layers with them.
+  const weatherAxes = enuFrameAt(active.latDeg, active.lonDeg);
   const cloudSeed: Vec3 = [
     ((settings.seed * 0.6180339887) % 1 + 1) % 1,
     ((settings.seed * 0.3819660113) % 1 + 1) % 1,
@@ -603,7 +694,7 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
   ];
 
   return {
-    terrainKey, reliefKey, shapeKey, waterModel, seed: settings.seed, weatherAnchor: enu.up,
+    terrainKey, reliefKey, shapeKey, waterModel, seed: settings.seed, weatherShare,
     crowns: settings.crowns,
     earth,
     shadowKey: `${terrainKey}|${sunDir.join()}|${waterLevel.toFixed(4)}`,
@@ -628,7 +719,6 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       skyLight: rig.sky,
       bounce: rig.bounce,
       halo: rig.halo,
-      stormLight: settings.lighting === "storm" ? 1 : 0,
       stars: rig.stars,
       waterLevel,
       seaLevel,
@@ -657,7 +747,17 @@ export function resolveScene(settings: SceneSettings, earth: EarthLocation = DEF
       declinationDeg,
       ...waterUniforms(waterModel, settings.season),
       cloudSeed,
-      ...cloudSystemUniforms(cloudSystem),
+      cloudEast: weatherAxes.east,
+      cloudUp: weatherAxes.up,
+      cloudNorth: weatherAxes.north,
+      ...cloudUniforms,
+      cloudGlobalCover: mix(COVER_ELSEWHERE, cloudUniforms.cloudGlobalCover as number, weatherShare),
+      cloudSunDiffusion: mix(DIFFUSION_ELSEWHERE, cloudUniforms.cloudSunDiffusion as number, weatherShare),
+      cloudAmbientCut: (cloudUniforms.cloudAmbientCut as number) * weatherShare,
+      ...cloudStackUniforms(weathers.map(({ system }) => system), cloudsElsewhere),
+      weatherPlaces: Array.from({ length: MOST_WEATHER_PLACES }, (_, index) => [...(weathers[index]?.up ?? [0, 0, 0]), 0]).flat(),
+      weatherPlaceCount: weathers.length,
+      weatherDryness: weatherBiome.aridity,
     },
     grade: {
       // Preset's natural exposure + elevation ramp compensation + user's exposure trim (never overwritten by Lighting presets).

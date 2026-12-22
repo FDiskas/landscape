@@ -382,6 +382,8 @@ export function deriveAutoCloudLayers(input: AutoWeatherInput): CloudLayersState
   const aridLiftM = biome.aridity * 450;
   const seasonLiftM = localSummer * 180;
   const lowBaseM = clamp(roundStep(Math.max(1650, localPeakEstimateM + 550, lakeClearanceM) + aridLiftM + seasonLiftM, 50), 1000, 5600);
+  // Summits stand higher than the coarse map says. Without this lift a mountain view sits inside the rain cloud.
+  const stormLiftM = 700 * smoothstep(1000, 2600, localPeakEstimateM);
   const midBaseM = clamp(roundStep(Math.max(4200, lowBaseM + 2000), 50), 3400, 8200);
   const highBaseM = clamp(roundStep(Math.max(9400, midBaseM + 3200), 50), 8200, 12600);
 
@@ -404,11 +406,11 @@ export function deriveAutoCloudLayers(input: AutoWeatherInput): CloudLayersState
   const cuShare = fair * (isMorningOrNoon ? 0.94 : isGoldenOrSunset ? 0.88 : isDawn ? 0.45 : isNight ? 0.6 : 0.82) * (1 - 0.35 * biome.aridity);
   const scShare =
     fair *
-      (isDawn ? 0.62 : isGoldenOrSunset ? 0.24 : isMorningOrNoon ? 0.16 : 0.35) *
+      (isDawn ? 0.62 : isGoldenOrSunset || isMorningOrNoon ? 0.05 : 0.35) *
       (0.7 + 0.45 * damp) +
     stormy * 0.2 * (1 - stormy);
   const stShare = clamp(smoothstep(0.65, 1.8, fog) * 0.68 * fair + (isDawn ? 0.18 * damp : 0), 0, 0.85);
-  const nsShare = stormy * 0.66 * (1 - 0.45 * biome.aridity);
+  const nsShare = stormy * 0.8 * (1 - 0.45 * biome.aridity);
   const cbShare = stormy * (0.72 + 0.18 * middayConvection) * (1 - 0.4 * biome.aridity);
 
   // Mid coverage shares.
@@ -454,8 +456,8 @@ export function deriveAutoCloudLayers(input: AutoWeatherInput): CloudLayersState
     cumulus: make("cumulus", cuShare, lowBaseM + 100, 1900 + 600 * middayConvection, 1.0, 1.0, baseWindDeg),
     stratocumulus: make("stratocumulus", scShare, lowBaseM - 150, 1000, 0.95, 1.05, wrapDegrees(baseWindDeg + 6 * hemisphereSign)),
     stratus: make("stratus", stShare, Math.max(900, lowBaseM - 450), 650, 0.95, 1.1, wrapDegrees(baseWindDeg - 4 * hemisphereSign)),
-    nimbostratus: make("nimbostratus", nsShare, Math.max(1050, lowBaseM - 350), 2400, 1.15, 1.05, wrapDegrees(baseWindDeg - 8 * hemisphereSign)),
-    cumulonimbus: make("cumulonimbus", cbShare, Math.max(1150, lowBaseM - 250), 8800 + 1200 * storm, 1.18, 1.0, baseWindDeg),
+    nimbostratus: make("nimbostratus", nsShare, Math.max(1050, lowBaseM - 350 + stormLiftM), 2400, 1.15, 1.05, wrapDegrees(baseWindDeg - 8 * hemisphereSign)),
+    cumulonimbus: make("cumulonimbus", cbShare, Math.max(1150, lowBaseM - 250 + stormLiftM), 8800 + 1200 * storm, 1.18, 1.0, baseWindDeg),
   };
 }
 
@@ -638,12 +640,6 @@ export function cloudSystemUniforms(system: ResolvedCloudSystem): Record<string,
     cloudAcWind: layers.altocumulus.windVec,
     cloudAs: packShell("altostratus"),
     cloudAsWind: layers.altostratus.windVec,
-    cloudCu: packVol("cumulus"),
-    cloudCuGeom: packVolGeom("cumulus"),
-    cloudSc: packVol("stratocumulus"),
-    cloudScGeom: packVolGeom("stratocumulus"),
-    cloudSt: packVol("stratus"),
-    cloudStGeom: packVolGeom("stratus"),
     cloudNs: packVol("nimbostratus"),
     cloudNsGeom: packVolGeom("nimbostratus"),
     cloudCb: packVol("cumulonimbus"),

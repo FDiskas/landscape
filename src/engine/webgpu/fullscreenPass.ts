@@ -34,10 +34,10 @@ export interface PassTarget {
   readonly region?: Region;
 }
 
-function writeUniform(view: DataView, { name, type, offset }: UniformField, value: number | readonly number[] | undefined): void {
+function writeUniform(view: DataView, { name, type, offset, arraySize = 1 }: UniformField, value: number | readonly number[] | undefined): void {
   if (value === undefined) throw new Error(`missing uniform ${name}`);
   const component = componentType(type);
-  for (let index = 0; index < componentCount(type); index++) {
+  for (let index = 0; index < componentCount(type) * arraySize; index++) {
     const at = offset + index * BYTES_PER_COMPONENT;
     const number = typeof value === "number" ? value : (value[index] ?? 0);
     if (component === "float") view.setFloat32(at, number, true);

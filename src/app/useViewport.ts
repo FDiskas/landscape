@@ -4,6 +4,7 @@ import type { CameraState } from "../engine/camera";
 import { GpuCapabilityError } from "../engine/capabilities";
 import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
+import type { SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
 import { addressWithBackend, backendChoiceIn, backendForPage, RendererChoice, type BackendChoice } from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
@@ -12,10 +13,11 @@ import { prefersVrRenderer } from "./vrSupport";
 export interface ViewportHandlers {
   readonly onSunDrag: (angles: SunAngles) => void;
   readonly onCameraChange: (camera: CameraState) => void;
+  readonly onWeatherPlaced: (settings: SceneSettings) => void;
 }
 
 export interface Refinement {
-  readonly visible: boolean;
+  /** Passes done, with the finished share of the pass in progress. */
   readonly samples: number;
   readonly total: number;
 }
@@ -104,7 +106,6 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
-    let showProgress = true;
     let created: ViewportController | null = null;
     const demPromise = demRef.current ? Promise.resolve(demRef.current) : loadEarthDem(earthDemUrl);
     Promise.all([demPromise, prefersVrRenderer()])
@@ -122,23 +123,20 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
           onBaking: (active) => {
             setBaking(active);
             if (active) {
-              showProgress = true;
               refinementRef.current = null;
               setMainRefined(false);
             }
           },
           onSunDrag: (angles) => handlersRef.current.onSunDrag(angles),
           onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
+          onWeatherPlaced: (settings) => handlersRef.current.onWeatherPlaced(settings),
           onQualityChange: setQuality,
           onConverge: (samples, total) => {
             const previous = refinementRef.current;
             if (previous && previous.samples === samples && previous.total === total) return;
-            if (previous && previous.total > 1 && samples <= previous.samples) showProgress = false;
-            refinementRef.current = { samples, total, visible: showProgress };
+            refinementRef.current = { samples, total };
             for (const listener of listenersRef.current) listener();
-            const refined = samples >= total && total > 1;
-            if (refined) showProgress = false;
-            setMainRefined(refined);
+            setMainRefined(samples >= total && total > 1);
           },
           onContextRecoveryNeeded: (problem) => {
             if (cancelled) return;

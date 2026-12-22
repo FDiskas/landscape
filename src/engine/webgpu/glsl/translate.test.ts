@@ -22,6 +22,11 @@ describe("translateFragmentShader", () => {
     expect(shader.uniformByteLength % 16).toBe(0);
   });
 
+  test("gives an array of vec4 room for each element", () => {
+    const shader = translateFragmentShader(`${HEADER}uniform vec4 list[3]; uniform float after;\nvoid main(){frag=list[int(after)];}`);
+    expect(shader.uniforms.find(({ name }) => name === "after")!.offset).toBe(48);
+  });
+
   test("passes inout arguments by pointer", () => {
     expect(translated("void grow(inout float x){x*=2.;}\nvoid main(){float a=1.;grow(a);frag=vec4(a);}")).toContain("ptr<function");
   });

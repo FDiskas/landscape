@@ -9,6 +9,8 @@ uniform float sequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform vec3 earthEast, earthUp, earthNorth;
+// The same axes at the place that the clouds are set for. They stay while the view flies, the ones above move with it.
+uniform vec3 cloudEast, cloudUp, cloudNorth;
 // The map of the land around the view: its axes in space, its edge in texels, and whether it is there.
 uniform vec3 regionEast, regionUp, regionNorth;
 uniform float regionTexels, regionReady;
@@ -18,7 +20,7 @@ uniform vec3 cloudOriginFrac, cloudSeed;
 uniform vec3 celestialEast, celestialUp, celestialNorth;
 uniform float tanHalfFov, cameraAltitudeKm;
 uniform vec3 sunDir, sunColor, zenith, horizon, below, skyLight, bounce;
-uniform float stormLight, halo, stars, starMapFaceSize, starMapEncoded;
+uniform float halo, stars, starMapFaceSize, starMapEncoded;
 uniform float tileSize, maxHeight, waterLevel, seaLevel, isOcean, snowLine, treeLine;
 uniform float snow, snowSetting, greenery, greenerySetting, forest, flowers, ripples, reliefScale, haze;
 // Fog: its density, and how high (km) its top lies above the water, or above the valley floor where no water lies below.
@@ -43,6 +45,12 @@ uniform float aridity, duneStrength, wetland, glacier, valleyForest;
 // Unified 10-layer cloud system uniforms:
 // Aggregate bounds & global sky darkening.
 uniform float cloudGlobalCover, cloudBase, cloudTop;
+// The shell (km) that holds the low and towering clouds of every region, not only those of the user.
+uniform float cloudShellBase, cloudShellTop;
+// Where on Earth (unit vectors) the user has set clouds, and how dry (0..1) the land around the first place is.
+uniform vec4 weatherPlaces[4];
+uniform int weatherPlaceCount;
+uniform float weatherDryness;
 uniform float cloudSunDiffusion, cloudAmbientCut;
 // High ice shells: vec4(coverage, baseKm, density, scale) + vec2 windDir (east, north).
 uniform vec4 cloudCi, cloudCc, cloudCs;
@@ -51,8 +59,12 @@ uniform vec2 cloudCiWind, cloudCcWind, cloudCsWind;
 uniform vec4 cloudAc, cloudAs;
 uniform vec2 cloudAcWind, cloudAsWind;
 // Low & vertical volumetric layers: vec4(coverage, baseKm, thickKm, density) + vec3(scale, windEast, windNorth).
-uniform vec4 cloudCu, cloudSc, cloudSt, cloudNs, cloudCb;
-uniform vec3 cloudCuGeom, cloudScGeom, cloudStGeom, cloudNsGeom, cloudCbGeom;
+uniform vec4 cloudNs, cloudCb;
+uniform vec3 cloudNsGeom, cloudCbGeom;
+// The same low and vertical layers for the cloud field, without the empty ones: four vec4 each (see cloudStack.ts).
+// First the kinds that the user set, then those of the other regions.
+uniform vec4 cloudStack[92];
+uniform int cloudStackSize;
 uniform vec2 cloudShift;
 uniform float cloudTime, cloudEvolve;
 uniform int quality;

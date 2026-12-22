@@ -71,24 +71,35 @@ export interface UniformField {
   readonly type: string;
   /** Byte offset inside the uniform buffer. */
   readonly offset: number;
+  /** Number of elements when it is an array. */
+  readonly arraySize?: number;
 }
+
+export interface UniformDeclaration {
+  readonly name: string;
+  readonly type: string;
+  readonly arraySize?: number;
+}
+
+/** WGSL pads the elements of any other uniform array, so only these arrays are packed like in GLSL. */
+const ARRAY_ELEMENT = "vec4";
 
 const SCALAR_BYTES = 4;
 const UNIFORM_BLOCK_ALIGNMENT = 16;
 
-/** Lays uniforms out by the WGSL uniform address-space rules (scalars and vectors only). */
-export function layoutUniforms(uniforms: readonly { readonly name: string; readonly type: string }[]): {
+/** Lays uniforms out by the WGSL uniform address-space rules (scalars, vectors and arrays of vec4). */
+export function layoutUniforms(uniforms: readonly UniformDeclaration[]): {
   readonly fields: readonly UniformField[];
   readonly byteLength: number;
 } {
   let cursor = 0;
-  const fields = uniforms.map(({ name, type }) => {
+  const fields = uniforms.map(({ name, type, arraySize }) => {
     const count = componentCount(type);
-    if (count === 0) throw new Error(`Uniform ${name} has unsupported type ${type}`);
+    if (count === 0 || (arraySize && type !== ARRAY_ELEMENT)) throw new Error(`Uniform ${name} has unsupported type ${type}`);
     const alignment = (count === 3 ? 4 : count) * SCALAR_BYTES;
     const offset = Math.ceil(cursor / alignment) * alignment;
-    cursor = offset + count * SCALAR_BYTES;
-    return { name, type, offset };
+    cursor = offset + count * (arraySize ?? 1) * SCALAR_BYTES;
+    return { name, type, offset, arraySize };
   });
   return { fields, byteLength: Math.max(1, Math.ceil(cursor / UNIFORM_BLOCK_ALIGNMENT)) * UNIFORM_BLOCK_ALIGNMENT };
 }

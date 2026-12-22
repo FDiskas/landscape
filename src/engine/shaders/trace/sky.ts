@@ -81,10 +81,6 @@ vec3 cloudSunAtElev(float altitudeKm,float sunElev){
   return base*tint*earthShadow;
 }
 
-vec3 cloudSunAt(float altitudeKm){
-  return cloudSunAtElev(altitudeKm,sunDir.y);
-}
-
 // Near the sun, the chord between unit vectors resolves the angle more precisely than acos(dot).
 const float SUN_RADIUS=radians(.266);
 
@@ -107,7 +103,10 @@ vec2 rainDrift(){
 }
 float rainAt(vec2 xz){
   if(max(cloudNs.x,cloudCb.x)<=.004)return 0.;
-  return textureLod(cloudShadowTex,xz/tileSize+.5,0.).g;
+  vec2 uv=xz/tileSize;
+  // The map ends here: let the rain thin out before it does.
+  float inside=1.-smoothstep(.38,.49,max(abs(uv.x),abs(uv.y)));
+  return inside>0.?textureLod(cloudShadowTex,uv+.5,0.).g*inside:0.;
 }
 float cloudShadow(vec3 p){
   if(cloudGlobalCover<=.004||sunDir.y<=.01)return 1.;
@@ -128,6 +127,8 @@ float squallStrength(){
     *(1.-smoothstep(.06,.68,cameraAltitudeKm));
 }
 
+/** Strength of the pale band between blue and orange when the sun is low. */
+const float PALE_BAND=.48;
 /** Diffuse sky and stars. The direct beam is added only after testing terrain and clouds. */
 vec3 skyRadiance(vec3 rd,float coneAngle,out vec3 air){
   float mu=dot(rd,sunDir);
@@ -135,7 +136,11 @@ vec3 skyRadiance(vec3 rd,float coneAngle,out vec3 air){
   float fall=sqrt(.0009+y*y);
   // At grazing sun angles the warm aerosol layer reaches higher into the sky.
   float twilight=(1.-smoothstep(.02,.38,sunDir.y))*smoothstep(-.15,.04,sunDir.y)*(1.-stars);
-  vec3 high=mix(zenith,horizon,exp(-(9.1-3.1*twilight)*fall));
+  float nearHorizon=exp(-(9.1-3.1*twilight)*fall);
+  vec3 high=mix(zenith,horizon,nearHorizon);
+  // Between a blue zenith and a warm horizon the real sky turns pale, not purple: light scattered twice fills in the green.
+  float warmHorizon=twilight*sat((horizon.r-horizon.b)/max(horizon.r,.01));
+  high.g+=PALE_BAND*warmHorizon*nearHorizon*(1.-nearHorizon)*max(horizon.g,zenith.g*2.);
   high=mix(high,vec3(dot(high,vec3(.2126,.7152,.0722))),.095*twilight);
   vec3 low=mix(below,horizon,exp(-6.5*fall));
   vec3 color=mix(low,high,smoothstep(-.09,.06,y));
@@ -153,10 +158,10 @@ float airPath(vec3 ro,vec3 rd,float t,float falloff){
   // Clamp the endpoint height to sea level (with Earth curvature) so downward rays from high altitude never explode underground.
   float endY=max(pointAltitudeKm(ro+rd*t),0.);
   float startY=max(pointAltitudeKm(ro),0.);
-  float dy=(endY-startY)/max(t,1e-4);
-  float k=dy*falloff;
-  float path=abs(k)>1e-4?(1.-exp(-t*k))/k:t;
-  return exp(-startY*falloff)*path;
+  // Measured up from the lower end: down from space the exponential would overflow.
+  float k=abs(endY-startY)/max(t,1e-4)*falloff;
+  float path=k>1e-4?(1.-exp(-t*k))/k:t;
+  return exp(-min(startY,endY)*falloff)*path;
 }
 
 /** Transmittance and in-scattered light of the air between the eye and a point. */
@@ -166,6 +171,9 @@ struct AirLayer{vec3 transmit;vec3 glow;};
 const int AIR_STEPS=6;
 // Forward scatter of the sun in haze: a bright sun low behind a ridge must lift the air, not drown the ridge in a blob.
 const float SUN_HAZE_GLOW=.016;
+
+// Glow of the air under a view from above: how far it leaves the sky model's colour, and how blue it is.
+const float AIR_BELOW_GLOW=.62,AIR_BELOW_ZENITH_SHARE=.42;
 
 /** How much of the sun's disc is above the horizon: 0 once it has set, 1 when it is clearly up. */
 float sunRise(){
@@ -225,6 +233,9 @@ float airSunShare(vec3 ro,vec3 rd,float t){
  * blue first, then pale, and the haze brightens toward the sun where the sun reaches it.
  */
 AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
+  // Air glows with the light that crosses it, not with the dark colour the sky model has under the horizon.
+  // With that colour, land seen from above turned deep blue instead of pale (iquilezles.org/articles/fog).
+  air=mix(air,mix(horizon,zenith,AIR_BELOW_ZENITH_SHARE),AIR_BELOW_GLOW*smoothstep(.02,-.22,rd.y));
   vec3 tauR=RAYLEIGH*haze*airPath(ro,rd,t,RAYLEIGH_FALLOFF);
   float tauM=MIE*haze*airPath(ro,rd,t,MIE_FALLOFF);
   // Grazing rays through the low surface boundary layer accumulate extra humidity/aerosol airmass,
@@ -259,36 +270,24 @@ AirLayer airBetween(vec3 ro,vec3 rd,float t,vec3 air){
   return AirLayer(transmit,scatter*(1.-transmit));
 }
 
-vec3 aerialPerspective(vec3 color,vec3 ro,vec3 rd,float t,vec3 air){
-  AirLayer a=airBetween(ro,rd,t,air);
-  return color*a.transmit+a.glow;
-}
-
 /** Light of a volume (premultiplied, transmittance in a), such as cloud or fog, seen through the air in front of it. */
 vec3 hazedVolume(vec4 volume,vec3 ro,vec3 rd,float depth,vec3 air){
   AirLayer a=airBetween(ro,rd,depth,air);
   return volume.rgb*a.transmit+a.glow*(1.-volume.a);
 }
 
-/** How wet the air is (0..1): high Haze and Fog lower and soften the condensation level and thicken the aerosol glow. */
-float cloudHumidity(){return sat(max(haze-1.,0.)*.5+fog*.6);}
-
 /**
- * Height (km) of a cloud point above the highest ground within reach of its walls, and how far a ridge below pushes
- * the layer up (0..1). Near the eye the walls are read on three more points, so cloud stays off the cliffs it stands beside.
+ * Height (km) of a cloud point above the highest ground within reach of its walls. Near the eye the walls are read
+ * on three more points, so cloud stays off the cliffs it stands beside.
  */
-float cloudClearance(vec3 p,float altKm,float footprint,out float ridge){
-  if(length(p.xz)>LOCAL_PATCH_LIMIT_KM||altKm>maxHeight+CLOUD_RIDGE_REACH_KM+.5){
-    ridge=0.;
-    return 10.;
-  }
+float cloudClearance(vec3 p,float altKm,float footprint){
   vec2 at=p.xz;
+  if(length(at)>LOCAL_PATCH_LIMIT_KM)return 10.;
   float ground=baseHeight(at);
   if(footprint<CLOUD_WALL_FOOTPRINT_KM){
     vec2 reach=vec2(CLOUD_WALL_REACH_KM,0);
     ground=max(ground,max(baseHeight(at+reach),max(baseHeight(at+reach*vec2(-.5,.866)),baseHeight(at+reach*vec2(-.5,-.866)))));
   }
-  ridge=smoothstep(cloudBase-CLOUD_RIDGE_REACH_KM,cloudBase+.3,ground);
   return altKm-ground;
 }
 `;

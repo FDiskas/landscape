@@ -13,17 +13,16 @@ import {
 } from "./gl";
 
 export const CLOUD_SHADOW_STRIP_ROWS = 128;
-/** Total cover below which clouds cast no shadow worth a map. */
-const MIN_SHADOWING_COVER = 0.004;
+/** Clouds drift about 30 m in a second and a texel is 94 m wide, so in this time (s) no shadow visibly moves. */
+const SHADOW_LIFETIME_S = 0.5;
 
 /** Whether the light field drawn for `last` no longer fits this frame. */
 export function needsCloudShadow(frame: Frame, last: Frame | undefined): boolean {
   const { scene, camera, time } = frame;
   if (!showsPatch(frame)) return false;
-  if (scene.cloudSystem.overallCover <= MIN_SHADOWING_COVER) return false;
   return (
     last?.scene !== scene ||
-    last.time !== time ||
+    Math.abs(last.time - time) >= SHADOW_LIFETIME_S ||
     last.camera.offsetX !== camera.offsetX ||
     last.camera.offsetZ !== camera.offsetZ ||
     last.camera.lat !== camera.lat ||
