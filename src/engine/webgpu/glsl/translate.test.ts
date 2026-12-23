@@ -62,8 +62,15 @@ describe("translateFragmentShader", () => {
     expect(planet.code.length).toBeLessThan(translateFragmentShader(traceShaderWithStats("solid")).code.length / 2);
   });
 
+  test("keeps the parts that take a browser long out of a draft", () => {
+    const draft = translateFragmentShader(traceShaderWithStats("solid", "draft"));
+    expect(draft.code).toContain("fn traceTerrain");
+    for (const slow of ["traceLowClouds", "shadeTerrain", "shadeWater", "renderOrbitalView"]) expect(draft.code).not.toContain(`fn ${slow}`);
+    expect(draft.code.length).toBeLessThan(translateFragmentShader(traceShaderWithStats("solid")).code.length / 2);
+  });
+
   test("translates the shaders of the WebGPU engine within its texture limit", () => {
-    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), traceShaderWithStats("solid", "planet"), TEMPORAL, HANDOVER, FINISH, PACK_TILE].map(translateFragmentShader);
+    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), traceShaderWithStats("solid", "planet"), traceShaderWithStats("solid", "draft"), TEMPORAL, HANDOVER, FINISH, PACK_TILE].map(translateFragmentShader);
     for (const shader of shaders) expect(shader.textures.length).toBeLessThanOrEqual(TEXTURES_PER_STAGE);
   });
 });

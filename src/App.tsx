@@ -519,6 +519,7 @@ export function App() {
   const currentPosterUrl = useMemo(() => posterUrl({ settings, camera }), [settings, camera]);
   const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, isLive, refinementStore });
   const isStartingUp = isLive && !error && (!controller || startUp !== null);
+  const isWaitingForView = isStartingUp && !startUp?.hasDraft;
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
 
   return (
@@ -534,7 +535,7 @@ export function App() {
       <canvas key={canvasKey} ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
       <ScenePoster {...poster} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
-      {baking && !error && !isStartingUp ? (
+      {baking && !error && !isWaitingForView ? (
         <div className="status" role="status">
           Baking water…
         </div>

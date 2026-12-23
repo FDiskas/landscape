@@ -39,6 +39,11 @@ export abstract class SceneRenderer<StarCube> {
     return this.capabilities.deviceClass === "desktop";
   }
 
+  /** Works on a simple picture for the time in which the camera shader compiles, and tells whether it can be drawn. */
+  protected canDraft(_frame: Frame): boolean {
+    return false;
+  }
+
   startUp(frame: Frame): Readiness {
     const steps = this.startUpSteps(frame);
     let done = 0;
@@ -46,7 +51,10 @@ export abstract class SceneRenderer<StarCube> {
       if (isDone()) done += 1;
       else if (!this.compilesAhead) break;
     }
-    return { done, total: steps.length };
+    const total = steps.length;
+    // Asked before the other steps are done too: its shader has to compile beside them.
+    const canDraft = done < total && this.canDraft(frame);
+    return { done, total, hasDraft: canDraft && done === total - 1 };
   }
 
   isReady(frame: Frame): boolean {

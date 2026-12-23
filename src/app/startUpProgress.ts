@@ -8,7 +8,7 @@ const TIME_SCALE_SECONDS = 28;
 const MOST_PROGRESS = 0.99;
 
 /** How far the start of live 3D is, from 0 to 1. An estimate: the browser does not tell how far a shader is. */
-export function startUpProgress(readiness: Readiness | null, seconds: number): number {
+export function startUpProgress(readiness: Pick<Readiness, "done" | "total"> | null, seconds: number): number {
   const finishedParts = readiness && readiness.total > 0 ? readiness.done / readiness.total : 0;
   const passedTime = 1 - Math.exp(-seconds / TIME_SCALE_SECONDS);
   return Math.min(MOST_PROGRESS, PARTS_SHARE * finishedParts + (1 - PARTS_SHARE) * passedTime);

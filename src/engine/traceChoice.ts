@@ -2,8 +2,11 @@ import { ORBITAL_SKIP_BAKE_KM } from "./bakeLayout";
 import type { CrownModel } from "./catalog";
 import type { Frame } from "./frame";
 
-/** What a camera shader can draw: any view, or only one from so high up that no baked land shows. */
-export type TraceScope = "everything" | "planet";
+/**
+ * What a camera shader can draw: any view, only one from so high up that no baked land shows, or a simple picture of
+ * the ground for the time in which the shader for everything compiles.
+ */
+export type TraceScope = "everything" | "planet" | "draft";
 
 /** Below this altitude (km) a descending view will soon need the shader for the ground. */
 const GROUND_AHEAD_KM = 60;
@@ -43,6 +46,12 @@ export class TraceChoice<Program> {
     return found;
   }
 
+  /** The simple shader to draw the ground with until `find` has one; null while it compiles, and where it would only add to the wait. */
+  findDraft(frame: Pick<Frame, "scene" | "camera">): Program | null {
+    if (!this.builder.compilesAhead || isPlanetView(frame)) return null;
+    return this.readyOne(this.get("draft", frame.scene.crowns));
+  }
+
   clear(): void {
     this.built.clear();
   }
@@ -60,8 +69,8 @@ export class TraceChoice<Program> {
     return program;
   }
 
-  /** No tree shows from space, so all crown models share that shader. */
+  /** No tree shows from space and a draft has only simple ones, so all crown models share these shaders. */
   private keyOf(scope: TraceScope, crowns: CrownModel): string {
-    return scope === "planet" ? scope : crowns;
+    return scope === "everything" ? crowns : scope;
   }
 }

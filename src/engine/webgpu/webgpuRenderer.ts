@@ -116,6 +116,8 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   /** The finished picture: the canvas forgets its own once it has been shown. */
   private display: GpuTexture | null = null;
   private readonly simulateStillMemoryFailure: boolean;
+  /** Whether the moving view was last drawn with the simple shader. */
+  private showsDraft = false;
   private disposed = false;
 
   constructor(
@@ -279,6 +281,10 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     return [...always, isReady(terrain), ...Object.values(ground).map(isReady), isReady(tree), trees, canTrace];
   }
 
+  protected override canDraft(frame: Frame): boolean {
+    return this.trace.find(frame) === null && this.trace.findDraft(frame) !== null;
+  }
+
   get canPrepare(): boolean {
     return Object.values(this.passes).every((pass) => pass.isReady);
   }
@@ -324,8 +330,10 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       throw new Error("Terrain bake is still in progress");
     }
     const { samples } = target;
-    const trace = this.trace.find(frame);
+    const { draft = false } = options;
+    const trace = draft ? this.trace.findDraft(frame) : this.trace.find(frame);
     if (!trace) throw new Error("The camera shader is still compiling");
+    this.keepDraftsApart(draft);
     const [width, height] = options.fullResolution ?? [target.width, target.height];
     const scene = this.sceneInputs(frame, { image: target, options, view: planView(this.basis(frame), width / height) });
     this.gpu.submit((encoder) => {
@@ -344,6 +352,12 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       );
     });
     if (!options.region) this.completeSample(target);
+  }
+
+  /** A picture in full detail must not build on a simple one, nor the other way round. */
+  private keepDraftsApart(draft: boolean): void {
+    if (draft !== this.showsDraft) this.liveView.release();
+    this.showsDraft = draft;
   }
 
   /** Brings the patches around the camera up to date and gathers everything the camera pass reads. */

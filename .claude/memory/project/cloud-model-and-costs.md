@@ -31,6 +31,8 @@ updated: 2026-12-22
 - Light: `sunView` returns the optical depth and `facing`, the directional derivative of the field toward the sun (iquilezles.org/articles/derivative). It uses the first two sun steps, so it costs no texture reads. The second and third scattering orders follow `facing`; without it a cloud is lit alike from all sides and looks like cotton.
 - `CLOUD_EXTINCTION` is for the eye, `CLOUD_LIGHT_EXTINCTION` for the light. Raise only the first for crisper edges.
 - Storm cells: a cell is strong (anvil) or weak (dome) as a whole, read from the same noise blurred over a cell. Judged point by point it gave spires, thin necks and floating anvils.
+- `cloudCrown` must be the inverse of `cloudOutline` without a jump: it sets how much cloud lies above a point, and so how dark a base is. A jump cuts a dark patch with a hard outline out of a lighter base. To find such a fault, draw `c.column` as a colour in `traceLowClouds`.
+- For quick cloud tests, let a scratch copy of the app use the `DRAFT` shader with `evaluateAllClouds` in it: a picture takes 10 s instead of a minute.
 - Shadertoy XslGRr (Clouds) and MdX3Rr (Elevated) are "All rights reserved": learn from them, never copy. Code in the iquilezles.org articles is MIT.
 - Reference brightness of a photo of cumulus from above (Wikimedia, Cumulus clouds Andalucia): p25/p50/p75/p95 = 152/187/212/238. Before this pass 165/207/225/238, after 154/191/222/238.
 - To look at a strike in a test, hold the `requestAnimationFrame` time at a value 40 s ahead.

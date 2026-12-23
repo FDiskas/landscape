@@ -139,6 +139,8 @@ function normalizeWheelPixels(event: WheelEvent): number {
 }
 
 const FENCE_POLL_MS = 2;
+/** Simple pictures drawn of a view that stands still: each adds other rays, and more of them no longer show. */
+const FRAMES_OF_RESTING_DRAFT = 24;
 const VR_WARM_UP_POLL_MS = 400;
 /** Asks for the sharpest stars there are: a stored VR picture is made once. */
 const VR_BAKE_STAR_EDGE_PX = 8192;
@@ -335,13 +337,18 @@ export class ViewportController {
   private previewFenceRows = 0;
   private readonly pacer = new GpuPacer();
   /** What the view still waited for last; null once the renderer could draw it. */
-  private startUp: Readiness | null = { done: 0, total: 1 };
+  private startUp: Readiness | null = { done: 0, total: 1, hasDraft: false };
   private readonly storm = new LightningStorm();
   private flash: LightningFlash | null = null;
   private strikeTimer: ReturnType<typeof setTimeout> | null = null;
   /** People who ask for less motion get no flashes. */
   private readonly prefersCalm = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly liveResolution: LiveResolution;
+  /** Apart from the one above: the simple shader is so fast that the full one would start with far too many rays. */
+  private readonly draftResolution: LiveResolution;
+  /** The view that the last drafts showed, and how many of them there were. */
+  private draftKey = "";
+  private draftFrames = 0;
   private readonly stripSize: StripSize;
   private idleSampleMs = 0;
   private idleStripRow = 0;
@@ -367,6 +374,7 @@ export class ViewportController {
     this.earthDem = earthDem;
     this.renderer = this.adoptRenderer(renderer);
     this.liveResolution = new LiveResolution(LIVE_PIXEL_FLOOR[this.deviceClass]);
+    this.draftResolution = new LiveResolution(LIVE_PIXEL_FLOOR[this.deviceClass]);
     this.stripSize = new StripSize(FIRST_STRIP_SHARE[this.deviceClass]);
     this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
       initialChoice: loadSavedPreviewTier(),
@@ -1374,16 +1382,21 @@ export class ViewportController {
     if (this.deviceClass === "mobile") this.pacer.track(this.renderer.streaming?.afterWork() ?? this.afterLiveFrame(), () => {});
   }
 
+  /** Whether the view can be drawn with the simple shader only, because the full one still compiles. */
+  private get isDrafting(): boolean {
+    return this.startUp?.hasDraft ?? false;
+  }
+
   /** Goes on with what the renderer needs before it can draw this view. True once all of it is there. */
   private finishStartUp(): boolean {
     if (this.startUp && this.isBehind) return false;
     const readiness = this.renderer.startUp(this.currentFrame);
     const isReady = readiness.done === readiness.total;
     if (!isReady) this.paceMobile();
-    if (isReady ? this.startUp !== null : readiness.done !== this.startUp?.done || readiness.total !== this.startUp.total) {
-      this.listener.onStartUp(isReady ? null : readiness);
-    }
-    this.startUp = isReady ? null : readiness;
+    const next = isReady ? null : readiness;
+    const { startUp: last } = this;
+    if (next?.done !== last?.done || next?.total !== last?.total || next?.hasDraft !== last?.hasDraft) this.listener.onStartUp(next);
+    this.startUp = next;
     if (!isReady && showsPatch(this.currentFrame) && !this.isBehind && this.renderer.canPrepare) this.preparePreview();
     return isReady;
   }
@@ -1457,7 +1470,7 @@ export class ViewportController {
     if ((this.isVrExpected || this.vrView) && this.renderer.vr) this.followVrView(this.renderer.vr);
 
     try {
-      if (!this.finishStartUp()) {
+      if (!this.finishStartUp() && !this.isDrafting) {
         this.scheduleTick();
         return;
       }
@@ -1657,8 +1670,22 @@ export class ViewportController {
     }
     const { budget } = this.quality.getSnapshot();
     const frame = this.currentFrame;
-    if (moving || this.playing) this.drawLiveFrame(streaming, frame, budget);
+    if (this.isDrafting) this.drawDraft(streaming, frame, budget);
+    else if (moving || this.playing) this.drawLiveFrame(streaming, frame, budget);
     else this.refineStill(streaming, frame, budget);
+  }
+
+  /** Follows the view with the simple shader. A view at rest gets the few frames that make it smooth, then waits. */
+  private drawDraft(streaming: StreamingSupport, frame: Frame, budget: TierBudget): void {
+    const key = [this.traceVersion, this.cameraVersion, this.canvas.width, this.canvas.height].join("|");
+    if (key !== this.draftKey || this.playing || this.gradeDirty) this.draftFrames = 0;
+    this.draftKey = key;
+    if (this.draftFrames >= FRAMES_OF_RESTING_DRAFT) {
+      this.scheduleTick();
+      return;
+    }
+    this.draftFrames += 1;
+    this.drawLiveFrame(streaming, frame, budget);
   }
 
   private drawLiveFrame(streaming: StreamingSupport, frame: Frame, budget: TierBudget): void {
@@ -1666,11 +1693,13 @@ export class ViewportController {
     this.idleSampleMs = 0;
     const mostPixels = budget.playPixelBudget;
     const quality = Math.min(budget.quality, QUALITY.medium) as Quality;
-    const target = this.targetWithin(this.liveResolution.pixels(mostPixels), "live", quality);
+    const draft = this.isDrafting;
+    const resolution = draft ? this.draftResolution : this.liveResolution;
+    const target = this.targetWithin(resolution.pixels(mostPixels), "live", quality);
     target.samples = 0;
-    this.renderer.accumulate(target, frame, { quality, waterDetail: budget.waterDetail, live: true });
+    this.renderer.accumulate(target, frame, { quality, waterDetail: budget.waterDetail, live: true, draft });
     this.present(target, frame, "live");
-    this.pacer.track(streaming.afterWork(), (milliseconds) => this.liveResolution.record(milliseconds, mostPixels));
+    this.pacer.track(streaming.afterWork(), (milliseconds) => resolution.record(milliseconds, mostPixels));
     this.liveTerrainStale = false;
     this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
     this.rememberFrame(frame);

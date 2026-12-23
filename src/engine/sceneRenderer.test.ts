@@ -69,3 +69,52 @@ describe("16K star map of a large still", () => {
     expect(renderer.drawSmallPicture()).toBe(LIVE_FACE_SIZE);
   });
 });
+
+class StartingRenderer extends NightRenderer {
+  override readonly capabilities = { deviceClass: "desktop" } as GpuCapabilities;
+  draftQuestions = 0;
+
+  constructor(
+    private readonly steps: readonly boolean[],
+    private readonly hasDraftShader = true,
+  ) {
+    super();
+  }
+
+  protected override startUpSteps(): readonly (() => boolean)[] {
+    return this.steps.map((isDone) => () => isDone);
+  }
+
+  protected override canDraft(): boolean {
+    this.draftQuestions += 1;
+    return this.hasDraftShader;
+  }
+}
+
+describe("draft while the camera shader compiles", () => {
+  const FRAME = {} as Frame;
+
+  test("is there once only the camera shader is missing", () => {
+    expect(new StartingRenderer([true, true, false]).startUp(FRAME)).toEqual({ done: 2, total: 3, hasDraft: true });
+  });
+
+  test("waits for the other parts, but its shader starts beside them", () => {
+    const renderer = new StartingRenderer([true, false, false]);
+    expect(renderer.startUp(FRAME).hasDraft).toBe(false);
+    expect(renderer.draftQuestions).toBe(1);
+  });
+
+  test("waits for its own shader", () => {
+    expect(new StartingRenderer([true, false], false).startUp(FRAME).hasDraft).toBe(false);
+  });
+
+  test("is not asked for once everything is there", () => {
+    const renderer = new StartingRenderer([true, true]);
+    expect(renderer.startUp(FRAME).hasDraft).toBe(false);
+    expect(renderer.draftQuestions).toBe(0);
+  });
+
+  test("does not count as ready: a still needs the full detail", () => {
+    expect(new StartingRenderer([true, false]).isReady(FRAME)).toBe(false);
+  });
+});

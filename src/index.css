@@ -1473,6 +1473,13 @@ button {
   -webkit-backdrop-filter: blur(12px);
 }
 
+.draft-label {
+  pointer-events: none;
+  white-space: nowrap;
+  /* From the second visit on, the full detail is there before the label would show. */
+  animation: status-appear 0.3s ease 0.8s backwards;
+}
+
 .status {
   position: absolute;
   left: 50%;

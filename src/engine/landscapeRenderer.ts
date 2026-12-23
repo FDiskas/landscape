@@ -29,6 +29,8 @@ export interface AccumulateOptions {
   readonly adaptive?: boolean;
   /** A frame of a moving view: its rays should pass through other points than those of the frame before. */
   readonly live?: boolean;
+  /** Draw with the simple shader, which `Readiness.hasDraft` offers. */
+  readonly draft?: boolean;
   /** Full logical image dimensions when accumulating into a smaller tile buffer. */
   readonly fullResolution?: readonly [number, number];
   /** Pixel origin of this tile inside `fullResolution` (in GL bottom-left coordinates). */
@@ -66,6 +68,8 @@ export interface VrRendering {
 export interface Readiness {
   readonly done: number;
   readonly total: number;
+  /** Whether a simple picture of the frame can be drawn already, because only its full shader is missing. */
+  readonly hasDraft: boolean;
 }
 
 /** What the viewport needs from a graphics backend. Implemented once for WebGL 2 and once for WebGPU. */

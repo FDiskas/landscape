@@ -81,6 +81,7 @@ const TRACE = [
 /** The camera pass for a crown model and a kind of view. Each is its own program, so none pays for the others. */
 export function traceShader(crowns: CrownModel, scope: TraceScope = "everything"): string {
   if (scope === "planet") return `#define PLANET_ONLY\n${TRACE}`;
+  if (scope === "draft") return `#define DRAFT\n${TRACE}`;
   return (crowns === "volume" ? "#define FOLIAGE_VOLUME\n" : "") + TRACE;
 }
 

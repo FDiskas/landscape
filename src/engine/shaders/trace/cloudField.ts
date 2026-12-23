@@ -20,6 +20,8 @@ const float CELL_PEAK=1.6;
 const vec2 EMPTY_REACH_KM=vec2(.35,2.8);
 /** An anvil spreads to where the field is this far under the threshold. */
 const float ANVIL_SPREAD=.95;
+/** A storm cell already has a base where the field is this far under the threshold. */
+const float TOWER_FOOT=.70;
 const float CLOUD_OUTSIDE=-1e3;
 /**
  * Field that a cumulus needs to reach height h: x*h+y*h*h. The first part keeps small clouds low, as wide as they
@@ -104,6 +106,11 @@ float cloudThreshold(CloudKind kind,Weather w){
   return kind.form.z>.5?w.wild.z:kind.form.y>.5?w.wild.y:w.wild.x;
 }
 
+/** How much more field a storm cell needs for each unit of height. */
+float towerRise(float squat){return 1.05*(1.+.5*squat);}
+/** The height where the air of a storm cell stops rising: the tropopause for a strong cell, half way for a weak one. */
+float towerStop(float squat){return mix(.90,.30,squat);}
+
 /**
  * How far above the threshold the field must rise for the cloud to reach height h: the outline of the cell.
  * "squat" is how much lower than wide a cumulus stays, and for a storm cell how weak it is (0..1).
@@ -112,10 +119,8 @@ float cloudOutline(vec4 form,float h,float squat){
   if(form.z>.5){
     // A storm grows out of a wide field of lower clouds. Under the tropopause it spreads into an anvil, a wedge that
     // is thinner the further out it is. A cell too weak for that ends in a dome, or it would stand there as a chimney.
-    float rising=-.70+1.05*min(h,.66)*(1.+.5*squat);
-    // The height where the air stops rising: the tropopause for a strong cell, half way for a weak one.
-    float stop=mix(.90,.30,squat);
-    float above=max(h-stop,0.);
+    float rising=-TOWER_FOOT+towerRise(squat)*min(h,.66);
+    float above=max(h-towerStop(squat),0.);
     float anvil=(1.-squat)*(1.-squat)*4.2*max(min(h,.90)-.68,0.);
     return max(rising-anvil,-ANVIL_SPREAD)+mix(34.,11.,squat)*above*above+2.*above;
   }
@@ -127,8 +132,9 @@ float cloudOutline(vec4 form,float h,float squat){
 
 /** Height of the cloud's top (0..1) where the field stands this far above the threshold. */
 float cloudCrown(vec4 form,float excess,float squat){
+  // The outline of a storm cell read backwards. Any jump in it would show as a dark patch cut out of a lighter base.
+  if(form.z>.5)return min(max(excess+TOWER_FOOT,0.)/towerRise(squat),towerStop(squat)+.17*sqrt(sat(excess)));
   if(excess<=0.)return 0.;
-  if(form.z>.5)return mix(.90,.30,squat)+.17*min(1.,sqrt(excess));
   return mix(min(1.,(sqrt(CLOUD_DOME.x*CLOUD_DOME.x+4.*CLOUD_DOME.y*excess/squat)-CLOUD_DOME.x)/(2.*CLOUD_DOME.y)),.42+.5*min(1.,excess*.7),form.y);
 }
 

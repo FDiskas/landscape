@@ -1,4 +1,5 @@
 import { BLOCK_SIZE } from "../refinement";
+import { DRAFT_VIEW } from "./draftView";
 
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
@@ -39,6 +40,9 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #endif
   return renderOrbitalView(ro,rd,jitter);
 }
+#else
+#ifdef DRAFT
+${DRAFT_VIEW}
 #else
 
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,out float tEnd){
@@ -268,6 +272,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
 }
+#endif
 #endif
 
 /**

@@ -64,4 +64,36 @@ describe("TraceChoice", () => {
     finished.add("planet");
     expect(trace.find(GROUND)).toBeNull();
   });
+
+  test("offers a desktop a draft of the ground while the full shader compiles", () => {
+    const trace = choice(true);
+    finished.add("draft");
+    expect(trace.find(GROUND)).toBeNull();
+    expect(trace.findDraft(GROUND)).toBe("draft");
+  });
+
+  test("has no draft before its shader is there", () => {
+    expect(choice(true).findDraft(GROUND)).toBeNull();
+  });
+
+  test("spares a phone or headset the shader for drafts", () => {
+    const trace = choice(false);
+    finished.add("draft");
+    expect(trace.findDraft(GROUND)).toBeNull();
+    expect(started).toEqual([]);
+  });
+
+  test("has no draft of a view from space, whose own shader is small", () => {
+    const trace = choice(true);
+    finished.add("draft");
+    expect(trace.findDraft(SPACE)).toBeNull();
+    expect(started).toEqual([]);
+  });
+
+  test("shares the draft between all crown models", () => {
+    const trace = choice(true);
+    trace.findDraft(GROUND);
+    trace.findDraft({ ...GROUND, scene: { ...GROUND.scene, crowns: "volume" } });
+    expect(started).toEqual(["draft"]);
+  });
 });

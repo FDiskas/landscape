@@ -13,7 +13,10 @@ export interface StartUpStatusProps {
   readonly readiness: Readiness | null;
 }
 
-/** The ring that VR shows as well: live 3D is on its way, and until then the view cannot follow the mouse. */
+/**
+ * The ring that VR shows as well: live 3D is on its way, and the view cannot follow the mouse yet. Once a simple
+ * picture can, a small label tells that the details still come.
+ */
 export function StartUpStatus({ readiness }: StartUpStatusProps) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -21,16 +24,17 @@ export function StartUpStatus({ readiness }: StartUpStatusProps) {
     return () => clearInterval(timer);
   }, []);
   const percent = Math.floor(startUpProgress(readiness, seconds) * 100);
+  const progress = { role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": percent } as const;
+  if (readiness?.hasDraft) {
+    return (
+      <div className="refine-label draft-label" aria-label="Loading full detail" {...progress}>
+        You can look around. Full detail follows… {percent}%
+      </div>
+    );
+  }
   const ring = { cx: RING_CENTRE, cy: RING_CENTRE, r: RING_RADIUS, pathLength: RING_LENGTH };
   return (
-    <div
-      className="start-up"
-      role="progressbar"
-      aria-label="Preparing live 3D"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={percent}
-    >
+    <div className="start-up" aria-label="Preparing live 3D" {...progress}>
       <div className="start-up-ring">
         <svg viewBox={`0 0 ${VIEW_BOX_SIZE} ${VIEW_BOX_SIZE}`} aria-hidden="true">
           <circle className="start-up-track" {...ring} />
