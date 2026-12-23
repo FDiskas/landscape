@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { FINISH } from "../../shaders/finish";
 import { HANDOVER, TEMPORAL } from "../../shaders/temporal";
 import { traceShaderWithStats } from "../../shaders/trace";
+import { PACK_TILE } from "../../shaders/vr";
 import { translateFragmentShader } from "./translate";
 
 const HEADER = "precision highp float;\nout vec4 frag;\n";
@@ -54,8 +55,15 @@ describe("translateFragmentShader", () => {
     expect(translated("#define FAST\nvoid main(){\n#ifdef FAST\nfrag=vec4(.25);\n#else\nfrag=vec4(.75);\n#endif\n}")).not.toContain("0.75");
   });
 
+  test("spares a view from space the shader of the ground", () => {
+    const planet = translateFragmentShader(traceShaderWithStats("solid", "planet"));
+    expect(planet.code).toContain("fn renderOrbitalView");
+    expect(planet.code).not.toContain("fn traceTerrain");
+    expect(planet.code.length).toBeLessThan(translateFragmentShader(traceShaderWithStats("solid")).code.length / 2);
+  });
+
   test("translates the shaders of the WebGPU engine within its texture limit", () => {
-    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), TEMPORAL, HANDOVER, FINISH].map(translateFragmentShader);
+    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), traceShaderWithStats("solid", "planet"), TEMPORAL, HANDOVER, FINISH, PACK_TILE].map(translateFragmentShader);
     for (const shader of shaders) expect(shader.textures.length).toBeLessThanOrEqual(TEXTURES_PER_STAGE);
   });
 });

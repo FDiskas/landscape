@@ -13,6 +13,8 @@ export interface ScenePosterRequest {
   readonly url: string | null;
   readonly isRefined: boolean;
   readonly isPlaying: boolean;
+  /** Whether the page draws a live view at all. Without one, no picture stays that shows something else. */
+  readonly isLive: boolean;
   readonly refinementStore: RefinementStore;
 }
 
@@ -27,7 +29,7 @@ export interface ScenePosterState {
  * Covers the live view with the finished picture of an unchanged gallery scene until the live view is as good.
  * Once the person moves or changes something, the picture goes as soon as there is a live frame to show instead.
  */
-export function useScenePoster({ url, isRefined, isPlaying, refinementStore }: ScenePosterRequest): ScenePosterState {
+export function useScenePoster({ url, isRefined, isPlaying, isLive, refinementStore }: ScenePosterRequest): ScenePosterState {
   // The opening picture is under way already. Asked for by its other address, it would be loaded twice.
   const [opening] = useState(() => ({ url, address: openingPoster()?.src ?? url }));
   const address = url === opening.url ? opening.address : url;
@@ -40,7 +42,7 @@ export function useScenePoster({ url, isRefined, isPlaying, refinementStore }: S
   if (isWanted && (src !== address || !isCovering)) {
     setSrc(address);
     setIsCovering(true);
-  } else if (!isWanted && isCovering && (isRefined || hasLiveFrame)) {
+  } else if (!isWanted && isCovering && (isRefined || hasLiveFrame || !isLive)) {
     setIsCovering(false);
   }
 

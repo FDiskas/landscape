@@ -75,6 +75,16 @@ describe("Refinement", () => {
     expect(refinement.cornerLods(PATCH_AHEAD)[0]).toBeCloseTo(3.5);
   });
 
+  test("hands no tile out twice, however late the tiles finish", () => {
+    const refinement = new Refinement(stagesFor("mobile"));
+    const tiles = CUBE_FACES.map(() => refinement.next(AHEAD)!);
+    expect(new Set(tiles.map(({ face }) => face)).size).toBe(CUBE_FACES.length);
+    expect(refinement.next(AHEAD)?.stage.faceSize).toBe(128);
+    expect(refinement.coverage).toBe(0);
+    for (const tile of tiles) refinement.complete(tile);
+    expect(refinement.finishedStages).toBe(1);
+  });
+
   test("never needs a tile larger than the largest", () => {
     const tiles = lookEverywhere(new Refinement(stagesFor("desktop")));
     expect(Math.max(...tiles.map(({ edge }) => edge))).toBe(LARGEST_TILE);

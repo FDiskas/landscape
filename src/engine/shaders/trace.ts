@@ -1,4 +1,5 @@
 import type { CrownModel } from "../catalog";
+import type { TraceScope } from "../traceChoice";
 import { ACCUMULATION_CODEC, COMMON, CUBIC_SAMPLE } from "./common";
 import { EARTH_MAP } from "./earthMap";
 import { UNIFORMS } from "./trace/uniforms";
@@ -77,8 +78,9 @@ const TRACE = [
   FRAME,
 ].join("");
 
-/** The camera pass for a crown model. Each model is its own program, so neither pays for the other. */
-export function traceShader(crowns: CrownModel): string {
+/** The camera pass for a crown model and a kind of view. Each is its own program, so none pays for the others. */
+export function traceShader(crowns: CrownModel, scope: TraceScope = "everything"): string {
+  if (scope === "planet") return `#define PLANET_ONLY\n${TRACE}`;
   return (crowns === "volume" ? "#define FOLIAGE_VOLUME\n" : "") + TRACE;
 }
 
@@ -86,11 +88,11 @@ export function traceShader(crowns: CrownModel): string {
  * The camera pass that also keeps statistics per pixel in a second output, so that it can leave pixels alone
  * once their average has settled.
  */
-export function traceShaderWithStats(crowns: CrownModel): string {
-  return `#define SAMPLE_STATS\n#define VIEW_DISTANCE\n${traceShader(crowns)}`;
+export function traceShaderWithStats(crowns: CrownModel, scope?: TraceScope): string {
+  return `#define SAMPLE_STATS\n#define VIEW_DISTANCE\n${traceShader(crowns, scope)}`;
 }
 
 /** The camera pass for one face of the panorama that VR shows: one sample and its distance, blended by the GPU. */
-export function panoramaShader(crowns: CrownModel): string {
-  return `#define PANORAMA\n#define VIEW_DISTANCE\n${traceShader(crowns)}`;
+export function panoramaShader(crowns: CrownModel, scope?: TraceScope): string {
+  return `#define PANORAMA\n#define VIEW_DISTANCE\n${traceShader(crowns, scope)}`;
 }

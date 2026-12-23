@@ -124,6 +124,73 @@ button {
   visibility: hidden;
 }
 
+/* A headset takes so long that the work must show. */
+.app[data-headset="true"][data-poster="true"] .status.start-up {
+  top: 92px;
+  visibility: visible;
+}
+
+.live-start {
+  position: absolute;
+  bottom: 148px;
+  left: 50%;
+  z-index: 24;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  width: min(460px, calc(100vw - 32px));
+  padding: 18px 22px;
+  transform: translateX(-50%);
+  border-radius: 24px;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.live-start.centred {
+  bottom: 50%;
+  transform: translate(-50%, 50%);
+}
+
+.live-start p {
+  margin: 0;
+  font-size: 15px;
+}
+
+.live-start small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.live-start-actions {
+  display: flex;
+  gap: 12px;
+}
+
+.live-start-actions button {
+  min-height: 52px;
+  padding: 0 22px;
+  font-size: 16px;
+}
+
+.live-start-vr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 16px;
+  background: var(--accent);
+  color: var(--active-text);
+  font-weight: 600;
+}
+
+.live-start-vr svg {
+  width: 20px;
+  height: 20px;
+}
+
+.ui-hidden .live-start {
+  visibility: hidden;
+}
+
 /* Birds are drawn over the rendered view, so they fly while the landscape refines. */
 .birds {
   position: absolute;

@@ -40,6 +40,10 @@ class NightRenderer extends SceneRenderer<string> {
     super({} as EarthDem);
   }
 
+  protected startUpSteps(): readonly (() => boolean)[] {
+    return [];
+  }
+
   override basis(): CameraBasis {
     return { tanHalfFov: 1 } as CameraBasis;
   }

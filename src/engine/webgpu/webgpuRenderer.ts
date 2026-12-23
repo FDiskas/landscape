@@ -1,5 +1,4 @@
 import { detectDeviceClass, isHeadsetBrowser, readDebugFlags, type DeviceClass, type GpuCapabilities } from "../capabilities";
-import type { CrownModel } from "../catalog";
 import type { EarthDem } from "../earthDem";
 import { showsPatch, type Frame } from "../frame";
 import {
@@ -14,14 +13,15 @@ import {
   tileFinishUniforms,
 } from "../frameUniforms";
 import { GpuAllocationError } from "../gl";
-import type { AccumulateOptions, GpuFence, LandscapeRenderer, PresentMode, StreamingSupport, TileResolveSpec } from "../landscapeRenderer";
+import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, PresentMode, StreamingSupport, TileResolveSpec } from "../landscapeRenderer";
 import { SceneRenderer } from "../sceneRenderer";
 import type { ResolvedScene } from "../settings";
 import { BLUE_NOISE_BASE64, BLUE_NOISE_SIZE } from "../shaders/blueNoiseTable";
 import { FINISH } from "../shaders/finish";
 import { traceShaderWithStats } from "../shaders/trace";
 import { StarMapLoader } from "../starMap";
-import { earthTextureRows, regionMapSize, RegionRelief } from "../regionRelief";
+import { earthTextureRows, needsRegionMap, regionMapSize, RegionRelief } from "../regionRelief";
+import { isPlanetView, TraceChoice } from "../traceChoice";
 import { TerrainBake } from "../terrainBake";
 import { TREE_ATLAS_TILES, treeAtlasDimensions, type TreeAtlasDimensions } from "../treeAtlas";
 import { createBakePasses, type BakePasses } from "./bakePasses";
@@ -32,8 +32,9 @@ import { GpuRegionTextures } from "./gpuRegionTextures";
 import { GpuStarCubes } from "./gpuStarCubes";
 import { GpuTerrainTextures } from "./gpuTerrain";
 import { GpuTexture } from "./gpuTexture";
+import { GpuVrRendering } from "./gpuVrRendering";
 import { ImageCopier } from "./imageCopier";
-import { planView } from "../planView";
+import { planView, type PlanView } from "../planView";
 import { LiveView } from "./liveView";
 import { readTexture } from "./readback";
 import { GpuCloudShadow, GpuTreeGrid, GpuWavePatch } from "./scenePatches";
@@ -41,6 +42,13 @@ import { VolumeBake } from "./volumeBake";
 
 const NOISE_SIZE = 128;
 const STARTUP_SLICES: Readonly<Record<DeviceClass, number>> = { desktop: 32, mobile: 8 };
+
+interface SceneRequest {
+  readonly image: ImageTarget;
+  readonly options: AccumulateOptions;
+  /** The directions that the rays take, seen from above; null for all of them. */
+  readonly view: PlanView | null;
+}
 
 /** A fence that flips once the GPU has finished everything submitted before it. */
 interface SubmittedWork {
@@ -81,7 +89,7 @@ function uploadEarthDem(gpu: GpuDevice, dem: EarthDem, rows: number): GpuTexture
 export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements LandscapeRenderer {
   readonly backend = "webgpu";
   readonly streaming: StreamingSupport = { afterWork: () => this.gpu.device.queue.onSubmittedWorkDone().then(undefined, () => undefined) };
-  readonly vr = null;
+  readonly vr: GpuVrRendering;
   readonly capabilities: GpuCapabilities;
   onStarMapReady: (() => void) | null = null;
   protected readonly terrain: TerrainBake;
@@ -90,8 +98,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   private readonly passes: BakePasses;
   private readonly finish: FullscreenPass;
   private readonly liveView: LiveView;
-  /** Camera pass per crown model, built the first time a scene asks for it. */
-  private readonly tracePasses = new Map<CrownModel, FullscreenPass>();
+  private readonly trace: TraceChoice<FullscreenPass>;
   private readonly terrainTextures: GpuTerrainTextures;
   private readonly noise: GpuTexture;
   private readonly noiseBake: VolumeBake;
@@ -130,6 +137,16 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       deviceClass,
       simulateStillMemoryFailure: flags.simulateStillMemoryFailure,
     };
+    this.trace = new TraceChoice({
+      build: (scope, crowns) =>
+        new FullscreenPass(gpu, {
+          label: `Trace (${scope})`,
+          glsl: traceShaderWithStats(crowns, scope),
+          formats: [ACCUMULATION_FORMAT, STATS_FORMAT],
+        }),
+      isReady: (pass) => pass.isReady,
+      compilesAhead: this.compilesAhead,
+    });
     this.copier = new ImageCopier(gpu);
     this.passes = createBakePasses(gpu);
     this.finish = new FullscreenPass(gpu, { label: "Finish", glsl: FINISH, formats: [DISPLAY_FORMAT] });
@@ -193,6 +210,18 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       onReady: () => this.onStarMapReady?.(),
     });
 
+    this.vr = new GpuVrRendering({
+      gpu,
+      deviceClass,
+      fences: this,
+      scene: {
+        isReady: (frame) => this.isReady(frame),
+        eye: (frame) => this.basis(frame).eye,
+        findTrace: (frame) => this.trace.find(frame),
+        inputs: (frame, image, options) => this.sceneInputs(frame, { image, options, view: null }),
+      },
+    });
+
     const context = this.canvasContext;
     this.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device: gpu.device, format: this.canvasFormat, alphaMode: "opaque" });
@@ -223,6 +252,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.vr.dispose();
     this.terrain.dispose();
     this.starMap.dispose();
     this.region.dispose();
@@ -234,35 +264,23 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     this.gpu.dispose();
   }
 
-  isReady(scene: ResolvedScene): boolean {
+  protected startUpSteps(frame: Frame): readonly (() => boolean)[] {
     this.gpu.throwIfFailed();
-    const trace = this.trace(scene.crowns);
+    const { noise, tree, terrain, ...ground } = this.passes;
+    const isReady = (pass: { readonly isReady: boolean }) => () => pass.isReady;
     const slices = STARTUP_SLICES[this.capabilities.deviceClass];
-    if (!this.noiseBake.isReady) {
-      this.noiseBake.step(slices);
-      return false;
+    const always = [isReady(noise), () => this.noiseBake.step(slices), isReady(this.finish), isReady(this.starCubes), isReady(this.liveView)];
+    const canTrace = () => this.trace.find(frame) !== null;
+    if (isPlanetView(frame) && !this.compilesAhead) {
+      return [...always, ...(needsRegionMap(frame.camera.altitude) ? [isReady(terrain)] : []), canTrace];
     }
-    if (!this.treeBake.isReady) {
-      this.treeBake.step(slices);
-      return false;
-    }
-    return this.canPrepare && trace.isReady && this.finish.isReady && this.starCubes.isReady && this.liveView.isReady;
+    // The largest shader comes last where they compile one by one, so that the land can be made meanwhile.
+    const trees = () => this.noiseBake.isReady && this.treeBake.step(slices);
+    return [...always, isReady(terrain), ...Object.values(ground).map(isReady), isReady(tree), trees, canTrace];
   }
 
   get canPrepare(): boolean {
     return Object.values(this.passes).every((pass) => pass.isReady);
-  }
-
-  private trace(crowns: CrownModel): FullscreenPass {
-    const built = this.tracePasses.get(crowns);
-    if (built) return built;
-    const pass = new FullscreenPass(this.gpu, {
-      label: crowns === "volume" ? "Trace (volume crowns)" : "Trace",
-      glsl: traceShaderWithStats(crowns),
-      formats: [ACCUMULATION_FORMAT, STATS_FORMAT],
-    });
-    this.tracePasses.set(crowns, pass);
-    return pass;
   }
 
   prepare(scene: ResolvedScene, purpose?: "preview"): boolean {
@@ -306,9 +324,12 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       throw new Error("Terrain bake is still in progress");
     }
     const { samples } = target;
-    const scene = this.sceneInputs(frame, target, options);
+    const trace = this.trace.find(frame);
+    if (!trace) throw new Error("The camera shader is still compiling");
+    const [width, height] = options.fullResolution ?? [target.width, target.height];
+    const scene = this.sceneInputs(frame, { image: target, options, view: planView(this.basis(frame), width / height) });
     this.gpu.submit((encoder) => {
-      this.trace(frame.scene.crowns).draw(
+      trace.draw(
         encoder,
         {
           uniforms: {
@@ -326,7 +347,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   }
 
   /** Brings the patches around the camera up to date and gathers everything the camera pass reads. */
-  private sceneInputs(frame: Frame, target: GpuImageTarget, options: AccumulateOptions): PassInputs {
+  private sceneInputs(frame: Frame, { image, options, view }: SceneRequest): PassInputs {
     const environment: PassInputs = {
       uniforms: {
         ...environmentUniforms(frame, this.terrain.peakHeight),
@@ -335,12 +356,10 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       textures: { ...this.terrainTextures.inputs, noiseTex: this.noise, earthDemTex: this.earthDemTexture },
     };
     const waterDetail = this.waterDetailFor(options);
-    const [width, height] = options.fullResolution ?? [target.width, target.height];
-    const basis = this.basis(frame);
-    const waves = this.waves.prepare(frame, environment, { detail: waterDetail, view: planView(basis, width / height) });
+    const waves = this.waves.prepare(frame, environment, { detail: waterDetail, view });
     const trees = this.treeGrid.prepare(frame, environment, this.terrain.peakHeight > frame.scene.waterLevel);
     const shade = this.cloudShadow.prepare(frame, environment);
-    const stars = this.starsFor(target, frame, options);
+    const stars = this.starsFor(image, frame, options);
     const { tileWidth, tileHeight, tileDepth } = this.treeTiles;
     return {
       uniforms: {
@@ -348,9 +367,9 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
         ...waves.uniforms,
         ...trees.uniforms,
         ...starUniforms(frame, stars),
-        ...sampleSequenceUniforms(options.live ? this.liveView.frameNumber : target.samples),
-        ...cameraUniforms(basis, frame.camera.altitude),
-        ...imageUniforms(target, options),
+        ...sampleSequenceUniforms(options.live ? this.liveView.frameNumber : image.samples),
+        ...cameraUniforms(this.basis(frame), frame.camera.altitude),
+        ...imageUniforms(image, options),
         treeTileSize: [tileWidth, tileHeight, tileDepth],
         waterDetail,
         quality: options.quality,

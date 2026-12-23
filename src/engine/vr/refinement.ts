@@ -80,6 +80,8 @@ const angleBetween = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.max(-1, do
 export class Refinement {
   /** Finished stages of each mesh patch. */
   private readonly finished: number[] = MESH_PATCHES.map(() => 0);
+  /** Stages of each patch that were handed out to be traced. Tiles may finish some frames later. */
+  private readonly handedOut: number[] = MESH_PATCHES.map(() => 0);
   /** Patches around each corner of the mesh; corners on an edge of the cube belong to several faces. */
   private readonly patchesAtCorner: number[][] = [];
   private readonly cornersOfPatch: number[][] = [];
@@ -120,29 +122,37 @@ export class Refinement {
     return seen.reduce((sum, stages) => sum + stages, 0) / (seen.length * this.stages.length);
   }
 
-  /** The coarsest unfinished tile near the gaze; null when its first `mostStages` stages are finished. */
+  /** Hands out the coarsest tile near the gaze that nobody traces yet; null when its first `mostStages` stages are. */
   next(gaze: Vec3, mostStages = Number.POSITIVE_INFINITY): RefinementTile | null {
     let best: number | null = null;
     let lowestCost = Number.POSITIVE_INFINITY;
     MESH_PATCHES.forEach(({ direction }, patch) => {
-      const finished = this.finished[patch]!;
-      const stage = this.stages[finished];
-      if (!stage || finished >= mostStages || (stage.faceSize > EVERYWHERE_FACE_SIZE && !this.isSeen(patch, gaze))) return;
-      const priority = finished === 0 ? BEFORE_ALL_ELSE : finished * ANGLE_PER_STAGE;
+      const stages = this.handedOut[patch]!;
+      const stage = this.stages[stages];
+      if (!stage || stages >= mostStages || (stage.faceSize > EVERYWHERE_FACE_SIZE && !this.isSeen(patch, gaze))) return;
+      const priority = stages === 0 ? BEFORE_ALL_ELSE : stages * ANGLE_PER_STAGE;
       const cost = priority + angleBetween(direction, gaze);
       if (cost >= lowestCost) return;
       lowestCost = cost;
       best = patch;
     });
-    return best === null ? null : this.tileAround(best);
+    if (best === null) return null;
+    const tile = this.tileAround(best);
+    this.countStage(tile, this.handedOut);
+    return tile;
   }
 
-  complete({ stage, face, edge, origin }: RefinementTile): void {
+  /** The tile can be seen now. Tiles must finish in the order in which they were handed out. */
+  complete(tile: RefinementTile): void {
+    this.countStage(tile, this.finished);
+  }
+
+  private countStage({ stage, face, edge, origin }: RefinementTile, stagesOfPatches: number[]): void {
     const patchEdge = stage.faceSize / PATCHES_PER_SIDE;
     MESH_PATCHES.forEach((patch, index) => {
       const [x, y] = [patch.column * patchEdge, patch.row * patchEdge];
       const isInside = patch.face === face && x >= origin[0] && x < origin[0] + edge && y >= origin[1] && y < origin[1] + edge;
-      if (isInside) this.finished[index]! += 1;
+      if (isInside) stagesOfPatches[index]! += 1;
     });
   }
 
@@ -170,7 +180,7 @@ export class Refinement {
   }
 
   private tileAround(patch: number): RefinementTile {
-    const stage = this.stages[this.finished[patch]!]!;
+    const stage = this.stages[this.handedOut[patch]!]!;
     const { face, column, row } = MESH_PATCHES[patch]!;
     const patchEdge = stage.faceSize / PATCHES_PER_SIDE;
     const edge = Math.max(SMALLEST_TILE, patchEdge);

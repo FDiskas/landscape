@@ -15,7 +15,8 @@ export interface QualityMenuProps {
   readonly rendererInfo: RendererInfo;
   readonly onToggle: () => void;
   readonly onSelect: (choice: PreviewTierChoice) => void;
-  readonly backendChoice: BackendChoice;
+  /** Null where only one renderer works well. */
+  readonly backendChoice: BackendChoice | null;
   readonly onSelectBackend: (choice: BackendChoice) => void;
 }
 
@@ -76,9 +77,13 @@ export const QualityMenu = memo(function QualityMenu(props: QualityMenuProps) {
             Changes preview speed and detail only. Same place, light, weather and composition.
           </p>
           <ChoiceRow label="Preview quality tier" options={PREVIEW_TIER_OPTIONS} value={choice} onSelect={onSelect} />
-          <h3 className="quality-title quality-subtitle">Renderer</h3>
-          <p className="picker-note">Starts the view again. VR needs WebGL.</p>
-          <ChoiceRow label="Renderer" options={BACKEND_OPTIONS} value={backendChoice} onSelect={onSelectBackend} />
+          {backendChoice && (
+            <>
+              <h3 className="quality-title quality-subtitle">Renderer</h3>
+              <p className="picker-note">Starts the view again.</p>
+              <ChoiceRow label="Renderer" options={BACKEND_OPTIONS} value={backendChoice} onSelect={onSelectBackend} />
+            </>
+          )}
           <dl className="quality-meta">
             <div className="quality-meta-row">
               <dt className="quality-meta-label">In use</dt>

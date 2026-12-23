@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { EarthDem } from "./earthDem";
 import { GpuContextLostError, WebGpuFailureError } from "./gl";
-import { addressWithBackend, BACKEND_OPTIONS, backendChoiceIn, backendForPage, RendererChoice, requestedBackend } from "./rendererChoice";
+import { addressWithBackend, BACKEND_OPTIONS, backendChoiceIn, RendererChoice, requestedBackend } from "./rendererChoice";
 
 describe("requestedBackend", () => {
   test("reads the renderer named in the page address", () => {
@@ -45,18 +46,11 @@ describe("RendererChoice", () => {
     choice.recordWebGpuFailure(new WebGpuFailureError("shader"));
     expect(choice.preferred).toBe("webgl2");
   });
-});
 
-describe("backendForPage", () => {
-  test("starts with WebGL 2 where a headset can open the page", () => {
-    expect(backendForPage("", true)).toBe("webgl2");
-  });
-
-  test("lets the address win over the headset", () => {
-    expect(backendForPage("?renderer=webgpu", true)).toBe("webgpu");
-  });
-
-  test("leaves the choice open without a headset", () => {
-    expect(backendForPage("", false)).toBeNull();
+  test("never settles for WebGL in a headset, whatever the address says", async () => {
+    const choice = new RendererChoice("webgl2", false);
+    expect(choice.preferred).toBe("webgpu");
+    choice.recordWebGpuFailure(new WebGpuFailureError("shader"));
+    expect(choice.create({} as HTMLCanvasElement, {} as EarthDem)).rejects.toThrow("needs WebGPU");
   });
 });

@@ -4,11 +4,11 @@ import type { CameraState } from "../engine/camera";
 import { GpuCapabilityError } from "../engine/capabilities";
 import { loadEarthDem, type EarthDem } from "../engine/earthDem";
 import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
+import type { Readiness } from "../engine/landscapeRenderer";
 import type { SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
-import { addressWithBackend, backendChoiceIn, backendForPage, RendererChoice, type BackendChoice } from "../engine/rendererChoice";
+import { addressWithBackend, avoidsWebGl, backendChoiceIn, requestedBackend, RendererChoice, type BackendChoice } from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
-import { prefersVrRenderer } from "./vrSupport";
 
 export interface ViewportHandlers {
   readonly onSunDrag: (angles: SunAngles) => void;
@@ -44,21 +44,31 @@ export interface ViewportHandle {
   /** True only while the current main 3D view has finished refining. */
   readonly mainRefined: boolean;
   readonly baking: boolean;
+  /** What the first picture still waits for; null once it can be drawn, and before the renderer starts. */
+  readonly startUp: Readiness | null;
 }
 
 const MAX_CONTEXT_REMOUNTS = 2;
 
+export interface ViewportRequest {
+  readonly canvasRef: RefObject<HTMLCanvasElement | null>;
+  readonly view: ViewState;
+  /** False keeps the graphics chip idle: nothing is loaded, compiled or drawn. */
+  readonly isWanted: boolean;
+}
+
 /** Loads the bundled Earth DEM, creates the renderer for a canvas, manages quality tiers and context recovery. */
-export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view: ViewState, handlers: ViewportHandlers): ViewportHandle {
+export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, handlers: ViewportHandlers): ViewportHandle {
   const [controller, setController] = useState<ViewportController | null>(null);
   const [earthDem, setEarthDem] = useState<EarthDem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fatalWebGlError, setFatalWebGlError] = useState(false);
   const [baking, setBaking] = useState(false);
+  const [startUp, setStartUp] = useState<Readiness | null>(null);
   const [mainRefined, setMainRefined] = useState(false);
   const [quality, setQuality] = useState<QualitySnapshot | null>(null);
   const [remounts, setRemounts] = useState(0);
-  const [backendChoice, setBackendChoiceState] = useState(() => backendChoiceIn(location.search));
+  const [backendChoice, setBackendChoiceState] = useState(() => (avoidsWebGl() ? "auto" : backendChoiceIn(location.search)));
   // A canvas keeps its graphics interface for life.
   const canvasKey = `${backendChoice}-${remounts}`;
   const demRef = useRef<EarthDem | null>(null);
@@ -104,14 +114,14 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !isWanted) return;
     let cancelled = false;
     let created: ViewportController | null = null;
     const demPromise = demRef.current ? Promise.resolve(demRef.current) : loadEarthDem(earthDemUrl);
-    Promise.all([demPromise, prefersVrRenderer()])
-      .then(async ([dem, hasHeadset]) => {
+    demPromise
+      .then(async (dem) => {
         if (cancelled) return;
-        const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(backendForPage(location.search, hasHeadset)));
+        const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(requestedBackend(location.search), !avoidsWebGl()));
         demRef.current = dem;
         setEarthDem(dem);
         const renderer = await rendererChoice.create(canvas, dem);
@@ -131,6 +141,7 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
           onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
           onWeatherPlaced: (settings) => handlersRef.current.onWeatherPlaced(settings),
           onQualityChange: setQuality,
+          onStartUp: setStartUp,
           onConverge: (samples, total) => {
             const previous = refinementRef.current;
             if (previous && previous.samples === samples && previous.total === total) return;
@@ -169,7 +180,7 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
       cancelled = true;
       created?.dispose();
     };
-  }, [canvasRef, canvasKey]);
+  }, [canvasRef, canvasKey, isWanted]);
 
   return {
     controller,
@@ -184,5 +195,6 @@ export function useViewport(canvasRef: RefObject<HTMLCanvasElement | null>, view
     refinementStore,
     mainRefined,
     baking,
+    startUp,
   };
 }

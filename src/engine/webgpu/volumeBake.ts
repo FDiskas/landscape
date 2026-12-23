@@ -26,9 +26,11 @@ export class VolumeBake {
     return this.nextSlice >= this.job.depth;
   }
 
-  step(sliceBudget: number): void {
+  /** True once the whole volume is there. */
+  step(sliceBudget: number): boolean {
     const { volume, depth, pass, uniforms } = this.job;
-    if (this.isReady || !pass.isReady) return;
+    if (this.isReady) return true;
+    if (!pass.isReady) return false;
     const end = Math.min(depth, this.nextSlice + sliceBudget);
     this.gpu.submit((encoder) => {
       const view = volume.volumeLevelView(0);
@@ -38,5 +40,6 @@ export class VolumeBake {
       if (end >= depth && volume.mipLevelCount > 1) this.copier.buildVolumeMipmaps(encoder, volume);
     });
     this.nextSlice = end;
+    return this.isReady;
   }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { GpuFences } from "../landscapeRenderer";
 import type { Panorama } from "./panorama";
 import { PanoramaPainter } from "./panoramaPainter";
 
@@ -17,15 +18,14 @@ interface Headset {
 /** Paints for 20 seconds in a made-up headset; returns the rays and the frames that the rays made late. */
 function paintIn({ capacity, usualMs = DISPLAY_MS, noticeFrames = 2 }: Headset): { rays: number; lateFrames: number } {
   let [frame, doneAt, sent, rays, lateFrames] = [0, 0, 0, 0, 0];
-  const gl = {
-    SIGNALED: 1,
-    fenceSync: () => {
+  const fences: GpuFences = {
+    createFence: () => {
       doneAt = frame + noticeFrames;
       return {};
     },
-    getSyncParameter: () => (frame >= doneAt ? 1 : 0),
-    deleteSync: () => undefined,
-  } as unknown as WebGL2RenderingContext;
+    isFenceDone: () => frame >= doneAt,
+    deleteFence: () => undefined,
+  };
   const panorama = {
     canBeShown: true,
     fade: () => undefined,
@@ -35,7 +35,7 @@ function paintIn({ capacity, usualMs = DISPLAY_MS, noticeFrames = 2 }: Headset):
       return count;
     },
   } as unknown as Panorama;
-  const painter = new PanoramaPainter(gl, panorama);
+  const painter = new PanoramaPainter(fences, panorama);
   for (; frame < FRAMES; frame++) {
     const isLate = sent > capacity;
     if (isLate) lateFrames += 1;

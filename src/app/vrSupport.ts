@@ -1,8 +1,5 @@
 export type VrSupport = { readonly available: true } | { readonly available: false; readonly reason: string };
 
-/** A browser that takes longer than this to look for a headset must not hold up the first picture. */
-const DETECTION_LIMIT_MS = 1500;
-
 const unavailable = (reason: string): VrSupport => ({ available: false, reason });
 
 /** Whether this browser can start an immersive session here, or why it cannot, in words for the person using it. */
@@ -23,10 +20,4 @@ let detection: Promise<VrSupport> | null = null;
 export function detectVrSupport(): Promise<VrSupport> {
   detection ??= findVrSupport({ isSecure: isSecureContext, xr: navigator.xr });
   return detection;
-}
-
-/** Whether the page should start with the renderer that can draw for a headset. */
-export async function prefersVrRenderer(): Promise<boolean> {
-  const tooSlow = new Promise<VrSupport>((resolve) => setTimeout(() => resolve(unavailable("")), DETECTION_LIMIT_MS));
-  return (await Promise.race([detectVrSupport(), tooSlow])).available;
 }

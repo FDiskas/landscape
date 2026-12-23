@@ -2,6 +2,8 @@ type UniformValue = number | readonly number[];
 export type UniformValues = Readonly<Record<string, UniformValue>>;
 
 export interface ShaderProgram {
+  /** Starts to compile it. Asking whether it is ready, or using it, does so as well. */
+  start(): void;
   /** True once the program has linked. Never waits for the link; throws if it failed. */
   isReady(): boolean;
   /** Waits for the link if it is still running, then binds the program with these values. */
@@ -74,7 +76,7 @@ function activeUniforms(gl: WebGL2RenderingContext, program: WebGLProgram): Unif
   return uniforms;
 }
 
-/** Compiles a program that shades every pixel of its target. */
+/** A program that shades every pixel of its target. */
 export function createProgram(gl: WebGL2RenderingContext, fragmentSource: string, name: string): ShaderProgram {
   return linkProgram(gl, { vertex: FULLSCREEN_VERTEX, fragment: GLSL_HEADER + fragmentSource }, name);
 }
@@ -84,10 +86,31 @@ export interface ShaderSources {
   readonly fragment: string;
 }
 
-/** Compiles a program that draws a mesh with its own vertex shader. */
+/** A program that draws a mesh with its own vertex shader. */
 export function createMeshProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSources, name: string): ShaderProgram {
   return linkProgram(gl, { vertex: GLSL_HEADER + vertex, fragment: GLSL_HEADER + fragment }, name);
 }
+
+/** Compiled only when somebody asks for it: a headset's browser hangs while it works on shaders that nothing needs. */
+function linkProgram(gl: WebGL2RenderingContext, sources: ShaderSources, name: string): ShaderProgram {
+  let started: StartedProgram | null = null;
+  let isDisposed = false;
+  const program = (): StartedProgram => {
+    if (isDisposed) throw new Error(`${name} program: used after it was freed`);
+    return (started ??= startProgram(gl, sources, name));
+  };
+  return {
+    start: () => void program(),
+    isReady: () => program().isReady(),
+    use: (values) => program().use(values),
+    dispose() {
+      isDisposed = true;
+      started?.dispose();
+    },
+  };
+}
+
+type StartedProgram = Omit<ShaderProgram, "start">;
 
 /**
  * Compiles and links in the background. With KHR_parallel_shader_compile
@@ -96,7 +119,7 @@ export function createMeshProgram(gl: WebGL2RenderingContext, { vertex, fragment
  * Every active uniform must be present in the values passed to `use`, so a
  * missing input fails loudly.
  */
-function linkProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSources, name: string): ShaderProgram {
+function startProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSources, name: string): StartedProgram {
   const parallel = gl.getExtension("KHR_parallel_shader_compile");
   const program = gl.createProgram();
   const shaders = [

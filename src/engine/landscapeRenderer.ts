@@ -2,7 +2,6 @@ import type { CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import type { Frame, Quality, Region } from "./frame";
 import type { ResolvedScene } from "./settings";
-import type { BakeOptions } from "./vr/panoramaBaker";
 import type { VrPicture } from "./vr/vrPicture";
 
 export type RenderBackend = "webgpu" | "webgl2";
@@ -16,6 +15,12 @@ export interface ImageTarget {
 
 /** Marks a point in the GPU's queue; opaque to callers. */
 export type GpuFence = object;
+
+export interface GpuFences {
+  createFence(): GpuFence | null;
+  isFenceDone(fence: GpuFence): boolean;
+  deleteFence(fence: GpuFence): void;
+}
 
 export interface AccumulateOptions {
   readonly quality: Quality;
@@ -49,18 +54,22 @@ export interface StreamingSupport {
 }
 
 export interface VrRendering {
-  /** The context a headset session draws with. */
+  /** The context a headset session draws with. It may differ from the one that draws the page. */
   readonly gl: WebGL2RenderingContext;
   /** Builds the shaders VR needs in the background; true once a panorama can be traced. */
-  isReady(scene: ResolvedScene): boolean;
+  isReady(frame: Frame): boolean;
   /** Starts a picture of this view that gets sharper in at most this many stages. The view's terrain must be baked. */
   paint(frame: Frame, mostStages: number): VrPicture;
-  /** Traces this view in full quality into a file for `BakedPicture`. That takes a computer's GPU about a minute. */
-  bake(frame: Frame, options?: BakeOptions): Promise<Blob>;
+}
+
+/** How far a renderer has come with what a frame needs before it can be drawn. */
+export interface Readiness {
+  readonly done: number;
+  readonly total: number;
 }
 
 /** What the viewport needs from a graphics backend. Implemented once for WebGL 2 and once for WebGPU. */
-export interface LandscapeRenderer {
+export interface LandscapeRenderer extends GpuFences {
   readonly backend: RenderBackend;
   readonly capabilities: GpuCapabilities;
   readonly isContextLost: boolean;
@@ -74,7 +83,9 @@ export interface LandscapeRenderer {
   /** Called when the backend stops by itself while the view may be idle. */
   onContextLost: (() => void) | null;
 
-  isReady(scene: ResolvedScene): boolean;
+  /** Works a little on the shaders and volumes that this frame needs, and tells how many are done. */
+  startUp(frame: Frame): Readiness;
+  isReady(frame: Frame): boolean;
   /** Whether `prepare` can work already; terrain needs fewer shaders than a picture. */
   readonly canPrepare: boolean;
   hasTerrain(scene: ResolvedScene): boolean;
@@ -105,8 +116,5 @@ export interface LandscapeRenderer {
   releaseStillStarMap(): void;
   releaseTransientCaches(): void;
 
-  createFence(): GpuFence | null;
-  isFenceDone(fence: GpuFence): boolean;
-  deleteFence(fence: GpuFence): void;
   dispose(): void;
 }
