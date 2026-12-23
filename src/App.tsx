@@ -1,39 +1,60 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { GALLERY } from "./app/gallery";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { GALLERY, galleryCamera } from "./app/gallery";
+import { isShortcutBlocked } from "./app/inputGuards";
+import { fallbackPosterUrl } from "./app/previewKey";
 import { useBirds } from "./app/useBirds";
+import { usePrerenderHook } from "./app/usePrerenderHook";
 import { useSavedView } from "./app/useSavedView";
 import { useShare } from "./app/useShare";
-import { useThumbnails } from "./app/useThumbnails";
-import { useViewport } from "./app/useViewport";
+import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
+import { useViewport, type RefinementStore } from "./app/useViewport";
+import { useVr } from "./app/useVr";
 import { useWallpaperExport } from "./app/useWallpaperExport";
 import { readViewState, type ViewState } from "./app/urlState";
 import { useViewHistory } from "./app/useViewHistory";
 import type { InteractionMode } from "./app/viewport";
-import { defaultCamera, type CameraState } from "./engine/camera";
-import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS } from "./engine/catalog";
-import { defaultSettings, randomSeed, withLighting, type AdjustableKey, type SceneSettings } from "./engine/settings";
-import { AdjustPanel } from "./ui/AdjustPanel";
-import { ExportPanel } from "./ui/ExportPanel";
-import { DiceIcon, SlidersIcon } from "./ui/icons";
+import { defaultCamera, frameEarthTarget, landscapeCamera, type CameraState } from "./engine/camera";
+import { isHeadsetBrowser } from "./engine/capabilities";
+import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS, type LandscapeId, type LightingId } from "./engine/catalog";
+import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMode } from "./engine/cloudLayers";
+import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
+import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
+import { describeRendererInfo, type PreviewTierChoice } from "./engine/qualityTier";
+import type { BackendChoice } from "./engine/rendererChoice";
+import {
+  DEFAULT_EARTH_LOCATION,
+  defaultSettings,
+  randomSeed,
+  resolveScene,
+  withLandscape,
+  withLighting,
+  type AdjustableKey,
+  type SceneSettings,
+} from "./engine/settings";
+import { seasonDeclination } from "./engine/waterModel";
+import type { WaterChange } from "./ui/WaterEditor";
+import { CoordinateField } from "./ui/CoordinateField";
+import { CloseIcon, DiceIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
-import { ShareDialog } from "./ui/ShareDialog";
 import { TopBar } from "./ui/TopBar";
+import { VrNotice } from "./ui/VrNotice";
 import "./index.css";
 
-type Panel = "landscape" | "lighting" | "adjust" | "export" | "gallery" | null;
+const AdjustPanel = lazy(() => import("./ui/AdjustPanel").then((m) => ({ default: m.AdjustPanel })));
+const ExportPanel = lazy(() => import("./ui/ExportPanel").then((m) => ({ default: m.ExportPanel })));
+const ShareDialog = lazy(() => import("./ui/ShareDialog").then((m) => ({ default: m.ShareDialog })));
+
+type Panel = "landscape" | "lighting" | "adjust" | "export" | "gallery" | "quality" | null;
 
 const LANDSCAPE_OPTIONS = LANDSCAPE_IDS.map((id) => ({ id, name: LANDSCAPES[id].name, caption: LANDSCAPES[id].caption }));
 const LIGHTING_OPTIONS = LIGHTING_IDS.map((id) => ({ id, name: LIGHTING[id].name }));
+const ORBITAL_ALTITUDE_KM = 28;
 
 /** A shared link or a reload keeps its view; a first visit opens the first gallery item. */
 function readOpeningView(hash: string): ViewState {
   const [firstGalleryItem] = GALLERY;
   const hasSavedView = hash.length > 1;
   return hasSavedView || !firstGalleryItem ? readViewState(hash) : firstGalleryItem.view;
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 function toggleFullscreen(): void {
@@ -49,6 +70,32 @@ function CropFrame({ aspect }: { aspect: number }) {
   return <div className="crop-frame" style={{ width: `${width}%`, height: `${height}%` }} />;
 }
 
+/** Isolated progress indicator so refinement samples never re-render the main App tree. */
+const RefineStatus = memo(function RefineStatus({ store, error }: { readonly store: RefinementStore; readonly error: string | null }) {
+  const refinement = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const refining =
+    refinement && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+  const refinePercent = refining !== null ? Math.round(refining * 100) : 0;
+  return (
+    <>
+      {refining !== null && (
+        <div
+          className="refine-status"
+          role="progressbar"
+          aria-label="Refining landscape"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={refinePercent}
+        >
+          <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />
+          <span className="refine-label">Refining {refinePercent}%</span>
+        </div>
+      )}
+      {!refinement && !error && <div className="status">Preparing the landscape…</div>}
+    </>
+  );
+});
+
 export function App() {
   const initial = useMemo(() => readOpeningView(location.hash), []);
   const [settings, setSettings] = useState<SceneSettings>(initial.settings);
@@ -57,83 +104,320 @@ export function App() {
   const [panel, setPanel] = useState<Panel>(null);
   const [hidden, setHidden] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const birdsRef = useRef<HTMLCanvasElement>(null);
-  const { controller, error, refinement, settled } = useViewport(canvasRef, initial, {
-    onSunDrag: (angles) => setSettings((current) => ({ ...current, ...angles })),
+  const onWeatherPlaced = useCallback(({ clouds, cloudStorminess, cloudMode, cloudHeight, cloudLayers, weatherPlaces }: SceneSettings) => {
+    setSettings((current) => ({ ...current, clouds, cloudStorminess, cloudMode, cloudHeight, cloudLayers, weatherPlaces }));
+  }, []);
+  const onSunDrag = useCallback((angles: { readonly bearing: number; readonly elevation: number }) => {
+    setSettings((current) => ({ ...current, ...angles }));
+  }, []);
+  const {
+    controller,
+    earthDem,
+    error,
+    fatalWebGlError,
+    canvasKey,
+    backendChoice,
+    setBackendChoice,
+    quality,
+    setPreviewTier,
+    refinementStore,
+    mainRefined,
+    baking,
+  } = useViewport(canvasRef, { settings, camera }, {
+    onSunDrag,
     onCameraChange: setCamera,
+    onWeatherPlaced,
   });
-  const thumbnails = useThumbnails(controller, settled);
-  const savedView = useSavedView(controller, { settings, camera });
-  const drawBirds = useBirds(controller, birdsRef, playing);
-  const exporter = useWallpaperExport(controller, { settings, camera, decorate: drawBirds });
-  const sharer = useShare(controller, { settings, camera, decorate: drawBirds });
+
+  const currentEarthLocation = useMemo(() => {
+    if (!earthDem) return DEFAULT_EARTH_LOCATION;
+    if (camera.lat !== undefined && camera.lon !== undefined) {
+      return sampleEarthLocation(earthDem, camera.lat, camera.lon);
+    }
+    return seedToEarthLocation(earthDem, settings.seed);
+  }, [camera.lat, camera.lon, earthDem, settings.seed]);
+
+  const currentCoords = useMemo<EarthCoords | null>(() => {
+    if (camera.lat !== undefined && camera.lon !== undefined) {
+      return { latDeg: camera.lat, lonDeg: camera.lon };
+    }
+    return earthDem ? { latDeg: currentEarthLocation.latDeg, lonDeg: currentEarthLocation.lonDeg } : null;
+  }, [camera.lat, camera.lon, earthDem, currentEarthLocation.latDeg, currentEarthLocation.lonDeg]);
+
+  const thumbnailCategory: ThumbnailCategory =
+    panel === "gallery" || panel === "landscape" || panel === "lighting" ? panel : null;
+  const thumbnails = useThumbnails(controller, {
+    mainRefined,
+    category: thumbnailCategory,
+    settings,
+    camera,
+    latDeg: currentCoords?.latDeg ?? null,
+  });
+  const savedView = useSavedView(controller);
+  const drawBirds = useBirds(controller, birdsRef);
+  const exporter = useWallpaperExport(controller, { decorate: drawBirds, overlay: birdsRef });
+  const sharer = useShare(controller, { decorate: drawBirds });
 
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
   useEffect(() => controller?.setMode(mode), [controller, mode]);
   useEffect(() => controller?.setPlaying(playing), [controller, playing]);
+
+  usePrerenderHook(controller);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const cameraRef = useRef(camera);
+  const initialHome = useMemo(() => galleryCamera(initial), [initial]);
+  const homeCamera = useRef(initialHome);
+  cameraRef.current = camera;
+
+  const currentCoordsRef = useRef(currentCoords);
+  currentCoordsRef.current = currentCoords;
+  const currentEarthRef = useRef(currentEarthLocation);
+  currentEarthRef.current = currentEarthLocation;
+
+  const liveScene = useMemo(
+    () => resolveScene(settings, currentEarthLocation),
+    [settings, currentEarthLocation],
+  );
+
+  const updateCamera = useCallback(
+    (next: CameraState): void => {
+      controller?.setCamera(next);
+      setCamera(controller?.camera ?? next);
+    },
+    [controller],
+  );
+
+  /** Applies a complete view atomically: landscape, lighting, every adjustment, seed, coordinates, and camera. */
+  const applyView = useCallback(
+    (view: ViewState): void => {
+      homeCamera.current = galleryCamera(view);
+      const nextCamera = controller ? controller.setView(view.settings, view.camera) : view.camera;
+      setPlaying(false);
+      setSettings(view.settings);
+      setCamera(nextCamera);
+    },
+    [controller],
+  );
+
   useViewHistory({ settings, camera }, applyView);
 
-  function updateCamera(next: CameraState): void {
-    controller?.setCamera(next);
-    setCamera(controller?.camera ?? next);
-  }
+  const changeSeed = useCallback(
+    (seed: number): void => {
+      const currentSettings = settingsRef.current;
+      const currentCamera = cameraRef.current;
+      const location = earthDem ? seedToEarthLocation(earthDem, seed) : null;
+      if (location) {
+        const nextSolar = adaptSolarForLocation(
+          currentSettings,
+          currentCoordsRef.current?.latDeg ?? null,
+          location.latDeg,
+          seasonDeclination(currentSettings.season, location.latDeg),
+        );
+        applyView({
+          settings: { ...currentSettings, seed, water: 0, ...nextSolar },
+          camera: frameEarthTarget(location, currentCamera.fov),
+        });
+        return;
+      }
+      const framing = defaultCamera(currentSettings.landscape, seed);
+      applyView({
+        settings: { ...currentSettings, seed, water: 0 },
+        camera: { ...currentCamera, x: framing.x, z: framing.z, yaw: framing.yaw },
+      });
+    },
+    [applyView, earthDem],
+  );
 
-  function changeSeed(seed: number): void {
-    const framing = defaultCamera(settings.landscape, seed);
-    setSettings({ ...settings, seed });
-    updateCamera({ ...camera, x: framing.x, z: framing.z, yaw: framing.yaw });
-  }
+  const changeLandscape = useCallback(
+    (landscape: SceneSettings["landscape"]): void => {
+      const nextSettings = withLandscape(settingsRef.current, landscape);
+      const nextCamera = landscapeCamera(landscape, nextSettings.seed);
+      applyView({ settings: nextSettings, camera: nextCamera });
+    },
+    [applyView],
+  );
 
-  function changeLandscape(landscape: SceneSettings["landscape"]): void {
-    setSettings({ ...settings, landscape });
-    updateCamera(defaultCamera(landscape, settings.seed));
-  }
+  const changeLighting = useCallback(
+    (id: SceneSettings["lighting"]): void => {
+      const next = withLighting(settingsRef.current, id);
+      const rig = LIGHTING[id];
+      const coords = currentCoordsRef.current;
+      const solar = coords && rig.stars < 1 ? solarAnglesForLocation(coords.latDeg, rig, seasonDeclination(next.season, coords.latDeg)) : null;
+      const resolved = solar ? { ...next, ...solar } : next;
+      controller?.setSettings(resolved);
+      setSettings(resolved);
+    },
+    [controller],
+  );
 
-  /** Applies a view whole: landscape, light, every adjustment, seed and camera. */
-  function applyView(view: ViewState): void {
-    setSettings(view.settings);
-    updateCamera(view.camera);
-  }
+  const applyGalleryItem = useCallback(
+    (id: string): void => {
+      const item = GALLERY.find((candidate) => candidate.id === id);
+      if (!item) return;
+      applyView(item.view);
+      setPanel(null);
+    },
+    [applyView],
+  );
 
-  function applyGalleryItem(id: string): void {
-    const item = GALLERY.find((candidate) => candidate.id === id);
-    if (!item) return;
-    applyView(item.view);
+  const savedViewRef = useRef(savedView);
+  savedViewRef.current = savedView;
+
+  const applySavedView = useCallback((): void => {
+    const entry = savedViewRef.current.saved;
+    if (!entry) return;
+    applyView(entry.view);
     setPanel(null);
-  }
+  }, [applyView]);
 
-  function applySavedView(): void {
-    if (!savedView.saved) return;
-    applyView(savedView.saved.view);
-    setPanel(null);
-  }
+  const exporterRef = useRef(exporter);
+  exporterRef.current = exporter;
 
-  function openExport(): void {
+  const openExport = useCallback((): void => {
     setHidden(false);
     setPanel("export");
-    exporter.checkSupport();
-  }
+    exporterRef.current.checkSupport();
+  }, []);
 
-  const togglePanel = (next: Exclude<Panel, null>) => setPanel((current) => (current === next ? null : next));
+  const togglePanel = useCallback((next: Exclude<Panel, null>) => {
+    setPanel((current) => (current === next ? null : next));
+  }, []);
+
+  const toggleGallery = useCallback(() => togglePanel("gallery"), [togglePanel]);
+  const toggleQuality = useCallback(() => togglePanel("quality"), [togglePanel]);
+  const toggleLandscape = useCallback(() => togglePanel("landscape"), [togglePanel]);
+  const toggleLighting = useCallback(() => togglePanel("lighting"), [togglePanel]);
+  const toggleAdjust = useCallback(() => togglePanel("adjust"), [togglePanel]);
+  const closePanel = useCallback(() => setPanel(null), []);
+  const selectPreviewTier = useCallback(
+    (choice: PreviewTierChoice) => {
+      setDismissedNotice(null);
+      setPreviewTier(choice);
+      setPanel(null);
+    },
+    [setPreviewTier],
+  );
+
+  const pause = useCallback(() => {
+    if (!playing || !controller) return;
+    const time = controller.snapshot().settings.time;
+    controller.setPlaying(false);
+    setPlaying(false);
+    setSettings((current) => ({ ...current, time }));
+  }, [controller, playing]);
+  const vr = useVr(controller, pause);
+  const selectBackend = useCallback(
+    (choice: BackendChoice) => {
+      pause();
+      setBackendChoice(choice);
+    },
+    [pause, setBackendChoice],
+  );
+  const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(true)), [playing, pause]);
+  const changeWater = useCallback((change: WaterChange) => {
+    setSettings((current) => {
+      if (!("layer" in change)) return { ...current, ...change };
+      const model = current.waterModel ?? resolveScene(current, currentEarthRef.current).waterModel;
+      const { layer, type } = change;
+      return { ...current, waterModel: { ...model, [layer]: { ...model[layer], type } } };
+    });
+  }, []);
+  const hideUi = useCallback(() => setHidden(true), []);
+
+  const sharerRef = useRef(sharer);
+  sharerRef.current = sharer;
+  const triggerShare = useCallback(() => void sharerRef.current.share(), []);
+  const saveCurrentToGallery = useCallback(() => {
+    pause();
+    void savedViewRef.current.saveCurrent();
+  }, [pause]);
+
+  const selectLandscape = useCallback(
+    (id: LandscapeId) => {
+      changeLandscape(id);
+      setPanel(null);
+    },
+    [changeLandscape],
+  );
+
+  const selectLighting = useCallback(
+    (id: LightingId) => {
+      changeLighting(id);
+      setPanel(null);
+    },
+    [changeLighting],
+  );
+
+  const handleSetting = useCallback((key: AdjustableKey, value: number) => {
+    setSettings((current) => ({ ...current, [key]: value }));
+  }, []);
+
+  const handleCrowns = useCallback((crowns: SceneSettings["crowns"]) => {
+    setSettings((current) => ({ ...current, crowns }));
+  }, []);
+
+  const handleCloudMode = useCallback((nextMode: CloudMode) => {
+    setSettings((current) => {
+      if (current.cloudMode === nextMode) return current;
+      if (nextMode === "manual") {
+        const derived = resolveScene(current, currentEarthRef.current).derivedCloudLayers;
+        return { ...current, cloudMode: "manual", cloudLayers: derived };
+      }
+      return { ...current, cloudMode: "auto" };
+    });
+  }, []);
+
+  const handleCloudLayerChange = useCallback((id: CloudGenusId, patch: Partial<CloudLayerState>) => {
+    setSettings((current) => {
+      const layer = clampCloudLayer(id, { ...current.cloudLayers[id], ...patch });
+      return { ...current, cloudLayers: { ...current.cloudLayers, [id]: layer } };
+    });
+  }, []);
+
+  const handleResetLook = useCallback(() => {
+    setSettings((current) => ({ ...defaultSettings(current.landscape, current.lighting), seed: current.seed }));
+  }, []);
+
+  const resetView = useCallback((): void => {
+    const currentCamera = cameraRef.current;
+    const currentSettings = settingsRef.current;
+    const currentLat = currentCamera.lat;
+    const currentLon = currentCamera.lon;
+    const home = homeCamera.current;
+    if (home && home.lat === currentLat && home.lon === currentLon) {
+      updateCamera(home);
+      return;
+    }
+    if (earthDem && currentLat !== undefined && currentLon !== undefined) {
+      const target = frameEarthTarget(sampleEarthLocation(earthDem, currentLat, currentLon), currentCamera.fov);
+      updateCamera(controller?.scenicCamera(target) ?? target);
+      return;
+    }
+    const framing = defaultCamera(currentSettings.landscape, currentSettings.seed);
+    updateCamera({ ...framing, lat: currentLat, lon: currentLon });
+  }, [controller, earthDem, updateCamera]);
 
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
-    Space: () => setPlaying((value) => !value),
+    Space: togglePlaying,
     KeyH: () => setHidden((value) => !value),
     KeyF: toggleFullscreen,
     KeyP: openExport,
-    KeyR: () => updateCamera(defaultCamera(settings.landscape, settings.seed)),
+    KeyR: resetView,
     Escape: () => (panel ? setPanel(null) : setHidden(false)),
   };
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isShortcutBlocked(event.target, event.code) || event.ctrlKey || event.metaKey || event.altKey) return;
       const shortcut = shortcutsRef.current[event.code];
       if (!shortcut) return;
-      // A focused button would also take Space or Enter as a click.
       event.preventDefault();
       shortcut();
     };
@@ -141,16 +425,116 @@ export function App() {
     return () => removeEventListener("keydown", onKey);
   }, []);
 
-  const refining = refinement && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
+  const seedInputId = useId();
   const exportAspect = exporter.resolution.width / exporter.resolution.height;
 
+  const jumpToCoords = useCallback(
+    (coords: EarthCoords): void => {
+      const currentSettings = settingsRef.current;
+      const currentCamera = cameraRef.current;
+      const nextSolar = adaptSolarForLocation(
+        currentSettings,
+        currentCoordsRef.current?.latDeg ?? null,
+        coords.latDeg,
+        seasonDeclination(currentSettings.season, coords.latDeg),
+      );
+      const nextSettings: SceneSettings = { ...currentSettings, water: 0, ...nextSolar };
+      const isOrbital = currentCamera.altitude >= ORBITAL_ALTITUDE_KM || !earthDem;
+      const nextCamera = isOrbital
+        ? { ...currentCamera, x: 0, z: 0, lat: coords.latDeg, lon: coords.lonDeg, weatherLat: undefined, weatherLon: undefined }
+        : frameEarthTarget(sampleEarthLocation(earthDem, coords.latDeg, coords.lonDeg), currentCamera.fov);
+      applyView({ settings: nextSettings, camera: nextCamera });
+    },
+    [applyView, earthDem],
+  );
+
+  const onGalleryImageError = useCallback((id: string) => thumbnails.onImageError("gallery", id), [thumbnails.onImageError]);
+  const onLandscapeImageError = useCallback((id: LandscapeId) => thumbnails.onImageError("landscape", id), [thumbnails.onImageError]);
+  const onLightingImageError = useCallback((id: LightingId) => thumbnails.onImageError("lighting", id), [thumbnails.onImageError]);
+  const onLightingVisibleIds = useCallback(
+    (ids: readonly LightingId[]) => thumbnails.onVisibleIdsChange("lighting", ids),
+    [thumbnails.onVisibleIdsChange],
+  );
+  const onLandscapeVisibleIds = useCallback(
+    (ids: readonly LandscapeId[]) => thumbnails.onVisibleIdsChange("landscape", ids),
+    [thumbnails.onVisibleIdsChange],
+  );
+
+  const galleryProps = useMemo(
+    () => ({
+      open: panel === "gallery",
+      thumbnails: thumbnails.gallery,
+      savedView: savedView.saved,
+      saving: savedView.saving,
+      onToggle: toggleGallery,
+      onSelect: applyGalleryItem,
+      onSelectSaved: applySavedView,
+      onSaveCurrent: saveCurrentToGallery,
+      onImageError: onGalleryImageError,
+    }),
+    [panel, thumbnails.gallery, savedView.saved, savedView.saving, toggleGallery, applyGalleryItem, applySavedView, saveCurrentToGallery, onGalleryImageError],
+  );
+
+  const rendererInfo = useMemo(
+    () => describeRendererInfo(controller?.capabilities ?? null, fatalWebGlError, backendChoice),
+    [controller, fatalWebGlError, backendChoice],
+  );
+
+  const qualityMenuProps = useMemo(
+    () => ({
+      open: panel === "quality",
+      quality,
+      rendererInfo,
+      onToggle: toggleQuality,
+      onSelect: selectPreviewTier,
+      backendChoice,
+      onSelectBackend: selectBackend,
+    }),
+    [panel, quality, rendererInfo, toggleQuality, selectPreviewTier, backendChoice, selectBackend],
+  );
+
+  const vrButton = useMemo(() => ({ available: vr.available, onPress: vr.press }), [vr.available, vr.press]);
+
+  const posterUrl = useMemo(() => fallbackPosterUrl(settings, camera), [settings, camera]);
+  const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
+
   return (
-    <main className={`app${hidden ? " ui-hidden" : ""}`} data-refined={refinement ? refinement.samples >= refinement.total && refinement.total > 1 : false}>
-      <canvas ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
+    <main
+      className={`app${hidden ? " ui-hidden" : ""}`}
+      data-refined={mainRefined}
+      data-baking={baking}
+      data-tier={quality?.activeTier ?? "auto"}
+      data-headset={isHeadsetBrowser()}
+    >
+      {fatalWebGlError && <img className="poster-fallback" src={posterUrl} alt="Landscape still preview" />}
+      <canvas key={canvasKey} ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
-      {refining !== null && <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />}
-      {!refinement && !error && <div className="status">Preparing the landscape…</div>}
-      {error && <div className="status error">{error}</div>}
+      {baking && !error ? (
+        <div className="status" role="status">
+          Baking water…
+        </div>
+      ) : (
+        <RefineStatus store={refinementStore} error={error} />
+      )}
+      {error && (
+        <div className="status error" role="alert">
+          {error}
+        </div>
+      )}
+      {visibleTierNotice && !error && !hidden && (
+        <div className="glass tier-notice" role="status">
+          <span>{visibleTierNotice}</span>
+          <button
+            type="button"
+            className="icon-button small"
+            aria-label="Dismiss notice"
+            onClick={() => setDismissedNotice(visibleTierNotice)}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
+      {vr.message && <VrNotice message={vr.message} onDismiss={vr.dismissMessage} />}
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
 
       <div className="chrome">
@@ -158,65 +542,69 @@ export function App() {
           mode={mode}
           onMode={setMode}
           playing={playing}
-          onPlay={() => setPlaying((value) => !value)}
-          onResetView={() => updateCamera(defaultCamera(settings.landscape, settings.seed))}
+          onPlay={togglePlaying}
+          onResetView={resetView}
           onSave={openExport}
-          onShare={() => void sharer.share()}
+          onShare={triggerShare}
           onFullscreen={toggleFullscreen}
-          onHide={() => setHidden(true)}
-          gallery={{
-            open: panel === "gallery",
-            thumbnails: thumbnails.gallery,
-            savedView: savedView.saved,
-            saving: savedView.saving,
-            onToggle: () => togglePanel("gallery"),
-            onSelect: applyGalleryItem,
-            onSelectSaved: applySavedView,
-            onSaveCurrent: () => void savedView.saveCurrent(),
-          }}
+          onHide={hideUi}
+          vr={vrButton}
+          gallery={galleryProps}
+          qualityMenu={qualityMenuProps}
         />
 
-        {panel === "adjust" && (
-          <AdjustPanel
-            settings={settings}
-            camera={camera}
-            onSetting={(key: AdjustableKey, value: number) => setSettings({ ...settings, [key]: value })}
-            onCrowns={(crowns) => setSettings({ ...settings, crowns })}
-            onCamera={updateCamera}
-            onResetLook={() => setSettings({ ...defaultSettings(settings.landscape, settings.lighting), seed: settings.seed })}
-            onClose={() => setPanel(null)}
-          />
-        )}
-
-        <footer className="dock-area">
-          {panel === "export" && (
-            <ExportPanel
-              resolutions={exporter.resolutions}
-              resolution={exporter.resolution}
-              qualities={exporter.qualityOptions}
-              quality={exporter.quality}
-              onResolution={exporter.setResolution}
-              onQuality={exporter.setQuality}
-              notice={exporter.notice}
-              support={exporter.support}
-              onSave={() => void exporter.save()}
-              onSaveScreenView={() => void exporter.saveScreenView()}
-              readout={exporter.readout}
-              onClose={() => setPanel(null)}
+        <Suspense fallback={null}>
+          {panel === "adjust" && (
+            <AdjustPanel
+              settings={settings}
+              camera={camera}
+              surfaceElevationKm={controller?.surfaceElevationKm ?? 0}
+              waterModel={liveScene.waterModel}
+              playing={playing}
+              onWaterChange={changeWater}
+              resolvedCloudSystem={liveScene.cloudSystem}
+              onSetting={handleSetting}
+              onCrowns={handleCrowns}
+              onCloudMode={handleCloudMode}
+              onCloudLayerChange={handleCloudLayerChange}
+              onCamera={updateCamera}
+              onResetLook={handleResetLook}
+              onClose={closePanel}
             />
           )}
+        </Suspense>
+
+        <footer className="dock-area">
+          <Suspense fallback={null}>
+            {panel === "export" && (
+              <ExportPanel
+                resolutions={exporter.resolutions}
+                resolution={exporter.resolution}
+                qualities={exporter.qualityOptions}
+                quality={exporter.quality}
+                onResolution={exporter.setResolution}
+                onQuality={exporter.setQuality}
+                notice={exporter.notice}
+                support={exporter.support}
+                onSave={() => void exporter.save()}
+                onSaveScreenView={() => void exporter.saveScreenView()}
+                readout={exporter.readout}
+                onClose={closePanel}
+              />
+            )}
+          </Suspense>
           <div className="glass dock">
             <PresetPicker
               label="Landscape"
+              note="Resets place, terrain, water level and vegetation. Keeps manual water layers."
               options={LANDSCAPE_OPTIONS}
               value={settings.landscape}
               thumbnails={thumbnails.landscapes}
               open={panel === "landscape"}
-              onToggle={() => togglePanel("landscape")}
-              onSelect={(id) => {
-                changeLandscape(id);
-                setPanel(null);
-              }}
+              onToggle={toggleLandscape}
+              onSelect={selectLandscape}
+              onImageError={onLandscapeImageError}
+              onVisibleIdsChange={onLandscapeVisibleIds}
             />
             <span className="divider" />
             <PresetPicker
@@ -225,17 +613,20 @@ export function App() {
               value={settings.lighting}
               thumbnails={thumbnails.lightings}
               open={panel === "lighting"}
-              onToggle={() => togglePanel("lighting")}
-              onSelect={(id) => {
-                setSettings(withLighting(settings, id));
-                setPanel(null);
-              }}
+              note="Changes light and Auto sea state. Keeps the channel and manual water layers."
+              onToggle={toggleLighting}
+              onSelect={selectLighting}
+              onImageError={onLightingImageError}
+              onVisibleIdsChange={onLightingVisibleIds}
             />
             <span className="divider" />
             <div className="seed-group">
-              <label className="seed">
-                <span className="picker-label">Seed</span>
+              <div className="seed">
+                <label className="picker-label" htmlFor={seedInputId}>
+                  Seed
+                </label>
                 <input
+                  id={seedInputId}
                   type="number"
                   inputMode="numeric"
                   min={0}
@@ -244,21 +635,38 @@ export function App() {
                   onFocus={(event) => event.target.select()}
                   onChange={(event) => changeSeed(Number(event.target.value) || 0)}
                 />
-              </label>
-              <button type="button" className="icon-button" title="New seed (N)" aria-label="New seed" onClick={() => changeSeed(randomSeed())}>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                title="Random Earth location (N)"
+                aria-label="New Earth location"
+                onClick={() => changeSeed(randomSeed())}
+              >
                 <DiceIcon />
               </button>
             </div>
             <span className="divider" />
-            <button type="button" className={`dock-button${panel === "adjust" ? " active" : ""}`} aria-expanded={panel === "adjust"} onClick={() => togglePanel("adjust")}>
+            <div className="coords-group">
+              <span className="picker-label">Coordinates</span>
+              <CoordinateField coords={currentCoords} onChange={jumpToCoords} />
+            </div>
+            <span className="divider" />
+            <button
+              type="button"
+              className={`dock-button${panel === "adjust" ? " active" : ""}`}
+              aria-expanded={panel === "adjust"}
+              onClick={toggleAdjust}
+            >
               <SlidersIcon />
               Adjust
             </button>
           </div>
+          <p className="attribution">
+            Elevation: AWS Terrain Tiles (Mapzen Terrarium) · Water: Natural Earth (Public Domain) · Stars: NASA/Goddard Space Flight Center Scientific Visualization Studio; Gaia DR2: ESA/Gaia/DPAC · Look: Cloud Lab (MIT)
+          </p>
         </footer>
       </div>
-
-      {hidden && <div className="unhide-hint">Press H or double-click to show controls</div>}
 
       {exporter.job && (
         <div className="export-overlay">
@@ -276,7 +684,7 @@ export function App() {
           </div>
         </div>
       )}
-      {sharer.state && <ShareDialog state={sharer.state} onClose={sharer.close} />}
+      <Suspense fallback={null}>{sharer.state && <ShareDialog state={sharer.state} quest={sharer.quest} onClose={sharer.close} />}</Suspense>
       {exporter.error && (
         <div className="export-overlay" onClick={exporter.clearError}>
           <div className="glass export-card error" onClick={(event) => event.stopPropagation()}>

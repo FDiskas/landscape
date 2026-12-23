@@ -1,0 +1,188 @@
+import type { Vec3 } from "../engine/catalog";
+import { GpuContextLostError } from "../engine/gl";
+import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
+import { ProgressSign } from "../engine/vr/progressSign";
+import { multiply, RoomAnchor, type HeadPose, type Matrix4, type Outlook } from "../engine/vr/roomAnchor";
+import type { VrPicture } from "../engine/vr/vrPicture";
+
+/** The calmest rate a Quest offers. */
+const TARGET_FRAME_RATE = 72;
+/** What surrounds the person until the first picture is there. */
+const EMPTY_ROOM = [0.02, 0.026, 0.04] as const;
+/** The ring stays until there is a picture: a file that has arrived must still be opened. */
+const MOST_LOADING_PROGRESS = 0.99;
+/** A pause of the headset must not turn into one long step. */
+const LONGEST_STEP_S = 0.1;
+
+/** What a stay in the headset shows. */
+export interface VrStage {
+  readonly gl: WebGL2RenderingContext;
+  /** What lies straight ahead of the person at the start. */
+  readonly outlook: Outlook;
+  /** Asked in each frame until there is a picture to show or to paint; null until then. */
+  readonly findPicture: () => VrPicture | null;
+  /** How far a picture that is still on its way has come, 0 to 1. */
+  readonly loadingProgress: () => number;
+  /** Told in each frame which step of the picture is being painted (from 1), and how far what is seen has come. */
+  readonly onProgress: (step: number, percent: number) => void;
+}
+
+export interface VrReport {
+  readonly pace: PaceReport;
+  /** Seconds in the headset until there was a picture; null when the person left before. */
+  readonly pictureAfterSeconds: number | null;
+  /** How far the sharpness of what the person saw last had come, 0 to 100. */
+  readonly sharpnessPercent: number;
+}
+
+/** Asks for the target rate where the headset lets a page choose. Never wait for it: some headsets do not answer. */
+async function requestTargetRate(session: XRSession, pacer: ComfortPacer): Promise<void> {
+  if (!session.supportedFrameRates?.includes(TARGET_FRAME_RATE)) return;
+  try {
+    await session.updateTargetFrameRate(TARGET_FRAME_RATE);
+    pacer.changeRate(session.frameRate ?? TARGET_FRAME_RATE);
+  } catch {
+    // The headset keeps its own rate, and the pacer learns it.
+  }
+}
+
+const gazeOf = ({ matrix }: HeadPose): Vec3 => [-matrix[8]!, -matrix[9]!, -matrix[10]!];
+
+/**
+ * One stay in the headset. Every frame draws the picture as far as it is finished, and uses the time that is left
+ * to make it sharper. The page's own frames stop meanwhile, so all work happens here.
+ */
+class VrSession {
+  private anchor: RoomAnchor | null = null;
+  private picture: VrPicture | null = null;
+  private readonly sign: ProgressSign;
+  private sharpnessPercent = 0;
+  private startedAt = 0;
+  private lastFrameAt = 0;
+  private pictureAfterSeconds: number | null = null;
+  private problem: unknown = null;
+
+  constructor(
+    private readonly session: XRSession,
+    private readonly stage: VrStage & {
+      readonly layer: XRWebGLLayer;
+      readonly space: XRReferenceSpace;
+      readonly pacer: ComfortPacer;
+    },
+  ) {
+    this.sign = new ProgressSign(stage.gl);
+    // After a recentre, the way the person faces is again the way the scene's camera looks.
+    stage.space.addEventListener("reset", () => {
+      this.anchor = null;
+    });
+  }
+
+  start(): void {
+    this.session.requestAnimationFrame(this.onFrame);
+  }
+
+  /** Call it after the session has ended. */
+  finish(): VrReport {
+    this.sign.dispose();
+    if (this.problem) throw this.problem;
+    if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
+    const { pictureAfterSeconds, sharpnessPercent } = this;
+    return { pace: this.stage.pacer.report, pictureAfterSeconds, sharpnessPercent };
+  }
+
+  private readonly onFrame = (now: number, xrFrame: XRFrame): void => {
+    this.session.requestAnimationFrame(this.onFrame);
+    if (this.problem) return;
+    try {
+      this.drawFrame(now, xrFrame);
+    } catch (problem) {
+      this.problem = problem;
+      void this.session.end();
+    }
+  };
+
+  private drawFrame(now: number, xrFrame: XRFrame): void {
+    const { gl, layer, space, pacer, outlook } = this.stage;
+    if (gl.isContextLost()) throw new GpuContextLostError();
+    const frameMs = this.lastFrameAt > 0 ? now - this.lastFrameAt : 0;
+    this.lastFrameAt = now;
+    if (this.pictureAfterSeconds !== null) pacer.record(frameMs);
+    const pose = xrFrame.getViewerPose(space);
+    if (!pose) return;
+    this.startedAt ||= now;
+    this.anchor ??= new RoomAnchor(pose.transform, outlook);
+    this.picture ??= this.stage.findPicture();
+    const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
+    this.updateSign(pose.transform, gaze, Math.min(LONGEST_STEP_S, frameMs / 1000));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(...EMPTY_ROOM, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this.drawEyes(pose, this.anchor);
+    this.picture?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
+    if (this.picture?.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+  }
+
+  private updateSign(head: HeadPose, gaze: Vec3, seconds: number): void {
+    const { picture } = this;
+    const progress = picture?.progressAt(gaze) ?? Math.min(MOST_LOADING_PROGRESS, this.stage.loadingProgress());
+    this.sharpnessPercent = Math.floor(progress * 100);
+    this.stage.onProgress((picture?.finishedStages ?? 0) + 1, this.sharpnessPercent);
+    if (this.isSignShown) this.sign.update(head, { progress, place: picture?.canBeShown ? "below" : "ahead" }, seconds);
+  }
+
+  private get isSignShown(): boolean {
+    return this.sharpnessPercent < 100;
+  }
+
+  private drawEyes(pose: XRViewerPose, anchor: RoomAnchor): void {
+    const { layer, pacer } = this.stage;
+    const { scale, foveation } = pacer.eyeDetail;
+    if (layer.fixedFoveation !== undefined && layer.fixedFoveation !== null) layer.fixedFoveation = foveation;
+    for (const eye of pose.views) {
+      eye.requestViewportScale?.(scale);
+      const viewport = layer.getViewport(eye);
+      if (!viewport) continue;
+      const clipFromRoom = multiply(eye.projectionMatrix, eye.transform.inverse.matrix);
+      this.drawEye(clipFromRoom, multiply(clipFromRoom, anchor.roomFromScene), viewport);
+    }
+  }
+
+  private drawEye(clipFromRoom: Matrix4, clipFromScene: Matrix4, viewport: XRViewport): void {
+    const { framebuffer } = this.stage.layer;
+    if (this.picture?.canBeShown) this.picture.drawEye({ framebuffer, viewport, clipFromScene });
+    if (this.isSignShown) this.sign.drawEye({ framebuffer, viewport, clipFromRoom });
+  }
+}
+
+/** Shows the stage in the headset until the person leaves. Browsers allow it only right after a click. */
+export async function runVrSession(xr: XRSystem, stage: VrStage): Promise<VrReport> {
+  const { gl } = stage;
+  const session = await xr.requestSession("immersive-vr");
+  // From the start, so that leaving VR always gives the page back, whatever the headset still owes an answer.
+  const ended = new Promise<void>((resolve) => session.addEventListener("end", () => resolve(), { once: true }));
+  const unlessEnded = <T>(step: Promise<T>): Promise<T> =>
+    Promise.race([
+      step,
+      ended.then(() => {
+        throw new Error("the session ended before it could show a picture.");
+      }),
+    ]);
+  try {
+    await unlessEnded(gl.makeXRCompatible());
+    const layer = new XRWebGLLayer(session, gl, { alpha: false, antialias: false, depth: true, stencil: false });
+    await unlessEnded(Promise.resolve(session.updateRenderState({ baseLayer: layer })));
+    const space = await unlessEnded(session.requestReferenceSpace("local"));
+    const pacer = new ComfortPacer(session.frameRate ?? null);
+    const visit = new VrSession(session, { ...stage, layer, space, pacer });
+    visit.start();
+    void requestTargetRate(session, pacer);
+    await ended;
+    return visit.finish();
+  } catch (problem) {
+    // Never leave the person in an empty headset. The session may have ended by itself already.
+    await session.end().catch(() => undefined);
+    throw problem;
+  } finally {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+}

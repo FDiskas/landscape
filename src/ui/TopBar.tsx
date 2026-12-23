@@ -1,5 +1,8 @@
+import { memo } from "react";
 import type { InteractionMode } from "../app/viewport";
 import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
+import { QualityMenu, type QualityMenuProps } from "./QualityMenu";
+import { VrButton, type VrButtonProps } from "./VrButton";
 import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
 
 export interface TopBarProps {
@@ -12,7 +15,9 @@ export interface TopBarProps {
   readonly onShare: () => void;
   readonly onFullscreen: () => void;
   readonly onHide: () => void;
+  readonly vr: VrButtonProps;
   readonly gallery: GalleryMenuProps;
+  readonly qualityMenu: QualityMenuProps;
 }
 
 const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: () => React.JSX.Element }[] = [
@@ -20,7 +25,20 @@ const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: 
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
 ];
 
-export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onShare, onFullscreen, onHide, gallery }: TopBarProps) {
+export const TopBar = memo(function TopBar({
+  mode,
+  onMode,
+  playing,
+  onPlay,
+  onResetView,
+  onSave,
+  onShare,
+  onFullscreen,
+  onHide,
+  vr,
+  gallery,
+  qualityMenu,
+}: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -40,7 +58,7 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
           <button
             type="button"
             className="icon-button"
-            title={playing ? "Pause clouds and birds (Space)" : "Play clouds and birds (Space)"}
+            title={playing ? "Pause water, weather and birds (Space)" : "Play water, weather and birds (Space)"}
             aria-label={playing ? "Pause" : "Play"}
             aria-pressed={playing}
             onClick={onPlay}
@@ -56,6 +74,7 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
           <button type="button" className="icon-button" title="Share a link" aria-label="Share a link" onClick={onShare}>
             <ShareIcon />
           </button>
+          <VrButton {...vr} />
           <button type="button" className="icon-button fullscreen-button" title="Fullscreen (F)" aria-label="Fullscreen" onClick={onFullscreen}>
             <ExpandIcon />
           </button>
@@ -63,8 +82,11 @@ export function TopBar({ mode, onMode, playing, onPlay, onResetView, onSave, onS
             <HideIcon />
           </button>
         </div>
-        <GalleryMenu {...gallery} />
+        <div className="top-right-menus">
+          <QualityMenu {...qualityMenu} />
+          <GalleryMenu {...gallery} />
+        </div>
       </div>
     </header>
   );
-}
+});

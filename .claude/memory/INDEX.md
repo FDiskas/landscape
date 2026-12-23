@@ -1,1 +1,1 @@
-- [project/](project/INDEX.md) — renderer pitfalls, shader compile time, visual testing, licensing. tags: webgl, shaders, compile, performance, testing
+- [project/](project/INDEX.md) — shader source layout, WebGPU and WebGL renderers, WebXR VR, pitfalls, shader compile time, visual testing, licensing. tags: webgpu, webgl, webxr, vr, shaders, compile, performance, testing

@@ -1,13 +1,23 @@
 import { useEffect, useRef } from "react";
+import type { QuestShare } from "../app/useQuestShare";
 import type { ShareState } from "../app/useShare";
+import { isHeadsetBrowser } from "../engine/capabilities";
+import { QuestShareSection } from "./QuestShareSection";
 
-export function ShareDialog({ state, onClose }: { state: ShareState; onClose: () => void }) {
+export interface ShareDialogProps {
+  readonly state: ShareState;
+  readonly quest: QuestShare;
+  readonly onClose: () => void;
+}
+
+export function ShareDialog({ state, quest, onClose }: ShareDialogProps) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (state.status === "done") input.current?.select();
   }, [state.status]);
 
-  const dismissible = state.status !== "rendering";
+  const isQuestBusy = quest.state.status === "baking" || quest.state.status === "uploading";
+  const dismissible = state.status !== "rendering" && !isQuestBusy;
   return (
     <div className="export-overlay" onClick={dismissible ? onClose : undefined}>
       <div className={`glass export-card${state.status === "error" ? " error" : ""}`} onClick={(event) => event.stopPropagation()}>
@@ -28,15 +38,16 @@ export function ShareDialog({ state, onClose }: { state: ShareState; onClose: ()
         {state.status === "done" && (
           <>
             <span>Link copied. Anyone who opens it sees this view.</span>
-            <input ref={input} className="share-link" readOnly value={state.url} onFocus={(event) => event.currentTarget.select()} />
+            <input ref={input} className="share-link" readOnly value={state.scene.url} onFocus={(event) => event.currentTarget.select()} />
             <div className="export-meta">
-              <button type="button" className="text-button" onClick={() => void navigator.clipboard?.writeText(state.url)}>
+              <button type="button" className="text-button" onClick={() => void navigator.clipboard?.writeText(state.scene.url)}>
                 Copy again
               </button>
               <button type="button" className="text-button" onClick={onClose}>
                 Close
               </button>
             </div>
+            {!isHeadsetBrowser() && <QuestShareSection {...quest} />}
           </>
         )}
         {state.status === "error" && <span>{state.message}</span>}

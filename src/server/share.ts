@@ -1,15 +1,23 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { sharedVrPageUrl } from "../app/sharedVr";
+import { isHeadsetUserAgent } from "../engine/capabilities";
 import { LANDSCAPES, LIGHTING } from "../engine/catalog";
+import { unpackBaked } from "../engine/vr/bakedFile";
+import { HourlyLimit } from "./rateLimit";
 
 /** Directory that holds shared scenes; mount a persistent volume here. */
 const DATA_DIR = process.env.DATA_DIR ?? "./data/shares";
 const MAX_IMAGE_BYTES = 1_000_000;
-const MAX_STATE_CHARS = 2_000;
+const MAX_STATE_CHARS = 6_000;
 const ID_LENGTH = 10;
 const ID_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${ID_LENGTH}}$`);
-const RATE_LIMIT = { windowMs: 60 * 60 * 1000, max: 30 };
+const MOST_SHARES_PER_HOUR = 30;
+const MOST_VR_UPLOADS_PER_HOUR = 20;
+const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
+/** Several times what a detailed scene takes. */
+export const MAX_VR_PICTURE_BYTES = 12_000_000;
 /** Multipart overhead on top of the image and the scene state. */
 export const MAX_SHARE_REQUEST_BYTES = MAX_IMAGE_BYTES + MAX_STATE_CHARS + 16_384;
 
@@ -18,26 +26,15 @@ interface ShareRecord {
   readonly createdAt: string;
 }
 
-const hits = new Map<string, number[]>();
+const shares = new HourlyLimit(MOST_SHARES_PER_HOUR);
+const vrUploads = new HourlyLimit(MOST_VR_UPLOADS_PER_HOUR);
 
 const imagePath = (id: string) => join(DATA_DIR, `${id}.jpg`);
 const recordPath = (id: string) => join(DATA_DIR, `${id}.json`);
+const vrPath = (id: string) => join(DATA_DIR, `${id}.vrp`);
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
-}
-
-function clientKey(request: Request): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-}
-
-function rateLimited(key: string): boolean {
-  const now = Date.now();
-  const recent = (hits.get(key) ?? []).filter((time) => now - time < RATE_LIMIT.windowMs);
-  recent.push(now);
-  hits.set(key, recent);
-  if (hits.size > 10_000) for (const [other, times] of hits) if (times.every((time) => now - time >= RATE_LIMIT.windowMs)) hits.delete(other);
-  return recent.length > RATE_LIMIT.max;
 }
 
 /** The public origin, behind a reverse proxy too; `PUBLIC_URL` overrides it. */
@@ -75,7 +72,7 @@ function describe(state: string): { title: string; description: string } {
 
 /** POST /api/share: stores the preview image and the scene, returns a short link. */
 export async function createShare(request: Request): Promise<Response> {
-  if (rateLimited(clientKey(request))) return json({ error: "Too many shares, try again later." }, 429);
+  if (shares.isExceededBy(request)) return json({ error: "Too many shares, try again later." }, 429);
   let form: FormData;
   try {
     form = await request.formData();
@@ -98,7 +95,7 @@ export async function createShare(request: Request): Promise<Response> {
     // The record is written last: a link only exists once its image does.
     await Bun.write(recordPath(id), JSON.stringify(record));
   }
-  return json({ id, url: `${origin(request)}/s/${id}` });
+  return json({ id, url: `${origin(request)}/s/${id}`, hasVrPicture: await Bun.file(vrPath(id)).exists() });
 }
 
 async function readRecord(id: string): Promise<ShareRecord | null> {
@@ -107,12 +104,25 @@ async function readRecord(id: string): Promise<ShareRecord | null> {
   return (await file.exists()) ? ((await file.json()) as ShareRecord) : null;
 }
 
+type ShareRequest = Request & { readonly params: { readonly id: string } };
+
 /** GET /s/:id: a page with Open Graph tags for crawlers, then a redirect into the scene. */
-export async function openShare(request: Request & { params: { id: string } }): Promise<Response> {
+export function openShare(request: ShareRequest): Promise<Response> {
+  // Rendering the scene in the browser of a headset makes all of its interface stutter.
+  const opensVr = isHeadsetUserAgent(request.headers.get("user-agent") ?? "");
+  return sharePage(request, (id, state) => (opensVr ? sharedVrPageUrl(id, state) : `/#${state}`));
+}
+
+/** GET /s/:id/vr: the same scene, but the page offers to enter VR instead of rendering it. */
+export function openShareInVr(request: ShareRequest): Promise<Response> {
+  return sharePage(request, sharedVrPageUrl);
+}
+
+async function sharePage(request: ShareRequest, targetOf: (id: string, state: string) => string): Promise<Response> {
   const record = await readRecord(request.params.id);
   if (!record) return Response.redirect(`${origin(request)}/`, 302);
   const base = origin(request);
-  const target = `/#${record.state}`;
+  const target = targetOf(request.params.id, record.state);
   const { title, description } = describe(record.state);
   const image = `${base}/s/${request.params.id}/preview.jpg`;
   const html = `<!doctype html>
@@ -139,14 +149,51 @@ export async function openShare(request: Request & { params: { id: string } }): 
   </head>
   <body></body>
 </html>`;
-  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" } });
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "user-agent" } });
 }
 
 /** GET /s/:id/preview.jpg */
-export async function shareImage(request: Request & { params: { id: string } }): Promise<Response> {
+export async function shareImage(request: ShareRequest): Promise<Response> {
   const { id } = request.params;
   if (!ID_PATTERN.test(id)) return new Response("Not found", { status: 404 });
   const file = Bun.file(imagePath(id));
   if (!(await file.exists())) return new Response("Not found", { status: 404 });
-  return new Response(file, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=31536000, immutable" } });
+  return new Response(file, { headers: { "content-type": "image/jpeg", "cache-control": IMMUTABLE_CACHE } });
+}
+
+/** GET /s/:id/picture.vrp */
+export async function getShareVrPicture(request: ShareRequest): Promise<Response> {
+  const { id } = request.params;
+  const file = Bun.file(vrPath(id));
+  if (!ID_PATTERN.test(id) || !(await file.exists())) return new Response("Not found", { status: 404 });
+  return new Response(file, { headers: { "content-type": "application/octet-stream", "cache-control": IMMUTABLE_CACHE } });
+}
+
+const startsWith = (bytes: Uint8Array, text: string, offset = 0) => [...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0));
+
+async function isVrPicture(bytes: ArrayBuffer): Promise<boolean> {
+  try {
+    const { faces } = unpackBaked(bytes);
+    const headers = await Promise.all(faces.map((face) => face.slice(0, 12).bytes()));
+    return headers.every((header) => startsWith(header, "RIFF") && startsWith(header, "WEBP", 8));
+  } catch {
+    return false;
+  }
+}
+
+/** PUT /s/:id/picture.vrp: adds a VR picture to a shared scene. Like the preview image, the first one stays. */
+export async function putShareVrPicture(request: ShareRequest): Promise<Response> {
+  if (vrUploads.isExceededBy(request)) return json({ error: "Too many VR pictures, try again later." }, 429);
+  const { id } = request.params;
+  if (!(await readRecord(id))) return json({ error: "This share does not exist." }, 404);
+  if (Number(request.headers.get("content-length")) > MAX_VR_PICTURE_BYTES) return json({ error: "The VR picture is too large." }, 413);
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > MAX_VR_PICTURE_BYTES || !(await isVrPicture(bytes))) return json({ error: "Invalid VR picture." }, 400);
+  if (!(await Bun.file(vrPath(id)).exists())) {
+    // Half a file must never look finished.
+    const part = `${vrPath(id)}.${crypto.randomUUID()}.part`;
+    await Bun.write(part, bytes);
+    await rename(part, vrPath(id));
+  }
+  return new Response(null, { status: 204 });
 }

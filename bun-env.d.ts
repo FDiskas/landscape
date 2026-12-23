@@ -8,6 +8,16 @@ declare module "*.svg" {
   export = path;
 }
 
+declare module "*.gz" {
+  const path: string;
+  export = path;
+}
+
+declare module "*.jpg" {
+  const path: string;
+  export = path;
+}
+
 declare module "*.css" {}
 
 declare module "*.module.css" {

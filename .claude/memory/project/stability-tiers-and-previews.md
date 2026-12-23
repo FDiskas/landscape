@@ -1,0 +1,23 @@
+---
+name: stability-tiers-and-previews
+description: Incremental WebGL startup/bakes, Auto/Low/Medium/High quality governor, bounded-memory 2-pass tiled export, server-cached previews, and mobile fixed-sheet layout
+keywords: [stability, adreno, context-lost, quality-tier, auto, governor, incremental-bake, tiled-export, previews, server-cache, mobile-ui]
+updated: 2026-12-23
+---
+
+### Rule / Fact
+- **Incremental bakes & mobile VRAM caps:** `NoiseVolumeBaker` and `TreeVolumeBaker` step across animation frames (24 slices/frame desktop, 8 mobile) instead of synchronous constructor bakes. `HeightfieldBake` steps incrementally (300 passes @ 24/tick desktop, 150 @ 12/tick mobile for identical 28 km watershed reach). Terrain heightmap is `2048` desktop / `1024` mobile; cloud shadow map is `1024` / `512` baked in 128-row strips; `WavePatch` is lazy-allocated (1×1×4 placeholder when orbital, `512` width with 2× spacing on mobile keeping exact world spans, 128-row strips); `TreeGrid` is lazy-allocated (1×1 placeholder on ocean/orbital/zero-forest, 256-row strips); `TerrainBake` deletes its transient RGBA32F `probe` right after `readPixels`.
+- **Full disposal & context loss recovery:** `ShaderProgram.dispose()`, `TerrainBake.dispose()`, `NoiseVolumeBaker.dispose()`, `TreeVolumeBaker.dispose()`, `WavePatch.dispose()`, `TreeGrid.dispose()`, `CloudShadowMap.dispose()`, `StarMap.dispose()`, and `LandscapeRenderer.dispose()` free all GPU objects; `ViewportController` binds `pagehide` to `dispose()` and pauses rAF on `document.hidden`. Error classes separate `GpuCapabilityError` (fatal, shows `.poster-fallback` still image) from `GpuContextLostError` and `GpuAllocationError` (recoverable; auto-remounts canvas after 2.5s if browser doesn't fire `webglcontextrestored`).
+- **Quality tiers & governor (`src/engine/qualityTier.ts`):** User selects `Auto`, `Low`, `Medium`, or `High` (or `?tier=`). Tiers change DPR cap (`1.0`/`1.5`/`2.0`), pixel budgets, sample counts, and shader step budgets only — never the scene or composition. Switching tiers preserves the frame with no terrain rebake. Mobile starts `Auto` at `Low` and promotes to `Medium` when fast; slow frames, OOM, or context loss step down `Auto` or cap manual `High` with a plain notice. Idle refinement is GPU-fence paced (`fenceSync`/`clientWaitSync`); any user input cancels the fence immediately and draws the latest camera in the same frame.
+- **Server-cached & idle custom previews (`src/app/previewKey.ts`, `src/server/previews.ts`, `scripts/prerender-previews.ts`):** `PREVIEW_RENDERER_VERSION` keys `/api/previews/:version/:hash.jpg` (strict 404 on mismatched versions). The 57 finite presets (6×8 Landscape×Lighting + 9 Gallery) are pre-rendered into `src/assets/previews/{preset,gallery}/<id>.jpg` via `bun run previews`; `pictures.json` maps each file to its view hash, and the server serves by hash, so an outdated picture gives 404. When the user travels away from a fixed preset, `useThumbnails` renders custom Lighting previews from the current camera/place on idle (visible items first via `IntersectionObserver`, one at a time, cached by versioned hash). Local rendering is fallback-only on image `onError`.
+- **Mobile UI & lazy panels:** `AdjustPanel`, `ExportPanel`, and `ShareDialog` are lazy-loaded. Below `720px`, `.gallery-popover`, `.quality-popover`, `.picker-popover`, `.export-panel`, and `.adjust-panel` use fixed-sheet layout with `overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y` bounded cleanly between topbar and `.dock-area`.
+
+### Why
+Synchronous constructor volume bakes, 600-pass synchronous erosion, unstripped wave/cloud-shadow bakes, leaked WebGL resources, and 373 MB 5K full-frame still allocations caused Chrome GPU watchdog crashes (`GL_CONTEXT_LOST_KHR`, `exit_on_context_lost`) on mobile Adreno 840 and main-thread stalls on desktop.
+
+### How to apply
+- Bump `PREVIEW_RENDERER_VERSION` in `src/app/previewKey.ts` and re-run `bun run previews` and `bun run vr-scenes` whenever shader appearance or preset defaults change.
+- Never overload `.gallery-toggle` on non-gallery buttons; `.quality-toggle` is distinct.
+- macOS headless Chrome 159 (`--headless=new`) auto-exits with code 0 at ~30.3s even on `about:blank`; keep headless CDP verification phases under ~25s per Chrome instance or use a full browser session for multi-minute 5K exports.
+
+Related: [[export-gpu-memory]], [[renderer-gotchas]], [[ui-presets-and-performance]]

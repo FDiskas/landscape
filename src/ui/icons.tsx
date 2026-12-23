@@ -39,6 +39,12 @@ export const EyeIcon = () => (
   </Icon>
 );
 
+export const HeadsetIcon = () => (
+  <Icon>
+    <path d="M3 9.5A2.5 2.5 0 0 1 5.5 7h13A2.5 2.5 0 0 1 21 9.5v5a2.5 2.5 0 0 1-2.5 2.5H16l-2.2-2.6a2.4 2.4 0 0 0-3.6 0L8 17H5.5A2.5 2.5 0 0 1 3 14.5Z" />
+  </Icon>
+);
+
 export const SunIcon = () => (
   <Icon>
     <circle cx="12" cy="12" r="4" />
@@ -132,3 +138,83 @@ export const ShareIcon = () => (
     <path d="m8.2 10.8 7.6-4.1M8.2 13.2l7.6 4.1" />
   </Icon>
 );
+
+export const InfoIcon = () => (
+  <Icon width={14} height={14} strokeWidth={1.8}>
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="M12 16v-4.5" />
+    <circle cx="12" cy="8" r="0.6" fill="currentColor" stroke="none" />
+  </Icon>
+);
+
+/** Distinct minimal icons for each WMO cloud genus, sized for compact layer rows. */
+export function CloudGenusIcon({ genus }: { readonly genus: string }) {
+  switch (genus) {
+    case "cirrus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M3 15c4-3 8-3 14-6 1.5-.8 3-1 4-1" />
+          <path d="M5 10c3-2 7-2 11-4" />
+        </Icon>
+      );
+    case "cirrocumulus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M3 10c1.5-1.5 3-1.5 4.5 0s3 1.5 4.5 0 3-1.5 4.5 0 3 1.5 4.5 0" />
+          <path d="M4 15c1.5-1.5 3-1.5 4.5 0s3 1.5 4.5 0 3-1.5 4.5 0" />
+        </Icon>
+      );
+    case "cirrostratus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <circle cx="12" cy="10" r="4.5" strokeDasharray="2 2" />
+          <path d="M3 16h18" />
+        </Icon>
+      );
+    case "altocumulus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M4 13a2.5 2.5 0 0 1 2.2-2.5 3 3 0 0 1 5.6 0A2.5 2.5 0 0 1 14 13Z" />
+          <path d="M11 16a2 2 0 0 1 1.8-2 2.5 2.5 0 0 1 4.4 0A2 2 0 0 1 19 16Z" />
+        </Icon>
+      );
+    case "altostratus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M3 9h18M5 13h14M3 17h18" />
+        </Icon>
+      );
+    case "stratocumulus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M3 15a2.8 2.8 0 0 1 2.5-2.8 3.6 3.6 0 0 1 6.5-1.2 3.2 3.2 0 0 1 5.8 1.2A2.5 2.5 0 0 1 21 15Z" />
+        </Icon>
+      );
+    case "stratus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <rect x="3" y="10" width="18" height="5" rx="2.5" />
+        </Icon>
+      );
+    case "nimbostratus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M4 13a3 3 0 0 1 2.7-3 4 4 0 0 1 7.6-.8A3 3 0 0 1 20 13Z" />
+          <path d="M8 16l-1 4M12 16l-1 4M16 16l-1 4" />
+        </Icon>
+      );
+    case "cumulonimbus":
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M5 7h15l-2 3h-3v6H8v-6H5Z" />
+          <path d="M11 16l-1.5 4M14 16l-1.5 4" />
+        </Icon>
+      );
+    default:
+      return (
+        <Icon width={16} height={16} strokeWidth={1.6}>
+          <path d="M5 17h14a3.5 3.5 0 0 0 .5-6.9A5 5 0 0 0 9.6 8.5 4 4 0 0 0 5 17Z" />
+        </Icon>
+      );
+  }
+}

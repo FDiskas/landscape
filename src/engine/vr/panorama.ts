@@ -1,0 +1,239 @@
+import { UNIT } from "../bakeLayout";
+import type { Vec3 } from "../catalog";
+import type { Frame, Quality, Region } from "../frame";
+import { bindTexture, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "../gl";
+import { CUBE_FACES, faceDirection } from "./cubeFaces";
+import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
+import { DepthSurface } from "./depthSurface";
+import { Refinement, type RefinementTile, type Stage } from "./refinement";
+import { TileCursor } from "./tileCursor";
+import type { TraceTile } from "./traceTile";
+import type { EyeView } from "./vrPicture";
+
+export interface PanoramaPrograms {
+  readonly store: ShaderProgram;
+  readonly mesh: ShaderProgram;
+}
+
+export interface PanoramaSource {
+  readonly frame: Frame;
+  /** From coarse to fine. */
+  readonly stages: readonly Stage[];
+  /** Format of the light: without alpha and with few bits, because it takes most of the memory. */
+  readonly colorFormat: number;
+  readonly programs: PanoramaPrograms;
+  /** Traces a part of a tile. */
+  readonly trace: (tile: RefinementTile, region: Region) => void;
+  readonly tile: TraceTile;
+}
+
+/** Rays of one kind cost about the same; those on the ground cost up to ten times more than those in the sky. */
+export type RayKind = `${"sky" | "ground"} ${Quality}`;
+
+const COLOR_UNIT = UNIT.image;
+const DISTANCE_UNIT = UNIT.history;
+/** Angle (degrees) of the tightest blur in the lens pass, which the glow here repeats. */
+const NEAREST_GLOW_DEG = 0.2;
+const FACE_DEG = 90;
+/** Above this (as a sine) a tile usually shows only sky. */
+const SKY_HEIGHT = 0.3;
+
+function tileDirection({ stage, face, edge, origin }: RefinementTile): Vec3 {
+  const middle = (corner: number) => (2 * corner + edge) / stage.faceSize - 1;
+  return faceDirection(CUBE_FACES[face]!, middle(origin[0]), middle(origin[1]));
+}
+
+function kindOf(tile: RefinementTile): RayKind {
+  return `${tileDirection(tile)[1] > SKY_HEIGHT ? "sky" : "ground"} ${tile.stage.quality}`;
+}
+
+/**
+ * The whole sphere of light around one point, with the distance of every part of it. It is traced in small pieces,
+ * coarse first; each stage fills a mipmap level of one cube, so every part can be shown as sharp as it is finished.
+ * Each eye looks at it as a surface with real depth.
+ */
+export class Panorama {
+  private readonly color: WebGLTexture;
+  private readonly distance: WebGLTexture;
+  private readonly distanceFaceSize: number;
+  private readonly refinement: Refinement;
+  private current: { readonly tile: RefinementTile; readonly cursor: TileCursor } | null = null;
+  private readonly framebuffer: WebGLFramebuffer | null;
+  private readonly surface: DepthSurface;
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly source: PanoramaSource,
+  ) {
+    const { stages } = source;
+    this.refinement = new Refinement(stages);
+    const finest = stages.at(-1)!.faceSize;
+    this.distanceFaceSize = Math.min(DISTANCE_FACE_SIZE, finest);
+    this.color = createCube(gl, {
+      internalFormat: source.colorFormat,
+      faceSize: finest,
+      levels: 1 + Math.log2(finest),
+      filters: { min: gl.LINEAR_MIPMAP_LINEAR, mag: gl.LINEAR },
+    });
+    this.distance = createCube(gl, {
+      internalFormat: gl.R16F,
+      faceSize: this.distanceFaceSize,
+      levels: 1 + Math.log2(this.distanceFaceSize / stages[0]!.faceSize),
+      // Coarse distances are smoothed, or the ground would lie in steps; the finest keep their outlines.
+      filters: { min: gl.LINEAR_MIPMAP_NEAREST, mag: gl.NEAREST },
+    });
+    this.framebuffer = gl.createFramebuffer();
+    this.surface = new DepthSurface(gl);
+  }
+
+  /** Stages that the whole sphere has finished. */
+  get finishedStages(): number {
+    return this.refinement.finishedStages;
+  }
+
+  /** Whether there is a picture in every direction. */
+  get canBeShown(): boolean {
+    return this.finishedStages > 0;
+  }
+
+  /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */
+  progressAt(gaze: Vec3): number {
+    if (this.canBeShown) return this.refinement.progressAt(gaze);
+    const { current } = this;
+    const openTile = current && !current.cursor.isDone ? current.cursor.progress / CUBE_FACES.length : 0;
+    return this.refinement.coverage + openTile;
+  }
+
+  /** Edge (px) of a face at its sharpest. */
+  get faceSize(): number {
+    return this.finestStage.faceSize;
+  }
+
+  /** Chooses the tile that the next rays belong to and tells their kind; null when `mostStages` are finished there. */
+  aim(gaze: Vec3, mostStages?: number): RayKind | null {
+    if (!this.current || this.current.cursor.isDone) {
+      const tile = this.refinement.next(gaze, mostStages);
+      this.current = tile && { tile, cursor: new TileCursor(tile.edge) };
+    }
+    return this.current && kindOf(this.current.tile);
+  }
+
+  /** Traces about this many rays of the tile that `aim` chose, at most until its end. Returns how many it traced. */
+  trace(rays: number): number {
+    if (!this.current) return 0;
+    const { tile, cursor } = this.current;
+    const region = cursor.next(rays);
+    this.source.trace(tile, region);
+    if (cursor.isDone) this.finish(tile);
+    return region.width * region.height;
+  }
+
+  /** Lets the shown sharpness follow what is finished. */
+  fade(seconds: number): void {
+    this.refinement.fade(seconds);
+  }
+
+  drawEye(view: EyeView): void {
+    bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.distance);
+    this.surface.draw(view, {
+      program: this.source.programs.mesh,
+      uniforms: { ...this.bindLight(), distanceTex: DISTANCE_UNIT, distanceLod: this.finishedDistanceLod },
+      cornerLods: (patch) => this.refinement.cornerLods(patch),
+    });
+  }
+
+  /** Draws a finished face in its final colours, with a program made of `FINISH_FACE`. */
+  drawFace(program: ShaderProgram, face: number, { framebuffer, viewport }: Pick<EyeView, "framebuffer" | "viewport">): void {
+    const gl = this.gl;
+    program.use({ ...this.bindLight(), face, faceResolution: [viewport.width, viewport.height] });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+    drawFullscreenTriangle(gl);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** The finest distances (km) of a face, row by row. */
+  readDistances(face: number): number[] {
+    const gl = this.gl;
+    const size = this.distanceFaceSize;
+    const pixels = new Float32Array(size * size * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, null, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, this.distance, 0);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.FLOAT, pixels);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return Array.from({ length: size * size }, (_, pixel) => pixels[pixel * 4]!);
+  }
+
+  dispose(): void {
+    const gl = this.gl;
+    gl.deleteTexture(this.color);
+    gl.deleteTexture(this.distance);
+    gl.deleteFramebuffer(this.framebuffer);
+    this.surface.dispose();
+  }
+
+  private get finestStage(): Stage {
+    return this.refinement.stages.at(-1)!;
+  }
+
+  /** The sharpest distances that the whole sphere has. Changing them moves nothing for an eye at the centre. */
+  private get finishedDistanceLod(): number {
+    const { faceSize } = this.refinement.stages[Math.max(0, this.finishedStages - 1)]!;
+    return Math.max(0, this.distanceLodOf(faceSize));
+  }
+
+  /** Below 0 for stages that are too fine to keep distances. */
+  private distanceLodOf(faceSize: number): number {
+    return Math.log2(this.distanceFaceSize / faceSize);
+  }
+
+  /** Binds the light and returns the inputs that turn it into final colours. */
+  private bindLight(): UniformValues {
+    bindTexture(this.gl, COLOR_UNIT, this.gl.TEXTURE_CUBE_MAP, this.color);
+    const glowLod = Math.log2((NEAREST_GLOW_DEG * this.finestStage.faceSize) / FACE_DEG);
+    return { ...this.source.frame.scene.grade, panoramaTex: COLOR_UNIT, glowLod };
+  }
+
+  /** Fills the levels below a finished one, which bloom and local contrast read. */
+  private blurFrom(lod: number): void {
+    const gl = this.gl;
+    bindTexture(gl, COLOR_UNIT, gl.TEXTURE_CUBE_MAP, this.color);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_BASE_LEVEL, lod);
+    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_BASE_LEVEL, 0);
+  }
+
+  private finish(tile: RefinementTile): void {
+    this.store(tile);
+    const finishedBefore = this.finishedStages;
+    this.refinement.complete(tile);
+    if (this.finishedStages > finishedBefore) this.blurFrom(tile.stage.lod);
+  }
+
+  /** Copies a finished tile into its level: sample n counts for 1/(n+1) of the average. */
+  private store({ stage, face, edge, origin }: RefinementTile): void {
+    const gl = this.gl;
+    const distanceLod = this.distanceLodOf(stage.faceSize);
+    const withDistance = distanceLod >= 0 && stage.sample === 0;
+    const target = gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
+    const inputs = this.source.tile.bindFinished();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, this.color, stage.lod);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, target, withDistance ? this.distance : null, Math.max(0, distanceLod));
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, withDistance ? gl.COLOR_ATTACHMENT1 : gl.NONE]);
+    gl.viewport(0, 0, stage.faceSize, stage.faceSize);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(origin[0], origin[1], edge, edge);
+    this.source.programs.store.use({ ...inputs, tileOrigin: origin });
+    if (stage.sample > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, 1 / (stage.sample + 1));
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+    }
+    drawFullscreenTriangle(gl);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+}

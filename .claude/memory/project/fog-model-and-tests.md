@@ -1,27 +1,28 @@
 ---
 name: fog-model-and-tests
-description: How the valley fog is built now (bank, film, slope mist, soft shadow, breathing), why each piece exists, what was rejected, and how fog was measured on this Mac
-keywords: [fog, traceFog, slopeMist, fogLayer, bands, god rays, shadow, breathing, performance, export, determinism]
-source: user fog task, Dec 2026 (realism of strong fog vs fog off)
-updated: 2026-12-18
+description: Fog is cloud on the ground: valley-floor texture, Fog top = top above water, fog weather from sun/wind/cloud, span-sampled march; user rules, causes of the old floating bands, how to test
+keywords: [fog, traceFog, fogDensity, valleyFloor, fogWeather, fog top, bands, steam, burn-off, inversion, transmittance, performance]
+source: user fog task Dec 2026 (Fjord noon fog 0.19 floated as striped bands)
+updated: 2026-12-19
 ---
 
 ### Rule / Fact
-- Fog code is in `src/engine/shaders/trace.ts`, section "valley fog". Marched bank (`traceFog`, 20 steps, 14 in motion) plus `slopeMist` (closed form at the terrain hit, no steps).
-- `fogLayer()` = Fog height x film factor: below fog 0.45 the layer thins to a film on the water (12 % of the setting at fog 0) and density is boosted so it stays a visible line.
-- Bank top and patches come from two turned plan lattices plus a 14 km swell (`fogBody`); coverage saturates as `1-exp(-1.1 fog)`, so fog 3 is never a slab.
-- Colour comes from `fogHorizonAir` (horizon sky in the ray's azimuth), not from the sky colour along the ray: a downward ray otherwise takes the dark blue of the ground below the horizon.
-- Shadow in fog (`fogSunlight`): penumbra grows with distance to the ridge, smeared per sample, floor `FOG_SHADOW_FLOOR`; cloud shade (`cloudShadow`) is read once per ray. Never a hard wedge.
-- Fog drifts with the cloud wind at 30 % and breathes (`fogPhase` uniform = clock). Export uses the viewport clock: paused and never played means clock 0, so the same hash gives a byte-identical export.
+User rules (Dec 2026, overrides the older "fog must not read as cloud / lifted off the ground" direction):
+- Fog is a cloud touching the surface: base on water and ground, never a floating sheet. Slopes and peaks rise out of it.
+- Fog top (`fogHeight`, km in URL, shown as "N m above water") is the top's height above the water, or above the valley floor where no water lies below. Fog (`fog`) is density only. Neither secretly changes the other.
+- Fog follows weather: sun burns from top and land first, wind breaks it and pushes it upslope, cold air steams off water, calm clear nights pool it in hollows. One system everywhere (Real Earth included).
+
+Code: `trace/fog.ts`, `trace/fogConstants.ts`, `src/engine/valleyFloor.ts` (CPU grid from the height probe, RG32F 64x64 on `UNIT.valleyFloor`: R valley floor = min within ~6 km, G hollow floor = min within ~2 km, both box-blurred), `src/engine/fogWeather.ts` (`fogWeather` vec4: burn, wind, steam, pooling from sun height, moonlight, Clouds, Ripples, preset storminess). `fogWind` comes from the cloud wind in frameUniforms. Slope mist (`slopeMist`) was removed: one fog volume only.
 
 ### Why
-- The evenly spaced bands at fog edges were the layer noise squeezed vertically by a fixed factor and read at absolute height. Fix: bend the cut height with the bank's plan noise and fade the veils.
-- Vertical streaks on cliff walls came from plan-only noise on steep faces. A height-aware 3D noise fixed it but looked like chopped dashes; the cliff gate (`gentle`, `n.y`) was kept instead. A per-pixel direction from the surface normal draws hairline scribbles: use one fixed direction.
-- Rejected: holding sun terms over two steps (0 % gain), shorter fog range (no gain), 16 steps (visible error), reduced-resolution fog (needs a second pass and per-pixel compositing with foliage; not worth it at about 6 ms).
-- Fog adds brightness when softer shadow and denser veils replace dark water: trim `FOG_LIGHT_SCALE` and the veil mean to hold scenes within 5 %.
+- The floating bands came from `fogFloor = max(waterLevel, earth.patchMinElevationKm)`: the DEM patch minimum (367 m at lat 62.1 lon 7.09) is far above the carved fjord water at 0 m. The stripes were `FOG_LAYERS` veil noise squeezed vertically; the straight cuts were a flat ceiling; `fogLayer()` let Fog change the thickness.
+- Grain in thin far fog: one sample per 1.5 km step against 0.55 km billows. Fixed by spending steps only on ray spans under the fog ceiling (scouts + interpolated crossings) and filtering noise over half the step (`FOG_STEP_FILTER`). Placing steps alone did not help.
+- Density decay and the soft-top depth are fixed lengths (`FOG_DECAY_KM`, `FOG_SOFT_KM`), shore width is fixed (`FOG_SHORE_KM`): any of them scaled by Fog top made the top setting change density.
+- Heights in the fog march use `fogAltitude` (adds `earthDrop`); flat-frame heights put far fog above the curved water.
 
 ### How to apply
-- Screenshot harness gives run-to-run noise in fog (hf rms 2.5 to 3.5): never judge fog grain from one shot; alternate builds for timing (frame time drifts 10 %).
-- Test scenes: fjord dawn hash with `fog=` changed; low camera `c.altitude=0.012` for the film; highlands low camera yaw 1.5 for slope wisps.
+- Check that Fog top only moves the top with a transmittance-only build (return `mist.a` in `renderLocalView`): rays that stay under both tops must give equal values (0.3 vs 0.5 km gave 67.3 / 67.3). Pick tops well above the camera, or the soft top zone differs.
+- Frame time is measured per trace draw (1px readPixels hook), alternating A/B static builds; drift is about 10 % between rounds. New fog: faster where both builds fill the view with fog (dawn fjord 25.0 -> 22.5 ms, inside fog 46.3 -> 43.7 ms at 1000x560), about +1.3 ms on the noon reproduction view (the old fog skipped most of it), equal on a 390x844 canvas.
+- Evidence of this pass: `.claude/references/fog-pass/` (untracked). The Bash tool runs zsh: `set -- $v` does not split words; put such loops in a `#!/bin/bash` script.
 
-Related: [[renderer-gotchas]], [[footprint-lod-audit]]
+Related: [[renderer-gotchas]], [[footprint-lod-audit]], [[blue-noise-sampling]]

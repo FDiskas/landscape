@@ -1,0 +1,77 @@
+import type { EarthDem } from "./earthDem";
+import { WebGpuFailureError } from "./gl";
+import type { LandscapeRenderer, RenderBackend } from "./landscapeRenderer";
+import { WebGlRenderer } from "./webglRenderer";
+
+/** How often the graphics device may vanish under WebGPU before the page settles for WebGL 2. */
+const MAX_WEBGPU_LOSSES = 2;
+
+const BACKEND_FLAG = "renderer";
+const BACKEND_FLAG_VALUES: Readonly<Record<string, RenderBackend>> = { webgpu: "webgpu", webgl: "webgl2", webgl2: "webgl2" };
+
+/** The backend named in the page address (`?renderer=webgpu|webgl`), or null. */
+export function requestedBackend(query: string): RenderBackend | null {
+  return BACKEND_FLAG_VALUES[new URLSearchParams(query).get(BACKEND_FLAG) ?? ""] ?? null;
+}
+
+/** What a person can choose; Auto leaves it to the page. */
+export type BackendChoice = RenderBackend | "auto";
+
+export const BACKEND_OPTIONS: readonly { readonly id: BackendChoice; readonly label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "webgpu", label: "WebGPU" },
+  { id: "webgl2", label: "WebGL" },
+];
+
+export const backendChoiceIn = (query: string): BackendChoice => requestedBackend(query) ?? "auto";
+
+/** The page address that asks for this backend, so that a reload keeps the choice. */
+export function addressWithBackend(address: string, choice: BackendChoice): string {
+  const url = new URL(address);
+  if (choice === "auto") url.searchParams.delete(BACKEND_FLAG);
+  else url.searchParams.set(BACKEND_FLAG, choice === "webgpu" ? "webgpu" : "webgl");
+  return url.href;
+}
+
+/** WebXR draws through WebGL, so a page that can open in a headset starts with it, unless the address says otherwise. */
+export function backendForPage(query: string, hasHeadset: boolean): RenderBackend | null {
+  return requestedBackend(query) ?? (hasHeadset ? "webgl2" : null);
+}
+
+/** Picks the graphics backend: WebGPU first, WebGL 2 for good once WebGPU has proved unreliable here. */
+export class RendererChoice {
+  private losses = 0;
+  private hasGivenUpWebGpu = false;
+
+  constructor(private readonly requested: RenderBackend | null) {}
+
+  get preferred(): RenderBackend {
+    return this.requested === "webgl2" || this.hasGivenUpWebGpu ? "webgl2" : "webgpu";
+  }
+
+  recordWebGpuFailure(problem: Error | null): void {
+    this.losses += 1;
+    if (problem instanceof WebGpuFailureError || this.losses >= MAX_WEBGPU_LOSSES) this.hasGivenUpWebGpu = true;
+  }
+
+  async create(canvas: HTMLCanvasElement, earthDem: EarthDem): Promise<LandscapeRenderer> {
+    if (this.preferred === "webgpu") {
+      const renderer = await this.tryWebGpu(canvas, earthDem);
+      if (renderer) return renderer;
+      this.hasGivenUpWebGpu = true;
+    }
+    return WebGlRenderer.create(canvas, earthDem);
+  }
+
+  /** Null when WebGPU cannot start. The canvas is then still free for WebGL. */
+  private async tryWebGpu(canvas: HTMLCanvasElement, earthDem: EarthDem): Promise<LandscapeRenderer | null> {
+    if (!("gpu" in navigator)) return null;
+    try {
+      const { createWebGpuRenderer } = await import("./webgpu/webgpuRenderer");
+      return await createWebGpuRenderer(canvas, earthDem);
+    } catch (problem) {
+      console.warn("WebGPU could not start; using WebGL 2.", problem);
+      return null;
+    }
+  }
+}

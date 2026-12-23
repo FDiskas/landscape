@@ -1,5 +1,4 @@
-import { useMemo, useState } from "react";
-import type { CameraState } from "../engine/camera";
+import { useMemo, useState, type RefObject } from "react";
 import { DEVICE_PROFILES, detectDeviceClass, exportReadoutEnabled } from "../engine/capabilities";
 import { LANDSCAPES } from "../engine/catalog";
 import type { SceneSettings } from "../engine/settings";
@@ -9,7 +8,6 @@ import {
   encodeJpeg,
   fitResolution,
   looksBlank,
-  meanBrightness,
   resolutionOptions,
   type QualityOption,
   type ResolutionOption,
@@ -33,7 +31,7 @@ function fileName(settings: SceneSettings, size: { readonly width: number; reado
   return `landscape-${place}-${settings.lighting}-${settings.seed}-${size.width}x${size.height}.jpg`;
 }
 
-function reducedSizeNotice(asked: ResolutionOption, saved: ImageData): string {
+function reducedSizeNotice(asked: ResolutionOption, saved: { readonly width: number; readonly height: number }): string {
   return `Saved at ${saved.width} × ${saved.height}, not ${asked.width} × ${asked.height}: this device does not have enough graphics memory for the larger size. Pick a smaller size to skip this step.`;
 }
 
@@ -48,15 +46,13 @@ class BlankPictureError extends Error {
   }
 }
 
-/** What a wallpaper shows: the scene, the view and what is drawn over the render. */
 export interface WallpaperView {
-  readonly settings: SceneSettings;
-  readonly camera: CameraState;
   readonly decorate?: StillRequest["decorate"];
+  readonly overlay?: RefObject<HTMLCanvasElement | null>;
 }
 
 /** Owns the export choices and runs a tiled render into a downloaded JPG. */
-export function useWallpaperExport(controller: ViewportController | null, { settings, camera, decorate }: WallpaperView) {
+export function useWallpaperExport(controller: ViewportController | null, { decorate, overlay }: WallpaperView) {
   const resolutions = useMemo(resolutionOptions, []);
   const [resolution, setResolution] = useState<ResolutionOption>(resolutions[0] as ResolutionOption);
   const [quality, setQuality] = useState<QualityOption>(defaultQuality);
@@ -69,6 +65,7 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
 
   async function save(): Promise<void> {
     if (!controller || job) return;
+    const snapshot = controller.snapshot();
     const target = fitResolution(resolution, controller.maxImageSize);
     const abort = new AbortController();
     const label = `${target.width} × ${target.height} · ${quality.label}`;
@@ -93,9 +90,8 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
     try {
       record({ screenBrightness: controller.screenBrightness() });
       const started = performance.now();
-      const image = await controller.renderStill({
-        settings,
-        camera,
+      const still = await controller.renderStill({
+        ...snapshot,
         width: target.width,
         height: target.height,
         samples: quality.samples,
@@ -103,13 +99,17 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
         decorate,
         onProgress: (progress) => setJob((current) => current && { ...current, progress }),
       });
-      const pictureBrightness = meanBrightness(image);
-      record({ rendered: `${image.width} × ${image.height}`, renderMs: performance.now() - started, pictureBrightness });
-      if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
-      const file = await encodeJpeg(image);
-      downloadBlob(file, fileName(settings, image));
-      record({ fileBytes: file.size, result: "saved" });
-      if (image.width !== target.width) setNotice(reducedSizeNotice(target, image));
+      try {
+        const pictureBrightness = still.brightness;
+        record({ rendered: `${still.width} × ${still.height}`, renderMs: performance.now() - started, pictureBrightness });
+        if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
+        const file = await still.encodeJpeg();
+        downloadBlob(file, fileName(snapshot.settings, still));
+        record({ fileBytes: file.size, result: "saved" });
+        if (still.width !== target.width) setNotice(reducedSizeNotice(target, still));
+      } finally {
+        still.dispose();
+      }
     } catch (problem) {
       if (abort.signal.aborted) {
         record({ result: "cancelled" });
@@ -132,8 +132,9 @@ export function useWallpaperExport(controller: ViewportController | null, { sett
   async function saveScreenView(): Promise<void> {
     if (!controller) return;
     try {
-      const image = controller.captureView(decorate);
-      downloadBlob(await encodeJpeg(image), fileName(settings, image));
+      const snapshot = controller.snapshot();
+      const image = controller.captureView(overlay?.current);
+      downloadBlob(await encodeJpeg(image), fileName(snapshot.settings, image));
       setError(null);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
