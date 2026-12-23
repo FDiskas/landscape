@@ -1,3 +1,4 @@
+import { isHeadsetBrowser } from "./capabilities";
 import type { EarthDem } from "./earthDem";
 import { WebGpuFailureError } from "./gl";
 import type { LandscapeRenderer, RenderBackend } from "./landscapeRenderer";
@@ -33,20 +34,26 @@ export function addressWithBackend(address: string, choice: BackendChoice): stri
   return url.href;
 }
 
-/** WebXR draws through WebGL, so a page that can open in a headset starts with it, unless the address says otherwise. */
-export function backendForPage(query: string, hasHeadset: boolean): RenderBackend | null {
-  return requestedBackend(query) ?? (hasHeadset ? "webgl2" : null);
-}
+/**
+ * Whether live 3D must keep away from WebGL. A headset's browser compiles WebGL shaders on the thread that draws all of
+ * its windows, so ours stop the whole browser for minutes. Its WebGPU compiles beside that thread.
+ */
+export const avoidsWebGl = (): boolean => isHeadsetBrowser() && "gpu" in navigator;
+
+const ONLY_WEBGPU = "Live 3D needs WebGPU in this headset, and it stopped working. Reload the page to try again.";
 
 /** Picks the graphics backend: WebGPU first, WebGL 2 for good once WebGPU has proved unreliable here. */
 export class RendererChoice {
   private losses = 0;
   private hasGivenUpWebGpu = false;
 
-  constructor(private readonly requested: RenderBackend | null) {}
+  constructor(
+    private readonly requested: RenderBackend | null,
+    private readonly mayUseWebGl = true,
+  ) {}
 
   get preferred(): RenderBackend {
-    return this.requested === "webgl2" || this.hasGivenUpWebGpu ? "webgl2" : "webgpu";
+    return (this.requested === "webgl2" && this.mayUseWebGl) || this.hasGivenUpWebGpu ? "webgl2" : "webgpu";
   }
 
   recordWebGpuFailure(problem: Error | null): void {
@@ -60,6 +67,7 @@ export class RendererChoice {
       if (renderer) return renderer;
       this.hasGivenUpWebGpu = true;
     }
+    if (!this.mayUseWebGl) throw new Error(ONLY_WEBGPU);
     return WebGlRenderer.create(canvas, earthDem);
   }
 

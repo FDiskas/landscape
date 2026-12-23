@@ -12,23 +12,36 @@ const vec3 FACE_RIGHT[6]=vec3[6](${glslVectors("right")});
 const vec3 FACE_UP[6]=vec3[6](${glslVectors("up")});
 `;
 
+/** Light and distance (km) of a tile that the page's camera shader traced, as `STORE_TILE` reads them. */
+export const PACK_TILE = /* glsl */ `
+${COMMON}
+uniform sampler2D lightTex, tileStatsTex;
+out vec4 frag;
+void main(){
+  ivec2 texel=ivec2(gl_FragCoord.xy);
+  frag=vec4(texelFetch(lightTex,texel,0).rgb,texelFetch(tileStatsTex,texel,0).z);
+}
+`;
+
 /**
  * Moves a finished tile into the panorama. Its small format keeps 6 bits of red and green and 5 of blue below the
  * leading one, too few for a smooth sky, so noise as large as one step hides the steps.
  */
 export const STORE_TILE = /* glsl */ `
 ${COMMON}
-uniform sampler2D tileColorTex, tileDistanceTex;
+// Light, and in the fourth number the distance (km) that it comes from.
+uniform sampler2D tileTex;
 uniform vec2 tileOrigin;
 layout(location=0) out vec4 frag;
 layout(location=1) out float distanceKm;
 void main(){
   ivec2 texel=ivec2(gl_FragCoord.xy)-ivec2(tileOrigin);
-  vec3 light=max(texelFetch(tileColorTex,texel,0).rgb,0.);
+  vec4 traced=texelFetch(tileTex,texel,0);
+  vec3 light=max(traced.rgb,0.);
   vec3 stepSize=exp2(floor(log2(max(light,vec3(1e-4))))-vec3(6,6,5));
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,7),503u).xyz-.5;
   frag=vec4(max(light+noise*stepSize,0.),1);
-  distanceKm=texelFetch(tileDistanceTex,texel,0).r;
+  distanceKm=traced.a;
 }
 `;
 

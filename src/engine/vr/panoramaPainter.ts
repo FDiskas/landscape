@@ -1,4 +1,5 @@
 import type { Vec3 } from "../catalog";
+import type { GpuFence, GpuFences } from "../landscapeRenderer";
 import type { Panorama, RayKind } from "./panorama";
 import { RayBudget } from "./rayBudget";
 import { FEWEST_RAYS } from "./tileCursor";
@@ -18,12 +19,12 @@ export class PanoramaPainter implements VrPicture {
   private readonly budgets = new Map<RayKind, RayBudget>();
   /** The one that chose the last rays, and gets the blame for a late frame. */
   private budget = new RayBudget();
-  private fence: WebGLSync | null = null;
+  private fence: GpuFence | null = null;
   /** Frame time (ms) without any painting. A headset that is slow by itself must not stop the painting. */
   private usualMs = 0;
 
   constructor(
-    private readonly gl: WebGL2RenderingContext,
+    private readonly fences: GpuFences,
     private readonly panorama: Panorama,
   ) {}
 
@@ -58,7 +59,7 @@ export class PanoramaPainter implements VrPicture {
     const rays = this.budget.next();
     if (rays === 0) return;
     this.trace(rays, kind, gaze);
-    this.fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    this.fence = this.fences.createFence();
     // The first picture was made in a hurry; from now on the eye pictures need most of each frame.
     if (panorama.canBeShown !== hadPicture) this.budgets.clear();
   }
@@ -81,15 +82,15 @@ export class PanoramaPainter implements VrPicture {
   }
 
   dispose(): void {
-    this.gl.deleteSync(this.fence);
+    if (this.fence) this.fences.deleteFence(this.fence);
     this.fence = null;
     this.panorama.dispose();
   }
 
   private isGpuBusy(): boolean {
     if (!this.fence) return false;
-    if (this.gl.getSyncParameter(this.fence, this.gl.SYNC_STATUS) !== this.gl.SIGNALED) return true;
-    this.gl.deleteSync(this.fence);
+    if (!this.fences.isFenceDone(this.fence)) return true;
+    this.fences.deleteFence(this.fence);
     this.fence = null;
     return false;
   }

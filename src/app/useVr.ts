@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CameraState } from "../engine/camera";
 import type { ViewportController } from "./viewport";
 import { describeCrash, describeVisit, reasonOf } from "./vrMessages";
 import { detectVrSupport, type VrSupport } from "./vrSupport";
+import { visitInVr } from "./vrVisit";
 
-const WEBGPU_REASON = "VR needs WebGL. Open the preview quality menu and choose WebGL as the renderer.";
+const NO_FLOAT_REASON = "This graphics chip cannot draw this view for a headset.";
+
+export interface VrPage {
+  readonly camera: CameraState;
+  /** Why the page cannot draw live 3D; null when nothing went wrong. */
+  readonly problem: string | null;
+  readonly pause: () => void;
+  /** Starts the page's renderer where it waits to be asked for. */
+  readonly startLive: () => void;
+}
 
 export interface VrControl {
   /** Whether a headset is here. */
@@ -16,7 +27,10 @@ export interface VrControl {
 }
 
 /** Finds out whether VR can start, and opens the view in the headset when asked. */
-export function useVr(controller: ViewportController | null, pause: () => void): VrControl {
+export function useVr(controller: ViewportController | null, page: VrPage): VrControl {
+  const isInVr = useRef(false);
+  const latest = useRef({ controller, page });
+  latest.current = { controller, page };
   const [support, setSupport] = useState<VrSupport | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -37,22 +51,33 @@ export function useVr(controller: ViewportController | null, pause: () => void):
     if (!support) return setMessage("Still looking for a headset. Try again in a moment.");
     if (!support.available) return setMessage(support.reason);
     const { xr } = navigator;
-    if (!controller || !xr) return setMessage("The view is still loading. Try again in a moment.");
-    if (!controller.canDrawVr) return setMessage(WEBGPU_REASON);
+    if (!xr || isInVr.current) return;
+    const { controller, page } = latest.current;
+    if (controller && !controller.canDrawVr) return setMessage(NO_FLOAT_REASON);
+    isInVr.current = true;
     setMessage(null);
-    pause();
-    controller.enterVr(xr).then(
-      (visit) => {
-        const summary = describeVisit(visit);
-        console.info(summary);
-        setMessage(summary);
-      },
-      (problem) => {
-        console.error("VR stopped.", problem);
-        setMessage(`VR stopped: ${reasonOf(problem)}`);
-      },
-    );
-  }, [controller, pause, support]);
+    page.pause();
+    page.startLive();
+    visitInVr(xr, {
+      camera: controller?.camera ?? page.camera,
+      findHost: () => latest.current.controller,
+      findProblem: () => latest.current.page.problem,
+    })
+      .then(
+        (visit) => {
+          const summary = describeVisit(visit);
+          console.info(summary);
+          setMessage(summary);
+        },
+        (problem) => {
+          console.error("VR stopped.", problem);
+          setMessage(`VR stopped: ${reasonOf(problem)}`);
+        },
+      )
+      .finally(() => {
+        isInVr.current = false;
+      });
+  }, [support]);
 
   const dismissMessage = useCallback(() => setMessage(null), []);
   return { available: support?.available ?? false, message, press, dismissMessage };

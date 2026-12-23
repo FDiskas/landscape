@@ -1,13 +1,13 @@
 import { UNIT } from "../bakeLayout";
 import type { Vec3 } from "../catalog";
-import type { Frame, Quality, Region } from "../frame";
+import type { Quality } from "../frame";
 import { bindTexture, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "../gl";
 import { CUBE_FACES, faceDirection } from "./cubeFaces";
 import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
 import { DepthSurface } from "./depthSurface";
 import { Refinement, type RefinementTile, type Stage } from "./refinement";
 import { TileCursor } from "./tileCursor";
-import type { TraceTile } from "./traceTile";
+import type { TileTracer, TracedView } from "./tileTracer";
 import type { EyeView } from "./vrPicture";
 
 export interface PanoramaPrograms {
@@ -16,15 +16,13 @@ export interface PanoramaPrograms {
 }
 
 export interface PanoramaSource {
-  readonly frame: Frame;
+  readonly view: TracedView;
   /** From coarse to fine. */
   readonly stages: readonly Stage[];
   /** Format of the light: without alpha and with few bits, because it takes most of the memory. */
   readonly colorFormat: number;
   readonly programs: PanoramaPrograms;
-  /** Traces a part of a tile. */
-  readonly trace: (tile: RefinementTile, region: Region) => void;
-  readonly tile: TraceTile;
+  readonly tracer: TileTracer;
 }
 
 /** Rays of one kind cost about the same; those on the ground cost up to ten times more than those in the sky. */
@@ -60,6 +58,7 @@ export class Panorama {
   private current: { readonly tile: RefinementTile; readonly cursor: TileCursor } | null = null;
   private readonly framebuffer: WebGLFramebuffer | null;
   private readonly surface: DepthSurface;
+  private isDisposed = false;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -123,8 +122,9 @@ export class Panorama {
     if (!this.current) return 0;
     const { tile, cursor } = this.current;
     const region = cursor.next(rays);
-    this.source.trace(tile, region);
-    if (cursor.isDone) this.finish(tile);
+    const { tracer, view } = this.source;
+    tracer.trace(view, tile, region);
+    if (cursor.isDone) tracer.collect(tile, (inputs) => this.finish(tile, inputs));
     return region.width * region.height;
   }
 
@@ -167,6 +167,7 @@ export class Panorama {
 
   dispose(): void {
     const gl = this.gl;
+    this.isDisposed = true;
     gl.deleteTexture(this.color);
     gl.deleteTexture(this.distance);
     gl.deleteFramebuffer(this.framebuffer);
@@ -192,7 +193,7 @@ export class Panorama {
   private bindLight(): UniformValues {
     bindTexture(this.gl, COLOR_UNIT, this.gl.TEXTURE_CUBE_MAP, this.color);
     const glowLod = Math.log2((NEAREST_GLOW_DEG * this.finestStage.faceSize) / FACE_DEG);
-    return { ...this.source.frame.scene.grade, panoramaTex: COLOR_UNIT, glowLod };
+    return { ...this.source.view.frame.scene.grade, panoramaTex: COLOR_UNIT, glowLod };
   }
 
   /** Fills the levels below a finished one, which bloom and local contrast read. */
@@ -204,20 +205,20 @@ export class Panorama {
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_BASE_LEVEL, 0);
   }
 
-  private finish(tile: RefinementTile): void {
-    this.store(tile);
+  private finish(tile: RefinementTile, inputs: UniformValues): void {
+    if (this.isDisposed) return;
+    this.store(tile, inputs);
     const finishedBefore = this.finishedStages;
     this.refinement.complete(tile);
     if (this.finishedStages > finishedBefore) this.blurFrom(tile.stage.lod);
   }
 
   /** Copies a finished tile into its level: sample n counts for 1/(n+1) of the average. */
-  private store({ stage, face, edge, origin }: RefinementTile): void {
+  private store({ stage, face, edge, origin }: RefinementTile, inputs: UniformValues): void {
     const gl = this.gl;
     const distanceLod = this.distanceLodOf(stage.faceSize);
     const withDistance = distanceLod >= 0 && stage.sample === 0;
     const target = gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
-    const inputs = this.source.tile.bindFinished();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, this.color, stage.lod);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, target, withDistance ? this.distance : null, Math.max(0, distanceLod));

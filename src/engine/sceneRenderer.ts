@@ -4,7 +4,7 @@ import type { GpuCapabilities } from "./capabilities";
 import { sampleEarthDem, type EarthDem } from "./earthDem";
 import { QUALITY, showsPatch, type Frame } from "./frame";
 import { viewOrigin } from "./frameUniforms";
-import type { AccumulateOptions, ImageTarget } from "./landscapeRenderer";
+import type { AccumulateOptions, ImageTarget, Readiness } from "./landscapeRenderer";
 import type { ResolvedScene } from "./settings";
 import type { StarMapLoader, StarMapState } from "./starMap";
 import type { TerrainBake } from "./terrainBake";
@@ -30,6 +30,29 @@ export abstract class SceneRenderer<StarCube> {
   private isDrawingStill = false;
 
   protected constructor(protected readonly earthDem: EarthDem) {}
+
+  /** What must be there before a frame can be drawn. Each step goes on with its own work and tells whether it is done. */
+  protected abstract startUpSteps(frame: Frame): readonly (() => boolean)[];
+
+  /** A desktop compiles everything side by side. A phone or headset stalls on that, so it takes one step after the other. */
+  protected get compilesAhead(): boolean {
+    return this.capabilities.deviceClass === "desktop";
+  }
+
+  startUp(frame: Frame): Readiness {
+    const steps = this.startUpSteps(frame);
+    let done = 0;
+    for (const isDone of steps) {
+      if (isDone()) done += 1;
+      else if (!this.compilesAhead) break;
+    }
+    return { done, total: steps.length };
+  }
+
+  isReady(frame: Frame): boolean {
+    const { done, total } = this.startUp(frame);
+    return done === total;
+  }
 
   hasTerrain(scene: ResolvedScene): boolean {
     return this.terrain.matches(scene);

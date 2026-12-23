@@ -10,6 +10,9 @@ updated: 2026-12-17
 - Keep one call site per heavy function, inside a loop. `traceTerrain` marches, bisects the hit, then probes the plants for shading (hit, 4 normal taps, shadow march) in the same loop, and hands a `PlantProbe` to `shadeTerrain`. Trace link: 37.6 s with the first tree models → 17.9 s (HEAD before the models: 6.8 s).
 - Programs link in the background (`KHR_parallel_shader_compile` in `gl.ts`). `LandscapeRenderer.ready` must be true before drawing; the viewport waits for it, and a build error reaches the UI through `ViewportListener.onError`.
 
+- Programs and passes compile when first asked for. `startUpSteps` lists what a frame needs; a desktop takes all steps side by side, a phone or headset one after the other (`compilesAhead`), and paces the bakes by GPU fences (`paceMobile`).
+- A view from 28 km up needs only the planet (`#define PLANET_ONLY`, `TraceChoice`): a third of the camera shader's size, and 4 to 6 programs instead of 19. The ground's shader starts below 60 km.
+
 ### Why
 Measured by stubbing one call site at a time (fresh profile, `--disable-gpu-program-cache`):
 - Ruled out: D3D loop unrolling (uniform-bound 3×3 loops: no gain); per-cell `forestDensity`/`shrubDensity` (hoisting: −1.6 s); a single tree shape (each −0 s; all three −4.5 s).

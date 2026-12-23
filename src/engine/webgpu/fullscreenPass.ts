@@ -60,28 +60,38 @@ function bindGroupLayout(device: GPUDevice, shader: TranslatedShader): GPUBindGr
   return device.createBindGroupLayout({ entries });
 }
 
-/** One GLSL fragment program running over a full-screen triangle on WebGPU. Compiles in the background. */
+interface CompiledPass {
+  readonly shader: TranslatedShader;
+  readonly layout: GPUBindGroupLayout;
+}
+
+/**
+ * One GLSL fragment program running over a full-screen triangle on WebGPU. It compiles in the background, from the
+ * first time that somebody asks whether it is ready.
+ */
 export class FullscreenPass {
-  private readonly shader: TranslatedShader;
-  private readonly layout: GPUBindGroupLayout;
+  private compiled: CompiledPass | null = null;
   private pipeline: GPURenderPipeline | null = null;
 
   constructor(
     private readonly gpu: GpuDevice,
     private readonly source: PassSource,
-  ) {
+  ) {}
+
+  private start(): CompiledPass {
+    const { gpu, source } = this;
     const { device } = gpu;
-    this.shader = translateFragmentShader(source.glsl);
-    if (this.shader.outputCount !== source.formats.length) {
-      throw new Error(`${source.label} writes ${this.shader.outputCount} outputs, not ${source.formats.length}`);
+    const shader = translateFragmentShader(source.glsl);
+    if (shader.outputCount !== source.formats.length) {
+      throw new Error(`${source.label} writes ${shader.outputCount} outputs, not ${source.formats.length}`);
     }
-    this.layout = bindGroupLayout(device, this.shader);
+    const layout = bindGroupLayout(device, shader);
     const vertex = device.createShaderModule({ label: "Full-screen triangle", code: FULLSCREEN_VERTEX });
-    const fragment = device.createShaderModule({ label: source.label, code: this.shader.code });
+    const fragment = device.createShaderModule({ label: source.label, code: shader.code });
     device
       .createRenderPipelineAsync({
         label: source.label,
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module: vertex, entryPoint: FULLSCREEN_VERTEX_ENTRY },
         fragment: { module: fragment, entryPoint: FRAGMENT_ENTRY, targets: source.formats.map((format) => ({ format })) },
       })
@@ -95,14 +105,16 @@ export class FullscreenPass {
           gpu.fail(new WebGpuFailureError(`${source.label} shader: ${detail}`));
         },
       );
+    return { shader, layout };
   }
 
   get isReady(): boolean {
+    this.compiled ??= this.start();
     return this.pipeline !== null;
   }
 
   draw(encoder: GPUCommandEncoder, inputs: PassInputs, target: PassTarget): void {
-    if (!this.pipeline) throw new Error(`${this.source.label} is still compiling`);
+    if (!this.pipeline || !this.compiled) throw new Error(`${this.source.label} is still compiling`);
     const { region } = target;
     const pass = encoder.beginRenderPass({
       label: this.source.label,
@@ -114,19 +126,19 @@ export class FullscreenPass {
       })),
     });
     pass.setPipeline(this.pipeline);
-    const { group, offsets } = this.bind(inputs);
+    const { group, offsets } = this.bind(this.compiled, inputs);
     pass.setBindGroup(0, group, offsets);
     if (region) pass.setScissorRect(region.x, region.y, region.width, region.height);
     pass.draw(3);
     pass.end();
   }
 
-  private bind({ uniforms, textures }: PassInputs): { readonly group: GPUBindGroup; readonly offsets: number[] } {
-    const { shader, gpu } = this;
+  private bind({ shader, layout }: CompiledPass, { uniforms, textures }: PassInputs): { readonly group: GPUBindGroup; readonly offsets: number[] } {
+    const { gpu } = this;
     const entries: GPUBindGroupEntry[] = [];
     const offsets: number[] = [];
     if (shader.uniforms.length > 0) {
-      offsets.push(this.uploadUniforms(uniforms));
+      offsets.push(this.uploadUniforms(shader, uniforms));
       entries.push({ binding: 0, resource: { buffer: gpu.uniformBuffer, size: shader.uniformByteLength } });
     }
     for (const { name, binding, samplerBinding } of shader.textures) {
@@ -135,13 +147,13 @@ export class FullscreenPass {
       entries.push({ binding, resource: texture.view });
       if (samplerBinding !== undefined) entries.push({ binding: samplerBinding, resource: texture.sampler });
     }
-    return { group: gpu.device.createBindGroup({ layout: this.layout, entries }), offsets };
+    return { group: gpu.device.createBindGroup({ layout, entries }), offsets };
   }
 
-  private uploadUniforms(values: UniformValues): number {
-    const { offset, view } = this.gpu.allocateUniforms(this.shader.uniformByteLength);
+  private uploadUniforms(shader: TranslatedShader, values: UniformValues): number {
+    const { offset, view } = this.gpu.allocateUniforms(shader.uniformByteLength);
     try {
-      for (const field of this.shader.uniforms) writeUniform(view, field, values[field.name]);
+      for (const field of shader.uniforms) writeUniform(view, field, values[field.name]);
     } catch (problem) {
       throw new Error(`${this.source.label} program: ${(problem as Error).message}`);
     }

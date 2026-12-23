@@ -88,17 +88,19 @@ export const REDUCED_PRECISION_NOTICE =
 export interface DebugFlags {
   readonly accumulation?: AccumulationFormat;
   readonly deviceClass?: DeviceClass;
+  readonly isHeadset: boolean;
   readonly simulateStillMemoryFailure: boolean;
   readonly exportReadout: boolean;
 }
 
-/** Test switches in the page address: `?accum=f16|f32|u8`, `?device=mobile|desktop`, `?stillfail=1`, `?debug=export`. */
+/** Test switches in the page address: `?accum=f16|f32|u8`, `?device=mobile|desktop|headset`, `?stillfail=1`, `?debug=export`. */
 export function readDebugFlags(): DebugFlags {
   const query = new URLSearchParams(location.search);
   const device = query.get("device");
   return {
     accumulation: ACCUMULATION_FLAG_VALUES[query.get("accum") ?? ""],
     deviceClass: device === "mobile" || device === "desktop" ? device : undefined,
+    isHeadset: device === "headset",
     simulateStillMemoryFailure: query.get("stillfail") === "1",
     exportReadout: query.get("debug") === "export",
   };
@@ -111,7 +113,7 @@ export function exportReadoutEnabled(): boolean {
 
 /** Whether the page runs in the browser of a standalone headset, which has less memory left than a phone. */
 export function isHeadsetBrowser(): boolean {
-  return isHeadsetUserAgent(navigator.userAgent);
+  return isHeadsetUserAgent(navigator.userAgent) || readDebugFlags().isHeadset;
 }
 
 export const isHeadsetUserAgent = (userAgent: string) => HEADSET_USER_AGENT.test(userAgent);

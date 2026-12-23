@@ -4,16 +4,18 @@ import { isShortcutBlocked } from "./app/inputGuards";
 import { posterUrl } from "./app/posters";
 import { presetPreviewUrl } from "./app/previewKey";
 import { useBirds } from "./app/useBirds";
-import { usePrerenderHook } from "./app/usePrerenderHook";
+import { isPrerenderPage, usePrerenderHook } from "./app/usePrerenderHook";
 import { useSavedView } from "./app/useSavedView";
 import { useScenePoster } from "./app/useScenePoster";
 import { useShare } from "./app/useShare";
+import { useStoredVr } from "./app/useStoredVr";
 import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
 import { useViewport, type RefinementStore } from "./app/useViewport";
 import { useVr } from "./app/useVr";
 import { useWallpaperExport } from "./app/useWallpaperExport";
 import { readViewState, type ViewState } from "./app/urlState";
 import { useViewHistory } from "./app/useViewHistory";
+import { vrSceneUrl } from "./app/vrScenes";
 import type { InteractionMode } from "./app/viewport";
 import { defaultCamera, frameEarthTarget, landscapeCamera, type CameraState } from "./engine/camera";
 import { isHeadsetBrowser } from "./engine/capabilities";
@@ -22,7 +24,7 @@ import { clampCloudLayer, type CloudGenusId, type CloudLayerState, type CloudMod
 import { adaptSolarForLocation, solarAnglesForLocation } from "./engine/earthBiome";
 import { sampleEarthLocation, seedToEarthLocation, type EarthCoords } from "./engine/earthDem";
 import { describeRendererInfo, type PreviewTierChoice } from "./engine/qualityTier";
-import type { BackendChoice } from "./engine/rendererChoice";
+import { avoidsWebGl, type BackendChoice } from "./engine/rendererChoice";
 import {
   DEFAULT_EARTH_LOCATION,
   defaultSettings,
@@ -37,8 +39,10 @@ import { seasonDeclination } from "./engine/waterModel";
 import type { WaterChange } from "./ui/WaterEditor";
 import { CoordinateField } from "./ui/CoordinateField";
 import { CloseIcon, DiceIcon, SlidersIcon } from "./ui/icons";
+import { LiveStartCard } from "./ui/LiveStartCard";
 import { PresetPicker } from "./ui/PresetPicker";
 import { ScenePoster } from "./ui/ScenePoster";
+import { StartUpStatus } from "./ui/StartUpStatus";
 import { TopBar } from "./ui/TopBar";
 import { VrNotice } from "./ui/VrNotice";
 import "./index.css";
@@ -74,28 +78,24 @@ function CropFrame({ aspect }: { aspect: number }) {
 }
 
 /** Isolated progress indicator so refinement samples never re-render the main App tree. */
-const RefineStatus = memo(function RefineStatus({ store, error }: { readonly store: RefinementStore; readonly error: string | null }) {
+const RefineStatus = memo(function RefineStatus({ store }: { readonly store: RefinementStore }) {
   const refinement = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const refining =
     refinement && refinement.total > 1 && refinement.samples < refinement.total ? refinement.samples / refinement.total : null;
   const refinePercent = refining !== null ? Math.round(refining * 100) : 0;
+  if (refining === null) return null;
   return (
-    <>
-      {refining !== null && (
-        <div
-          className="refine-status"
-          role="progressbar"
-          aria-label="Refining landscape"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={refinePercent}
-        >
-          <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />
-          <span className="refine-label">Refining {refinePercent}%</span>
-        </div>
-      )}
-      {!refinement && !error && <div className="status">Preparing the landscape…</div>}
-    </>
+    <div
+      className="refine-status"
+      role="progressbar"
+      aria-label="Refining landscape"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={refinePercent}
+    >
+      <div className="refine-bar" style={{ transform: `scaleX(${refining})` }} />
+      <span className="refine-label">Refining {refinePercent}%</span>
+    </div>
   );
 });
 
@@ -108,6 +108,7 @@ export function App() {
   const [hidden, setHidden] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
+  const [isLive, setIsLive] = useState(() => !isHeadsetBrowser() || isPrerenderPage());
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const birdsRef = useRef<HTMLCanvasElement>(null);
   const onWeatherPlaced = useCallback(({ clouds, cloudStorminess, cloudMode, cloudHeight, cloudLayers, weatherPlaces }: SceneSettings) => {
@@ -129,7 +130,8 @@ export function App() {
     refinementStore,
     mainRefined,
     baking,
-  } = useViewport(canvasRef, { settings, camera }, {
+    startUp,
+  } = useViewport({ canvasRef, view: { settings, camera }, isWanted: isLive }, {
     onSunDrag,
     onCameraChange: setCamera,
     onWeatherPlaced,
@@ -282,10 +284,11 @@ export function App() {
   exporterRef.current = exporter;
 
   const openExport = useCallback((): void => {
+    if (!isLive) return;
     setHidden(false);
     setPanel("export");
     exporterRef.current.checkSupport();
-  }, []);
+  }, [isLive]);
 
   const togglePanel = useCallback((next: Exclude<Panel, null>) => {
     setPanel((current) => (current === next ? null : next));
@@ -313,7 +316,8 @@ export function App() {
     setPlaying(false);
     setSettings((current) => ({ ...current, time }));
   }, [controller, playing]);
-  const vr = useVr(controller, pause);
+  const startLive = useCallback(() => setIsLive(true), []);
+  const vr = useVr(controller, { camera, problem: error, pause, startLive });
   const selectBackend = useCallback(
     (choice: BackendChoice) => {
       pause();
@@ -321,7 +325,7 @@ export function App() {
     },
     [pause, setBackendChoice],
   );
-  const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(true)), [playing, pause]);
+  const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(isLive)), [playing, pause, isLive]);
   const changeWater = useCallback((change: WaterChange) => {
     setSettings((current) => {
       if (!("layer" in change)) return { ...current, ...change };
@@ -490,16 +494,30 @@ export function App() {
       rendererInfo,
       onToggle: toggleQuality,
       onSelect: selectPreviewTier,
-      backendChoice,
+      backendChoice: avoidsWebGl() ? null : backendChoice,
       onSelectBackend: selectBackend,
     }),
     [panel, quality, rendererInfo, toggleQuality, selectPreviewTier, backendChoice, selectBackend],
   );
 
-  const vrButton = useMemo(() => ({ available: vr.available, onPress: vr.press }), [vr.available, vr.press]);
+  // A headset opens finished pictures without the page's renderer, unless that one can draw for it already.
+  const storedVrUrl = useMemo(() => vrSceneUrl({ settings, camera }), [settings, camera]);
+  const usesStoredVr = vr.available && isHeadsetBrowser() && storedVrUrl !== null && !controller?.canDrawVr;
+  const storedVr = useStoredVr({ urls: usesStoredVr ? [storedVrUrl] : null, camera });
+  const vrMessage = storedVr.message ?? vr.message;
+  const dismissVrMessage = useCallback(() => {
+    storedVr.dismissMessage();
+    vr.dismissMessage();
+  }, [storedVr.dismissMessage, vr.dismissMessage]);
+  const openVr = usesStoredVr ? storedVr.enter : vr.press;
+  const enterVr = useCallback(() => {
+    dismissVrMessage();
+    openVr();
+  }, [dismissVrMessage, openVr]);
+  const vrButton = useMemo(() => ({ available: vr.available, onPress: enterVr }), [vr.available, enterVr]);
 
   const currentPosterUrl = useMemo(() => posterUrl({ settings, camera }), [settings, camera]);
-  const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, refinementStore });
+  const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, isLive, refinementStore });
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
 
   return (
@@ -520,8 +538,10 @@ export function App() {
           Baking water…
         </div>
       ) : (
-        <RefineStatus store={refinementStore} error={error} />
+        <RefineStatus store={refinementStore} />
       )}
+      {isLive && !error && !baking && (!controller || startUp) && <StartUpStatus readiness={startUp} />}
+      {!isLive && <LiveStartCard hasPicture={currentPosterUrl !== null} onEnterVr={vr.available ? enterVr : null} onStart={startLive} />}
       {error && (
         <div className="status error" role="alert">
           {error}
@@ -540,7 +560,7 @@ export function App() {
           </button>
         </div>
       )}
-      {vr.message && <VrNotice message={vr.message} onDismiss={vr.dismissMessage} />}
+      {vrMessage && <VrNotice message={vrMessage} onDismiss={dismissVrMessage} />}
       {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
 
       <div className="chrome">

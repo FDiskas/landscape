@@ -1,7 +1,6 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
 import { UNIT } from "./bakeLayout";
 import { GpuCapabilityError, isHeadsetBrowser, probeCapabilities, type WebGlCapabilities } from "./capabilities";
-import type { CrownModel } from "./catalog";
 import { CloudShadowMap } from "./cloudShadowMap";
 import { uploadEarthDemTexture, type EarthDem } from "./earthDem";
 import { showsPatch, type Frame, type Region } from "./frame";
@@ -47,11 +46,13 @@ import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
 import { WavePatch } from "./wavePatch";
 import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
-import { earthTextureRows, regionMapSize, RegionRelief } from "./regionRelief";
+import { earthTextureRows, needsRegionMap, regionMapSize, RegionRelief } from "./regionRelief";
 import { GlRegionTextures } from "./glRegionTextures";
+import { isPlanetView, TraceChoice } from "./traceChoice";
 import { TerrainBake } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
 import { TreeVolumeBaker } from "./treeTextures";
+import { GlTileTracer } from "./vr/glTileTracer";
 import { PanoramaRenderer } from "./vr/panoramaRenderer";
 
 /** Ping-pong index: the texture a given sample writes. */
@@ -85,8 +86,7 @@ interface Programs extends TerrainPrograms {
 export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements LandscapeRenderer {
   readonly backend = "webgl2";
   private readonly programs: Programs;
-  /** Camera pass per crown model, built the first time a scene asks for it. */
-  private readonly tracePrograms = new Map<CrownModel, ShaderProgram>();
+  private readonly trace: TraceChoice<ShaderProgram>;
   protected readonly terrain: TerrainBake;
   private readonly terrainTextures: GlTerrainTextures;
   private readonly waves: WavePatch;
@@ -99,7 +99,6 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   private readonly earthDemTexture: WebGLTexture;
   private readonly region: RegionRelief;
   protected readonly starMap: StarMapLoader<WebGLTexture>;
-  private readonly readyCrowns = new Set<CrownModel>();
   private readonly startupSliceBudget: number;
   onStarMapReady: (() => void) | null = null;
   /** WebGL reports a lost context as a canvas event, so nothing calls this here. */
@@ -137,6 +136,16 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       treeGrid: createProgram(gl, TREE_GRID_PASS, "Tree grid"),
       finish: createProgram(gl, FINISH, "Finish"),
     };
+    this.trace = new TraceChoice({
+      build: (scope, crowns) => {
+        const program = createProgram(gl, traceShader(crowns, scope), `Trace (${scope})`);
+        program.start();
+        return program;
+      },
+      isReady: (program) => program.isReady(),
+      compilesAhead: this.compilesAhead,
+    });
+    if (this.compilesAhead) for (const program of Object.values(this.programs)) program.start();
     const { deviceClass } = this.capabilities;
     this.earthDemTexture = uploadEarthDemTexture(gl, earthDem, earthTextureRows(earthDem.height, deviceClass));
     this.region = new RegionRelief(
@@ -178,12 +187,12 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   private createVrRendering(): PanoramaRenderer | null {
     const drawsHalfFloat = this.capabilities.probes.some(({ format, passed }) => format === "RGBA16F" && passed);
     if (!drawsHalfFloat) return null;
-    return new PanoramaRenderer(this.gl, {
-      deviceClass: this.capabilities.deviceClass,
-      isReady: (scene) => this.isReady(scene),
+    const tracer = new GlTileTracer(this.gl, {
+      isReady: (frame) => this.isReady(frame),
       eye: (frame) => this.basis(frame).eye,
       sceneUniforms: (target, frame, options) => this.sceneUniforms(target, frame, options),
     });
+    return new PanoramaRenderer(this.gl, { deviceClass: this.capabilities.deviceClass, tracer, fences: this });
   }
 
   static create(canvas: HTMLCanvasElement, earthDem: EarthDem): WebGlRenderer {
@@ -221,45 +230,34 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       this.gl.deleteTexture(this.blueNoiseTable);
       this.gl.deleteTexture(this.earthDemTexture);
       for (const program of Object.values(this.programs)) program.dispose();
-      for (const program of this.tracePrograms.values()) program.dispose();
+      for (const program of this.trace.programs) program.dispose();
       this.vr?.dispose();
     }
-    this.tracePrograms.clear();
-    this.readyCrowns.clear();
+    this.trace.clear();
   }
 
-  /**
-   * Advances incremental startup volume bakes and checks background program links.
-   * Returns true once every shader and startup volume needed by `scene` is ready.
-   */
-  isReady(scene: ResolvedScene): boolean {
+  protected startUpSteps(frame: Frame): readonly (() => boolean)[] {
     if (this.gl.isContextLost()) throw new GpuContextLostError();
-    // Kick off trace compilation right away so it links in parallel with volume bakes.
-    const traceProgram = this.trace(scene.crowns);
-    if (!this.noiseBaker.isReady) {
-      this.noiseBaker.step(this.startupSliceBudget);
-      return false;
+    const { noise, tree, terrain, refinement, finish, ...ground } = this.programs;
+    const isReady = (program: ShaderProgram) => () => program.isReady();
+    const slices = this.startupSliceBudget;
+    const always = [
+      isReady(noise),
+      () => this.noiseBaker.step(slices),
+      isReady(refinement),
+      isReady(finish),
+    ];
+    const canTrace = () => this.trace.find(frame) !== null;
+    if (isPlanetView(frame) && !this.compilesAhead) {
+      return [...always, ...(needsRegionMap(frame.camera.altitude) ? [isReady(terrain)] : []), canTrace];
     }
-    if (!this.treeBaker.isReady) {
-      this.treeBaker.step(this.startupSliceBudget);
-      return false;
-    }
-    if (this.readyCrowns.has(scene.crowns)) return true;
-    if (!this.canPrepare || !traceProgram.isReady()) return false;
-    this.readyCrowns.add(scene.crowns);
-    return true;
+    // The largest shader comes last where they compile one by one, so that the land can be made meanwhile.
+    const trees = () => this.noiseBaker.isReady && this.treeBaker.step(slices);
+    return [...always, isReady(terrain), ...Object.values(ground).map(isReady), isReady(tree), trees, canTrace];
   }
 
   get canPrepare(): boolean {
     return Object.values(this.programs).every((program) => program.isReady());
-  }
-
-  private trace(crowns: CrownModel): ShaderProgram {
-    const built = this.tracePrograms.get(crowns);
-    if (built) return built;
-    const program = createProgram(this.gl, traceShader(crowns), crowns === "volume" ? "Trace (volume crowns)" : "Trace");
-    this.tracePrograms.set(crowns, program);
-    return program;
   }
 
   private get accumQuantized(): number {
@@ -357,7 +355,9 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     gl.viewport(0, 0, target.width, target.height);
     this.setScissor(options.region);
     bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
-    this.trace(frame.scene.crowns).use({
+    const trace = this.trace.find(frame);
+    if (!trace) throw new Error("The camera shader is still compiling");
+    trace.use({
       ...uniforms,
       ...sampleSequenceUniforms(sample),
       ...cameraUniforms(this.basis(frame), frame.camera.altitude),

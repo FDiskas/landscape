@@ -3,6 +3,7 @@ import { BLOCK_SIZE } from "../refinement";
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
 // ---------------------------------------------------------------- frame
+#ifndef PLANET_ONLY
 /** Distance along ray (ro, rd) to leave the circular local patch cylinder of radius R. */
 float localCylinderExit(vec3 ro,vec3 rd,float radius){
   vec2 p=ro.xz;
@@ -19,10 +20,26 @@ float localCylinderExit(vec3 ro,vec3 rd,float radius){
 const float CLOUD_SHOWS=.6;
 #ifdef VIEW_DISTANCE
 const float REFLECTED_CLOUD_STRIDE=2.2;
+#endif
+#endif
+#ifdef VIEW_DISTANCE
 /** Distance (km) of what the camera ray shows. */
 float viewDistance=0.;
 const float ORBITAL_SKY_KM=4000.;
+float planetDistance(vec3 ro,vec3 rd){
+  vec2 sea=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS);
+  return sea.x>0.&&sea.x<1e8?sea.x:ORBITAL_SKY_KM;
+}
 #endif
+
+#ifdef PLANET_ONLY
+vec4 renderView(vec3 ro,vec3 rd,float jitter){
+#ifdef VIEW_DISTANCE
+  viewDistance=planetDistance(ro,rd);
+#endif
+  return renderOrbitalView(ro,rd,jitter);
+}
+#else
 
 vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,out float tEnd){
   bool secondary=cone>0.;
@@ -246,14 +263,12 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     if(ray.direction.y>=0.)direction.y=abs(direction.y);
   }
 #ifdef VIEW_DISTANCE
-  if(globeBlend>=1.){
-    vec2 sea=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS);
-    viewDistance=sea.x>0.&&sea.x<1e8?sea.x:ORBITAL_SKY_KM;
-  }
+  if(globeBlend>=1.)viewDistance=planetDistance(ro,rd);
 #endif
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
 }
+#endif
 
 /**
  * A pixel's blue-noise threshold in [0,1): neighbours get unrelated values with no clumps, so the error of a
@@ -296,10 +311,6 @@ bool isSettled(ivec2 pixel){
 #else
 uniform sampler2D refinementTex;
 #endif
-#ifdef PANORAMA
-// How far (km) the light of this pixel comes from, so that each eye can see it from its own place.
-layout(location=1) out float distanceKm;
-#endif
 void main(){
   ivec2 localPixel=ivec2(gl_FragCoord.xy);
   ivec2 pixel=ivec2(tileOrigin)+localPixel;
@@ -330,8 +341,8 @@ void main(){
   vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
 #ifdef PANORAMA
-  frag=result;
-  distanceKm=viewDistance;
+  // How far (km) the light comes from, so that each eye can see it from its own place.
+  frag=vec4(result.rgb,viewDistance);
 #else
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);

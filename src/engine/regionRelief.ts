@@ -18,6 +18,9 @@ const MAP_SIZE: Readonly<Record<DeviceClass, number>> = { desktop: 2048, mobile:
 const LIVE_ROWS: Readonly<Record<DeviceClass, number>> = { desktop: 128, mobile: 32 };
 const STRIP_ROWS = 256;
 
+/** Whether a view from this altitude (km) needs the map, and with it the shader that makes it. */
+export const needsRegionMap = (altitudeKm: number): boolean => altitudeKm <= REGION_PREPARE_ALTITUDE_KM;
+
 export function regionMapSize(deviceClass: DeviceClass): number {
   return MAP_SIZE[deviceClass];
 }
@@ -94,7 +97,7 @@ export class RegionRelief {
     const { up } = enuFrameAt(lat, lon);
     const suits = (map: RegionMap | null) =>
       map !== null && map.shapeKey === scene.shapeKey && groundDistanceKm(map.axes.up, up) < RECENTRE_KM;
-    if (camera.altitude > REGION_PREPARE_ALTITUDE_KM || suits(this.shown)) {
+    if (!needsRegionMap(camera.altitude) || suits(this.shown)) {
       this.cancel();
       return false;
     }

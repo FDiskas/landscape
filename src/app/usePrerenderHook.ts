@@ -59,9 +59,12 @@ async function bakeVrScene(controller: ViewportController, hash: string): Promis
   return toDataUrl(await controller.bakeVrScene(scene.view));
 }
 
+/** Whether a script opened this page to make pictures with it. */
+export const isPrerenderPage = (): boolean => new URLSearchParams(location.search).get("prerender") === "1";
+
 export function usePrerenderHook(controller: ViewportController | null): void {
   useEffect(() => {
-    if (!controller || new URLSearchParams(location.search).get("prerender") !== "1") return;
+    if (!controller || !isPrerenderPage()) return;
     window.__prerender = {
       preview: (hash) => renderPreview(controller, hash),
       poster: (hash) => renderPoster(controller, hash),
