@@ -24,6 +24,9 @@ float microRelief(vec2 xz,float upness,float fp){
   return soft+broken*rough;
 }
 
+/** Share of cells with a boulder below which the ground has none. */
+const float LEAST_BOULDERS=.01;
+
 /** Share of ground cells that hold a boulder: stony slopes, alpine moraine/scree, and rocky banks, never flat lowland lawns. */
 float boulderDensity(vec2 xz,float ground,float upness){
   float steep=1.-smoothstep(.66,.84,upness);
@@ -34,13 +37,15 @@ float boulderDensity(vec2 xz,float ground,float upness){
   if(geology<=.02)return 0.;
   float patches=detailNoise(xz,.38,.83,0.).g;
   float dry=smoothstep(-.003,-.00015,bank);
-  float woods=forestDensity(xz,ground,upness);
-  return sat(geology*smoothstep(.42,.82,patches))*dry*(1.-woods)*(1.-smoothstep(snowLine-.05,snowLine+.1,ground));
+  float stony=sat(geology*smoothstep(.42,.82,patches))*dry*(1.-smoothstep(snowLine-.05,snowLine+.1,ground));
+  // The woods are the costly part, and could only take from what is left.
+  if(stony<LEAST_BOULDERS)return 0.;
+  return stony*(1.-forestDensity(xz,ground,upness));
 }
 
 /** Height above the ground of the tallest boulder (x) and its random tone (y). */
 vec2 boulderField(vec2 xz,float density){
-  if(density<.01)return vec2(0);
+  if(density<LEAST_BOULDERS)return vec2(0);
   vec2 g=xz/BOULDER_CELL;
   vec2 i=floor(g),f=g-i;
   vec2 top=vec2(0);
@@ -75,12 +80,14 @@ float ledgePhase(vec2 xz,float head){
   return fract(head*.247+.13*sin(head*.57)+1.39*fault+.38*seam);
 }
 
+/** Depth and height (km) around the water within which a torrent piles up rock. */
+const float CHANNEL_REACH=.008;
 // Exposed talus partitions shallow mountain water into chutes and pools.
 // The march, the standing waves and the upstream foam probes share this bed.
 float channelRock(vec2 xz,float ground,float fp){
   float stage=waterAt(xz);
   float bank=ground-stage;
-  if(abs(bank)>.008)return 0.;
+  if(abs(bank)>CHANNEL_REACH)return 0.;
   vec3 flow=textureLod(flowTex,xz/tileSize,0.).xyz;
   float head=(stage-waterLevel)*1000.;
   float torrent=flow.z*smoothstep(2.4,6.6,length(flow.xy))*currentRapids*smoothstep(.04,1.3,head);
@@ -105,16 +112,19 @@ float channelRock(vec2 xz,float ground,float fp){
   float ridge=1.-smoothstep(.04,.31,abs(ledgePhase(xz,head)-.54));
   float cluster=smoothstep(.36,.72,detailNoise(q,.47,.86,fp).b+.36*ridge);
   float relief=.0064*slab+.0048*ledge+.0011*(facets-.42);
-  return relief*mix(.24,1.33,cluster)*torrent*(1.-smoothstep(.004,.008,abs(bank)));
+  return relief*mix(.24,1.33,cluster)*torrent*(1.-smoothstep(.004,CHANNEL_REACH,abs(bank)));
+}
+
+float stoneHeight(vec2 xz,float ground,float upness,float fp){
+  vec2 stone=boulderField(xz,boulderDensity(xz,ground,upness));
+  if(stone.x<=0.)return 0.;
+  // Facets and cracks on the stone surface.
+  float facets=detailNoise(xz,.0045,.67,fp).g;
+  return stone.x*(.8+.4*facets);
 }
 
 float boulderHeight(vec2 xz,float ground,float upness,float fp){
-  vec2 stone=boulderField(xz,boulderDensity(xz,ground,upness));
-  float bedrock=channelRock(xz,ground,fp);
-  if(stone.x<=0.)return bedrock;
-  // Facets and cracks on the stone surface.
-  float facets=detailNoise(xz,.0045,.67,fp).g;
-  return bedrock+stone.x*(.8+.4*facets);
+  return channelRock(xz,ground,fp)+stoneHeight(xz,ground,upness,fp);
 }
 
 /** Position within the rock bed (fract) for the ground height: beds are tilted and warped. */
@@ -149,8 +159,8 @@ float rockLedges(vec2 xz,float ground,float upness){
   return (smoothstep(.78,1.,f)-f)*STRATA_KM*.11*steep*bedResistance(xz,floor(s));
 }
 
-/** Relief of bare ground below the heightfield texel: outcrops, ledges, hummocks and boulders. */
-float groundDetail(vec2 xz,float ground,float upness,float t){
+/** Relief of bare ground below the heightfield texel, but for what only a walker sees: outcrops, ledges and bars. */
+float outcropRelief(vec2 xz,float ground,float upness,float t){
   float h=rockDetail(xz,upness,t)+rockLedges(xz,ground,upness);
   // Sediment fills hollows in the underlying rock. An alluvial bar
   // inherits the coarse channel slope and only a little of its relief.
@@ -164,16 +174,34 @@ float groundDetail(vec2 xz,float ground,float upness,float t){
     float bar=((bankSoil.b-.48)*.0028+(cobble.g-.48)*.0011)*(1.-isOcean*.68);
     h+=fill*bar*(1.-smoothstep(.0003,.004,abs(bank)));
   }
-  float near=nearFade(t);
-  if(near>0.){
-    float fp=t*pixelAngle;
-    h+=(microRelief(xz,upness,fp)+boulderHeight(xz,ground,upness,fp))*near;
-  }
-  if(near<1.&&t<1.9)h+=channelRock(xz,ground,t*pixelAngle)*(1.-near)*(1.-smoothstep(.95,1.9,t));
+  if(t<1.9)h+=channelRock(xz,ground,t*pixelAngle)*(1.-smoothstep(.95,1.9,t));
   return h;
 }
 
+/** Stones, tussocks and clods close to the camera. */
+float walkersRelief(vec2 xz,float ground,float upness,float t){
+  float near=nearFade(t);
+  if(near<=0.)return 0.;
+  float fp=t*pixelAngle;
+  return (microRelief(xz,upness,fp)+stoneHeight(xz,ground,upness,fp))*near;
+}
+
+/** No relief stands higher (km) than this above the filtered ground: a wall with its outcrops and gullies. */
+const float HIGHEST_RELIEF=.018;
+/** Most (km) that outcrops add, on flat ground and more on a wall, and the gullies of a slope, stones and clods, and bars. */
+const vec2 HIGHEST_OUTCROP=vec2(.0025,.0057);
+const float HIGHEST_GULLY_RIB=.0135,HIGHEST_STONE=.0051,HIGHEST_BAR=.003;
+
+/** How high (km) the relief can stand here above the filtered ground: rays that pass over it need not look at it. */
+float reliefReach(vec3 normal,float rise,float t){
+  float reach=HIGHEST_OUTCROP.x+HIGHEST_OUTCROP.y*(1.-smoothstep(.72,.95,normal.y));
+  reach+=HIGHEST_GULLY_RIB*smoothstep(.16,.75,length(normal.xz)/max(normal.y,.2));
+  reach+=HIGHEST_STONE*nearFade(t);
+  if(abs(rise)<CHANNEL_REACH)reach+=currentRapids>0.?HIGHEST_RELIEF:HIGHEST_BAR;
+  return min(reach,HIGHEST_RELIEF);
+}
+
 float detailHeight(vec2 xz,float ground,vec3 nBase,float t){
-  return groundDetail(xz,ground,nBase.y,t)*detailFade(t);
+  return (outcropRelief(xz,ground,nBase.y,t)+walkersRelief(xz,ground,nBase.y,t))*detailFade(t);
 }
 `;

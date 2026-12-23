@@ -30,7 +30,7 @@ export function useShare(controller: ViewportController | null, { decorate }: Wa
         decorate,
         onProgress: (progress) => setState((current) => (current?.status === "rendering" ? { ...current, progress } : current)),
       });
-      const blob = await still.encodeJpeg(PREVIEW.quality);
+      const blob = await still.encode({ type: "image/jpeg", quality: PREVIEW.quality });
       still.dispose();
       const form = new FormData();
       form.set("state", writeViewState(snapshot));

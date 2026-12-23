@@ -1,5 +1,6 @@
 import { serve } from "bun";
 import index from "./index.html";
+import { getOpeningPoster, getPoster } from "./server/posters";
 import { getPreviewImage, putPreviewImage } from "./server/previews";
 import {
   MAX_SHARE_REQUEST_BYTES,
@@ -19,6 +20,8 @@ const server = serve({
   routes: {
     "/api/share": { POST: createShare },
     "/api/previews/:version/:file": { GET: getPreviewImage, PUT: putPreviewImage },
+    "/api/posters/opening": { GET: getOpeningPoster },
+    "/api/posters/:version/:file": { GET: getPoster },
     "/api/vr/:version/:file": getVrScene,
     "/s/:id": openShare,
     "/s/:id/vr": openShareInVr,

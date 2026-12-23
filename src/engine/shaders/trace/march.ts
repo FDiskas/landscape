@@ -33,14 +33,19 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
 }
 
 /**
- * Distance to the terrain along a ray, or -1. A detailed march includes the
- * relief and plants, and near hits probe the plants for shading (plants).
+ * Distance to the terrain along a ray, or -1. A reflected ray has a cone, over which rough water blurs what it shows.
+ * A detailed march includes the relief and plants, and near hits probe the plants for shading (plants).
  * Volume crowns are gathered as the ray passes them (plants.view), and the
  * ray stops where they hide the rest. D3D inlines every call, so the scene is
  * sampled at one place only: the same loop marches, bisects a bracketed hit,
  * then probes the plants.
  */
-float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
+float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
+  bool secondary=cone>0.;
+  // A ray off wet rock starts among the relief that it would lose, so only water blurs what it mirrors.
+  bool mirrored=secondary&&waterAt(ro.xz)>baseHeight(ro.xz);
+  float blurAtStart=mirrored?distance(ro,eye):0.;
+  float blurGrowth=mirrored?max(1.,cone/pixelAngle):1.;
   plants=noPlants();
   wet=false;spray=0.;sprayPoint=vec3(0);
   float top=maxHeight+TREE_HEIGHT*1.6+.03;
@@ -97,7 +102,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,bool secondary,out Pl
     // The baked shadow misses boulders and the ledges between height samples.
     // Check their silhouettes at the same detail level as the visible surface.
     bool localShadow=shadowStep&&quality!=0&&s>0.&&plants.sunReach<.048;
-    SceneGaps gaps=sceneGaps(pFlat,s,exactWithin,!probing||probe==0||localShadow);
+    SceneGaps gaps=sceneGaps(pFlat,s,blurAtStart+s*blurGrowth,exactWithin,!probing||probe==0||localShadow);
     if(probing){
       if(localShadow){
         // The gap is measured straight down. On a cliff it grows faster than the true distance, and so do its errors:

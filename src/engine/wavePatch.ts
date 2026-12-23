@@ -1,6 +1,7 @@
 import { UNIT } from "./bakeLayout";
 import type { DeviceClass } from "./capabilities";
 import { showsPatch, type Frame } from "./frame";
+import { coversView, type PlanView } from "./planView";
 import {
   bindTexture,
   drawInStrips,
@@ -23,6 +24,8 @@ const SNAP_KM = 0.006;
  * it can spare in every frame of a flight. The finest cascade it uses while moving reaches 0.128 km to each side.
  */
 const DRIFT_KM: Readonly<Record<DeviceClass, number>> = { desktop: 0, mobile: 0.03 };
+/** How far (km) beside the seen water the cascades are read: along the sun's path through a crest, and one snap away. */
+const WAVE_READ_REACH_KM = 0.036;
 /** Above this altitude (km) breaking waves are finer than a pixel. */
 const WAVE_VISIBLE_ALTITUDE_KM = 0.48;
 
@@ -44,6 +47,13 @@ export interface WaveUpdate {
   readonly visible: boolean;
   /** Cascades to draw again now; zero when the ones on the GPU still fit. */
   readonly layers: number;
+  /** The only part of them that has to be drawn; null for all of it. */
+  readonly view: PlanView | null;
+}
+
+/** Distance (km) past the seen ground that a drawn part of the cascades must reach. */
+export function waveMarginKm(deviceClass: DeviceClass): number {
+  return WAVE_READ_REACH_KM + DRIFT_KM[deviceClass];
 }
 
 /** Decides when the wave cascades around the camera are out of date. */
@@ -51,27 +61,35 @@ export class WaveSchedule {
   private previous?: Frame;
   private centre: readonly number[] = [];
   private layers = 0;
+  private drawnView: PlanView | null = null;
 
   constructor(private readonly deviceClass: DeviceClass) {}
 
-  next(frame: Frame, detail: number): WaveUpdate {
+  /**
+   * "view" is what the camera sees, null for all round. While the waves move, only that part is drawn. Once they stand
+   * still, all of it is drawn at the first turn of the camera, and then lasts.
+   */
+  next(frame: Frame, detail: number, view: PlanView | null = null): WaveUpdate {
     const { camera, scene, time } = frame;
     const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
     const centre = [snap(camera.x), snap(camera.z)];
-    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM || !showsPatch(frame)) return { centre, visible: false, layers: 0 };
+    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM || !showsPatch(frame)) return { centre, visible: false, layers: 0, view };
     const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : WAVE_CASCADES;
+    const isMoving = this.previous?.scene === scene && this.previous.time !== time;
     const dirty =
       this.previous?.scene !== scene ||
       this.previous.time !== time ||
       this.layers < layers ||
+      !coversView(this.drawnView, view) ||
       camera.offsetX !== this.previous.camera.offsetX ||
       camera.offsetZ !== this.previous.camera.offsetZ ||
       centre.some((km, axis) => Math.abs(km - this.centre[axis]!) > this.allowedDrift(layers));
-    if (!dirty) return { centre: this.centre, visible: true, layers: 0 };
+    if (!dirty) return { centre: this.centre, visible: true, layers: 0, view };
     this.layers = layers;
     this.previous = frame;
     this.centre = centre;
-    return { centre, visible: true, layers };
+    this.drawnView = isMoving ? view : null;
+    return { centre, visible: true, layers, view: this.drawnView };
   }
 
   /** The finest cascade of all is too small to stay behind. */
@@ -82,6 +100,7 @@ export class WaveSchedule {
   reset(): void {
     this.previous = undefined;
     this.layers = 0;
+    this.drawnView = null;
   }
 }
 

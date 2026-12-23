@@ -149,9 +149,13 @@ export class FullscreenPass {
   }
 }
 
-/** Splits a square target into horizontal bands, so no single draw holds the GPU for long. */
-export function horizontalStrips(size: number, rows: number): Region[] {
+export function wholeOf(size: number): Region {
+  return { x: 0, y: 0, width: size, height: size };
+}
+
+/** Splits an area into horizontal bands, so no single draw holds the GPU for long. */
+export function horizontalStrips({ x, y, width, height }: Region, rows: number): Region[] {
   const strips: Region[] = [];
-  for (let y = 0; y < size; y += rows) strips.push({ x: 0, y, width: size, height: Math.min(rows, size - y) });
+  for (let row = 0; row < height; row += rows) strips.push({ x, y: y + row, width, height: Math.min(rows, height - row) });
   return strips;
 }

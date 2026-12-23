@@ -167,12 +167,7 @@ export function allPreRenderedPreviews(): readonly PreRenderedPreviewEntry[] {
   return entries;
 }
 
-/** Best matching server-cached still poster URL for the current scene (used when WebGL 2 is unavailable). */
-export function fallbackPosterUrl(settings: SceneSettings, camera: CameraState): string {
-  const directHash = previewHashForView({ settings, camera });
-  for (const item of GALLERY) {
-    if (previewHashForView(item.view) === directHash) return previewImageUrl(directHash);
-  }
-  const presetHash = previewHashForView(presetMatrixView(settings.landscape, settings.lighting));
-  return previewImageUrl(presetHash);
+/** The stored preview that comes closest to these settings, for a browser that cannot draw the scene. */
+export function presetPreviewUrl({ landscape, lighting }: SceneSettings): string {
+  return previewImageUrl(previewHashForView(presetMatrixView(landscape, lighting)));
 }

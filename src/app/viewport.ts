@@ -57,13 +57,13 @@ import { VrSafety } from "./vrSafety";
 import { runVrSession, type VrReport } from "./vrSession";
 import type { BirdView } from "./birds";
 import {
-  encodeCanvasJpeg,
-  encodeJpeg,
+  encodeCanvas,
+  encodeImage,
   meanBrightness,
   sampleBufferBrightness,
   type RenderedStill,
 } from "./exportImage";
-import { FIRST_STRIP_SHARE, GpuPacer, LIVE_FEWEST_PIXELS, LiveResolution, StripSize } from "./gpuPacer";
+import { FIRST_STRIP_SHARE, GpuPacer, LIVE_PIXEL_FLOOR, LiveResolution, StripSize } from "./gpuPacer";
 import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
@@ -93,6 +93,7 @@ export interface StillRequest {
   readonly width: number;
   readonly height: number;
   readonly samples: number;
+  /** Shape of the view whose framing the still keeps: by default the one on screen. */
   readonly aspect?: number;
   readonly onProgress?: (fraction: number) => void;
   readonly signal?: AbortSignal;
@@ -355,7 +356,7 @@ export class ViewportController {
     this.canvas = canvas;
     this.earthDem = earthDem;
     this.renderer = this.adoptRenderer(renderer);
-    this.liveResolution = new LiveResolution(LIVE_FEWEST_PIXELS[this.deviceClass]);
+    this.liveResolution = new LiveResolution(LIVE_PIXEL_FLOOR[this.deviceClass]);
     this.stripSize = new StripSize(FIRST_STRIP_SHARE[this.deviceClass]);
     this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
       initialChoice: loadSavedPreviewTier(),
@@ -782,7 +783,7 @@ export class ViewportController {
    * Requests run one after another, never interleaved, and cancel cleanly on abort.
    */
   renderStill(request: StillRequest): Promise<RenderedStill> {
-    const frozen = { ...request, aspect: this.aspect };
+    const frozen = { ...request, aspect: request.aspect ?? this.aspect };
     this.stillRequests++;
     const result = this.stillQueue
       .then(() => this.runExport(frozen))
@@ -1097,7 +1098,7 @@ export class ViewportController {
         width: image.width,
         height: image.height,
         brightness,
-        encodeJpeg: (q) => encodeJpeg(image, q),
+        encode: (format) => encodeImage(image, format),
         dispose: () => {},
       };
     } finally {
@@ -1242,7 +1243,7 @@ export class ViewportController {
         width,
         height,
         brightness,
-        encodeJpeg: (q) => encodeCanvasJpeg(canvas, q),
+        encode: (format) => encodeCanvas(canvas, format),
         dispose: () => {
           canvas.width = 0;
           canvas.height = 0;

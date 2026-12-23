@@ -77,7 +77,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       PlantProbe plants;
       bool wet;
 
-      float tHit=traceTerrain(ro,rd,tLocalMax,steps,secondary,plants,wet,spray,sprayPoint);
+      float tHit=traceTerrain(ro,rd,tLocalMax,steps,cone,plants,wet,spray,sprayPoint);
       if(tHit>0.&&wet){tWater=tHit;tHit=-1.;}
       float hitRadius=0.;
       if(tHit>0.){
@@ -196,6 +196,22 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   return vec4(color,open*cloudSunSeen*mist.a);
 }
 
+/** Weight up to which a moving view does not follow a reflection, off a smooth surface and off a rough one, which shows no shapes. */
+const vec2 FAINT_REFLECTION=vec2(.035,.12);
+
+/**
+ * Share of a reflection that deserves a ray. That ray costs as much as the camera's own, so a moving view gives a
+ * faint reflection the light of the sky instead. A picture in full quality follows them all.
+ */
+float reflectionTraced(Reflection ray){
+  if(quality>=3)return 1.;
+  float faint=mix(FAINT_REFLECTION.x,FAINT_REFLECTION.y,smoothstep(.06,.16,ray.cone));
+  return smoothstep(faint,2.*faint,max(ray.weight.r,max(ray.weight.g,ray.weight.b)));
+}
+
+/** What a faint reflection shows without a ray: the sky, and less of it the further the ray points down. */
+vec3 untracedReflection(vec3 direction){return overcastSky(1.)*smoothstep(-.25,.45,direction.y);}
+
 // One reflection bounce shares the camera's terrain, crown, sky and
 // atmosphere integrators. The direct solar lobe is integrated analytically.
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
@@ -210,6 +226,9 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     local.rgb+=weight*lit.rgb;
     if(bounceIndex>0)break;
     local.a=lit.a;
+    float traced=reflectionTraced(ray);
+    if(traced<1.)local.rgb+=ray.weight*(1.-traced)*untracedReflection(ray.direction);
+    ray.weight*=traced;
     if(max(ray.weight.r,max(ray.weight.g,ray.weight.b))<.001)break;
     origin=ro+rd*t+vec3(0.,max(.00008,pixelAngle*t*.28),0.);
     cone=ray.cone;

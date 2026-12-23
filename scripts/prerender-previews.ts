@@ -1,36 +1,48 @@
 /**
- * Pre-renders the finite set of Landscape × Lighting preset previews (6×8 = 48)
- * plus every Gallery preview into `src/assets/previews/`. Makes only those whose view or renderer
- * version has changed. Run with: `bun run previews` (`--force` makes all of them again)
+ * Pre-renders the finite set of Landscape × Lighting preset previews (6×8 = 48) plus every Gallery preview into
+ * `src/assets/previews/`, and the screen-size picture of every Gallery scene into `src/assets/posters/`. Makes only
+ * those whose view or renderer version has changed. Run with: `bun run previews` (`--force` makes all of them again)
  */
+import { POSTERS } from "../src/app/posters";
 import { allPreRenderedPreviews, PREVIEW_RENDERER_VERSION } from "../src/app/previewKey";
-import { PREVIEWS_DIR } from "../src/server/storedPictures";
-import { PictureStore } from "./pictureStore";
-import { withPrerenderPage } from "./prerenderPage";
+import type { PrerenderHost } from "../src/app/usePrerenderHook";
+import { POSTERS_DIR, PREVIEWS_DIR } from "../src/server/storedPictures";
+import { PictureStore, type Picture } from "./pictureStore";
+import { withPrerenderPage, type PrerenderPage } from "./prerenderPage";
 
-const LOG_EVERY = 10;
-const store = new PictureStore(PREVIEWS_DIR);
-const entries = allPreRenderedPreviews();
-for (const file of await store.removeAllExcept(entries)) console.log(`Removed ${file}: its scene no longer exists.`);
-const missing = process.argv.includes("--force") ? entries : entries.filter((entry) => !store.isCurrent(entry));
+const isForced = process.argv.includes("--force");
 
-if (missing.length === 0) {
-  console.log(`All ${entries.length} previews for ${PREVIEW_RENDERER_VERSION} already exist in ${PREVIEWS_DIR}.`);
-  process.exit(0);
+interface PictureSet {
+  readonly kind: keyof PrerenderHost;
+  readonly dir: string;
+  readonly store: PictureStore;
+  readonly missing: readonly Picture[];
 }
 
-console.log(`Pre-rendering ${missing.length}/${entries.length} previews for ${PREVIEW_RENDERER_VERSION} into ${PREVIEWS_DIR}...`);
-await withPrerenderPage("tier=low", async (page) => {
-  const started = Date.now();
-  let totalBytes = 0;
-  for (const [index, entry] of missing.entries()) {
-    const image = await page.make("preview", entry.hash);
-    totalBytes += image.byteLength;
-    await store.save(entry, image);
-    const count = index + 1;
-    if (count % LOG_EVERY === 0 || count === missing.length) {
-      console.log(`  rendered ${count}/${missing.length} (${entry.id}, ${(image.byteLength / 1024).toFixed(1)} KB)`);
-    }
+async function findMissing(kind: keyof PrerenderHost, dir: string, wanted: readonly Picture[]): Promise<PictureSet> {
+  const store = new PictureStore(dir);
+  for (const file of await store.removeAllExcept(wanted)) console.log(`Removed ${file}: its scene no longer exists.`);
+  const missing = isForced ? wanted : wanted.filter((picture) => !store.isCurrent(picture));
+  console.log(`${dir}: ${missing.length} of ${wanted.length} pictures to make for ${PREVIEW_RENDERER_VERSION}.`);
+  return { kind, dir, store, missing };
+}
+
+async function makePictures(page: PrerenderPage, { kind, dir, store, missing }: PictureSet): Promise<void> {
+  for (const [index, picture] of missing.entries()) {
+    const started = Date.now();
+    const image = await page.make(kind, picture.hash);
+    await store.save(picture, image);
+    const seconds = ((Date.now() - started) / 1000).toFixed(1);
+    console.log(`  ${index + 1}/${missing.length} ${dir}/${picture.file}, ${(image.byteLength / 1024).toFixed(0)} KB in ${seconds} s`);
   }
-  console.log(`Saved ${missing.length} previews (${(totalBytes / 1024).toFixed(1)} KB total) in ${((Date.now() - started) / 1000).toFixed(1)}s.`);
-});
+}
+
+const sets = [
+  await findMissing("preview", PREVIEWS_DIR, allPreRenderedPreviews()),
+  await findMissing("poster", POSTERS_DIR, POSTERS),
+];
+if (sets.some(({ missing }) => missing.length > 0)) {
+  await withPrerenderPage("tier=low", async (page) => {
+    for (const set of sets) await makePictures(page, set);
+  });
+}

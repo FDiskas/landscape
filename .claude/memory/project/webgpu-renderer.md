@@ -9,8 +9,14 @@ updated: 2026-12-22
 - `rendererChoice.ts` tries WebGPU, then WebGL 2. One shader or validation error, or two device losses, ends WebGPU for the page. `?renderer=webgl|webgpu` picks one; the preview quality menu writes that switch and remounts the canvas.
 - GLSL in `shaders/` is the only shader source. `webgpu/glsl/` translates it to WGSL at start-up. GLSL that only WebGPU needs sits behind `#ifdef SAMPLE_STATS`, so the WebGL text does not change.
 - The still average is rgba32float, with a second texture per pixel: spread, sample count, view distance. A pixel stops when its error no longer shows.
-- Moving views trace fewer pixels (`LiveResolution`, 24 ms target) and `liveView.ts` with `shaders/temporal.ts` rebuilds the full size from earlier frames.
+- Moving views trace fewer pixels (`LiveResolution`, 24 ms target, down to 150k rays; below that, to 60k, only while a frame takes over 45 ms) and `liveView.ts` with `shaders/temporal.ts` rebuilds the full size from earlier frames.
 - `gpuPacer.ts` keeps at most two pieces of work on the GPU.
+
+- Cost of a moving view (fjord in a storm, M4 Pro, 150k rays, 2026-12-23): 69 ms before, 50 ms after these. Step counts (`quality` 2 to 0) save only 10 ms; what a step computes matters.
+  - `sceneGaps` skips relief that cannot reach the ray (`reliefReach`), and `walkersRelief` (stones) until the ray is within its height.
+  - A ray mirrored by water sees relief as blurred as the water makes it (`blurred` in `traceTerrain`). Not so off wet rock: the ray would start inside the coarser ground and lose the shine.
+  - `quality` < 3 gives faint reflections (`FAINT_REFLECTION`) the sky's light instead of a ray. Wet rock alone cost 15 ms.
+  - While waves move, only the seen part of the wave cascades is drawn (`planView.ts`). All of it cost 5 to 7 ms a frame.
 
 ### Why
 - One source keeps both renderers alike: mean difference is under 1 of 255 on the test views.

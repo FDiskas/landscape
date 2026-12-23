@@ -33,6 +33,7 @@ import { GpuStarCubes } from "./gpuStarCubes";
 import { GpuTerrainTextures } from "./gpuTerrain";
 import { GpuTexture } from "./gpuTexture";
 import { ImageCopier } from "./imageCopier";
+import { planView } from "../planView";
 import { LiveView } from "./liveView";
 import { readTexture } from "./readback";
 import { GpuCloudShadow, GpuTreeGrid, GpuWavePatch } from "./scenePatches";
@@ -334,7 +335,9 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       textures: { ...this.terrainTextures.inputs, noiseTex: this.noise, earthDemTex: this.earthDemTexture },
     };
     const waterDetail = this.waterDetailFor(options);
-    const waves = this.waves.prepare(frame, environment, waterDetail);
+    const [width, height] = options.fullResolution ?? [target.width, target.height];
+    const basis = this.basis(frame);
+    const waves = this.waves.prepare(frame, environment, { detail: waterDetail, view: planView(basis, width / height) });
     const trees = this.treeGrid.prepare(frame, environment, this.terrain.peakHeight > frame.scene.waterLevel);
     const shade = this.cloudShadow.prepare(frame, environment);
     const stars = this.starsFor(target, frame, options);
@@ -346,7 +349,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
         ...trees.uniforms,
         ...starUniforms(frame, stars),
         ...sampleSequenceUniforms(options.live ? this.liveView.frameNumber : target.samples),
-        ...cameraUniforms(this.basis(frame), frame.camera.altitude),
+        ...cameraUniforms(basis, frame.camera.altitude),
         ...imageUniforms(target, options),
         treeTileSize: [tileWidth, tileHeight, tileDepth],
         waterDetail,

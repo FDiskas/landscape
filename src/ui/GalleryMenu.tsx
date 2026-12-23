@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { GALLERY } from "../app/gallery";
+import { posterUrl, preloadPoster } from "../app/posters";
 import type { SavedView } from "../app/savedView";
 import { ChevronIcon, PlusIcon } from "./icons";
 
@@ -45,8 +46,17 @@ export const GalleryMenu = memo(function GalleryMenu({
           style={{ "--columns": Math.min(GALLERY_COLUMNS, cardCount) } as React.CSSProperties}
           onWheel={(event) => event.stopPropagation()}
         >
-          {GALLERY.map(({ id, name, caption }) => (
-            <button type="button" key={id} role="option" aria-selected={false} className="gallery-card" onClick={() => onSelect(id)}>
+          {GALLERY.map(({ id, name, caption, view }) => (
+            <button
+              type="button"
+              key={id}
+              role="option"
+              aria-selected={false}
+              className="gallery-card"
+              onPointerEnter={() => preloadPoster(posterUrl(view))}
+              onFocus={() => preloadPoster(posterUrl(view))}
+              onClick={() => onSelect(id)}
+            >
               {thumbnails[id] ? (
                 <img
                   className="gallery-thumb"

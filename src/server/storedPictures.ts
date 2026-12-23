@@ -5,6 +5,7 @@ export type PictureRecord = Readonly<Record<string, string>>;
 
 export const PICTURE_RECORD_FILE = "pictures.json";
 export const PREVIEWS_DIR = join("src", "assets", "previews");
+export const POSTERS_DIR = join("src", "assets", "posters");
 export const VR_SCENES_DIR = join("src", "assets", "vr");
 
 /**

@@ -1,13 +1,17 @@
 import { useEffect } from "react";
+import type { ImageFormat } from "./exportImage";
+import { POSTERS, POSTER_SIZE } from "./posters";
 import { allPreRenderedPreviews } from "./previewKey";
-import type { ViewportController } from "./viewport";
+import type { StillRequest, ViewportController } from "./viewport";
 import { VR_SCENES } from "./vrScenes";
 
-const PREVIEW_JPEG_QUALITY = 0.86;
+const PREVIEW_FORMAT: ImageFormat = { type: "image/jpeg", quality: 0.86 };
+const POSTER_FORMAT: ImageFormat = { type: "image/webp", quality: 0.84 };
 
-/** What the scripts that make files in advance call on a page opened with `?prerender=1`. Both return data URLs. */
+/** What the scripts that make files in advance call on a page opened with `?prerender=1`. All return data URLs. */
 export interface PrerenderHost {
   readonly preview: (hash: string) => Promise<string>;
+  readonly poster: (hash: string) => Promise<string>;
   readonly vrScene: (hash: string) => Promise<string>;
 }
 
@@ -26,16 +30,27 @@ function toDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+async function renderPicture(controller: ViewportController, request: StillRequest, format: ImageFormat): Promise<string> {
+  const still = await controller.renderStill(request);
+  try {
+    return await toDataUrl(await still.encode(format));
+  } finally {
+    still.dispose();
+  }
+}
+
 async function renderPreview(controller: ViewportController, hash: string): Promise<string> {
   const entry = allPreRenderedPreviews().find((candidate) => candidate.hash === hash);
   if (!entry) throw new Error(`Unknown preview hash: ${hash}`);
   const { view, width, height, samples } = entry;
-  const still = await controller.renderStill({ ...view, width, height, samples });
-  try {
-    return await toDataUrl(await still.encodeJpeg(PREVIEW_JPEG_QUALITY));
-  } finally {
-    still.dispose();
-  }
+  return renderPicture(controller, { ...view, width, height, samples }, PREVIEW_FORMAT);
+}
+
+async function renderPoster(controller: ViewportController, hash: string): Promise<string> {
+  const poster = POSTERS.find((candidate) => candidate.hash === hash);
+  if (!poster) throw new Error(`Unknown poster hash: ${hash}`);
+  const aspect = POSTER_SIZE.width / POSTER_SIZE.height;
+  return renderPicture(controller, { ...poster.view, ...POSTER_SIZE, aspect }, POSTER_FORMAT);
 }
 
 async function bakeVrScene(controller: ViewportController, hash: string): Promise<string> {
@@ -49,6 +64,7 @@ export function usePrerenderHook(controller: ViewportController | null): void {
     if (!controller || new URLSearchParams(location.search).get("prerender") !== "1") return;
     window.__prerender = {
       preview: (hash) => renderPreview(controller, hash),
+      poster: (hash) => renderPoster(controller, hash),
       vrScene: (hash) => bakeVrScene(controller, hash),
     };
     return () => {

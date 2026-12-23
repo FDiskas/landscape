@@ -1,12 +1,13 @@
 import { cloudShadowMapSize } from "../bakeLayout";
 import type { DeviceClass } from "../capabilities";
 import { CLOUD_SHADOW_STRIP_ROWS, needsCloudShadow } from "../cloudShadowMap";
-import { showsPatch, type Frame } from "../frame";
+import { showsPatch, type Frame, type Region } from "../frame";
 import type { UniformValues } from "../gl";
+import { seenRegion, type PlanView } from "../planView";
 import { showsTrees, TREE_GRID_SIZE, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
-import { WAVE_CASCADES, WAVE_STRIP_ROWS, waveGrid, WaveSchedule, type WaveGrid } from "../wavePatch";
+import { WAVE_CASCADES, WAVE_STRIP_ROWS, waveGrid, waveMarginKm, WaveSchedule, type WaveGrid } from "../wavePatch";
 import type { BakePasses } from "./bakePasses";
-import { horizontalStrips, type FullscreenPass, type PassInputs } from "./fullscreenPass";
+import { horizontalStrips, wholeOf, type FullscreenPass, type PassInputs } from "./fullscreenPass";
 import type { GpuDevice } from "./gpuDevice";
 import { GpuTexture } from "./gpuTexture";
 import type { ImageCopier } from "./imageCopier";
@@ -18,20 +19,21 @@ interface StripDraw {
   readonly pass: FullscreenPass;
   readonly inputs: PassInputs;
   readonly view: GPUTextureView;
-  readonly size: number;
+  readonly area: Region;
   readonly stripRows: number;
 }
 
-function drawStrips(gpu: GpuDevice, { pass, inputs, view, size, stripRows }: StripDraw): void {
-  for (const region of horizontalStrips(size, stripRows)) {
+function drawStrips(gpu: GpuDevice, { pass, inputs, view, area, stripRows }: StripDraw): void {
+  for (const region of horizontalStrips(area, stripRows)) {
     gpu.submit((encoder) => pass.draw(encoder, inputs, { views: [view], region }));
   }
 }
 
-/** Breaking-wave cascades around the camera, drawn again only when they go out of date. */
+/** Breaking-wave cascades around the camera, drawn again only where they are seen and out of date. */
 export class GpuWavePatch {
   private readonly grid: WaveGrid;
   private readonly schedule: WaveSchedule;
+  private readonly marginKm: number;
   private readonly placeholder: GpuTexture;
   private cascades: GpuTexture | null = null;
 
@@ -42,11 +44,12 @@ export class GpuWavePatch {
   ) {
     this.grid = waveGrid(deviceClass);
     this.schedule = new WaveSchedule(deviceClass);
+    this.marginKm = waveMarginKm(deviceClass);
     this.placeholder = this.createCascades(1);
   }
 
-  prepare(frame: Frame, environment: PatchEnvironment, detail: number): PassInputs {
-    const { centre, visible, layers } = this.schedule.next(frame, detail);
+  prepare(frame: Frame, environment: PatchEnvironment, sight: { readonly detail: number; readonly view: PlanView | null }): PassInputs {
+    const { centre, visible, layers, view } = this.schedule.next(frame, sight.detail, sight.view);
     const uniforms: UniformValues = { waveCentre: centre };
     if (!visible) {
       if (!showsPatch(frame)) this.release();
@@ -62,7 +65,7 @@ export class GpuWavePatch {
           textures: environment.textures,
         },
         view: this.cascades.levelView(0, layer),
-        size: width,
+        area: seenRegion(view, { texels: width, spacingKm: spacingKm[layer]!, marginKm: this.marginKm }),
         stripRows: WAVE_STRIP_ROWS,
       });
     }
@@ -121,7 +124,7 @@ export class GpuTreeGrid {
         pass: this.pass,
         inputs: { uniforms: { ...environment.uniforms, ...uniforms }, textures: environment.textures },
         view: window.levelView(0),
-        size: TREE_GRID_SIZE,
+        area: wholeOf(TREE_GRID_SIZE),
         stripRows: TREE_STRIP_ROWS,
       });
       // A filtered height of zero excludes the entire neighbourhood.
@@ -168,7 +171,7 @@ export class GpuCloudShadow {
         pass: this.pass,
         inputs: { uniforms: { ...environment.uniforms, resolution: [size, size], cameraAltitudeKm: 0 }, textures: environment.textures },
         view: this.map.levelView(0),
-        size,
+        area: wholeOf(size),
         stripRows: CLOUD_SHADOW_STRIP_ROWS,
       });
       this.drawnFor = frame;

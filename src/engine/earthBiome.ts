@@ -99,6 +99,8 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
   const saharaArabia = geoRegion(latDeg, lonDeg, [14, 33, -18, 60], 4.5);
   const centralAsia = geoRegion(latDeg, lonDeg, [36, 46, 54, 106], 4);
   const outback = geoRegion(latDeg, lonDeg, [-31, -18, 114, 144], 4);
+  // The sandstone desert of Hisma, with Wadi Rum in it: red towers of rock between flat corridors of sand.
+  const hisma = geoRegion(latDeg, lonDeg, [28.7, 30.1, 34.95, 36.6], 0.3);
   const atacama = geoRegion(latDeg, lonDeg, [-29, -15, -73, -66], 2.5);
   const patagoniaSteppe = geoRegion(latDeg, lonDeg, [-51, -38, -71, -64], 2.5) * (1 - smoothstep(0.4, 1.0, oceanProximity));
 
@@ -134,7 +136,8 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
     1,
     Math.max(namibDunes * 0.96, saharaSand * 0.72, outback * 0.42) *
       (1 - smoothstep(1.2, 2.0, elevationKm)) *
-      (1 - wetland),
+      (1 - wetland) *
+      (1 - 0.9 * hisma),
   );
   const strataStrength = Math.min(1, Math.max(coloradoPlateau * 0.95, coloradoSouthwest * 0.45));
   const canyonPotential = Math.min(1, strataStrength * smoothstep(0.35, 0.85, localReliefKm));
@@ -161,7 +164,9 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
   const seasonShiftKm = localSummer * 0.55 * smoothstep(12, 55, absLat);
   const maritimeLiftKm = maritimeEurope * 0.55;
   const aridLiftKm = aridity * 2.1;
-  const snowLineKm = Math.max(0.15, baseSnowKm + seasonShiftKm + maritimeLiftKm + aridLiftKm);
+  // Dry, sunny summers far from the sea: trees grow up to 2.2 km near Banff, where they would stop at 1.4 km in Europe.
+  const rockiesLiftKm = geoRegion(latDeg, lonDeg, [42, 54, -120.5, -108], 2.5) * 0.8;
+  const snowLineKm = Math.max(0.15, baseSnowKm + seasonShiftKm + maritimeLiftKm + rockiesLiftKm + aridLiftKm);
 
   // Permanent glaciers / ice sheets: Greenland, Antarctica, high Iceland/Patagonia/Alps above snow line.
   const greenland = geoRegion(latDeg, lonDeg, [60, 83, -72, -16], 3) * smoothstep(0.4, 1.1, elevationKm);
@@ -182,7 +187,7 @@ export function resolveEarthBiome(input: BiomeSampleInput): EarthBiome {
   const forestScale = Math.min(1.1, (baseForest + wetland * 0.45) * polarTundraCut);
 
   // Warm terracotta sands/rock in Namib, Colorado Plateau, Outback; golden ochre in Sahara/Gobi.
-  const redDesert = Math.max(namibKalahari, coloradoSouthwest, outback * 0.75);
+  const redDesert = Math.max(namibKalahari, coloradoSouthwest, outback * 0.75, hisma * 0.8);
   const desertSand: Vec3 = [
     mix(0.42, 0.52, redDesert),
     mix(0.30, 0.21, redDesert),

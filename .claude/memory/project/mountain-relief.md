@@ -13,6 +13,9 @@ updated: 2026-12-23
 4. `BAKE_TALUS` fills the hollow at the foot of a wall: average ground minus ground. Tries that searched for the foot of each wall made spikes or buried the walls.
 - `massifs` and `cliffs` per landscape in `catalog.ts` say how much of this applies. The region map (past 34 km) has no erosion, so it gets its walls in `BAKE_TERRAIN`.
 
+- `jebelHeight`: sandstone massifs on flat sand, only in the Hisma desert (Wadi Rum). The region is written in `bake.ts` (`texelJebel`) and in `earthBiome.ts` (`hisma`, red sand, few dunes): change both.
+- The tree and snow lines of the Rockies lie 0.8 km higher than the latitude gives (`rockiesLiftKm` in `earthBiome.ts`, `regionalWarm` in `globe.ts`).
+
 ### Shading
 - `gullies.ts`: gullies along the fall line, from 190 m down to the pixel. Isotropic noise on a face looks like crumpled paper. On walls they are shallow (`WALL_GULLIES`), or the wall looks like bark.
 - Soil, scree and snow ask for the slope of the whole side (`sideRise`, 190 m), not of one texel. With texel slopes, small steps get rings of turf.

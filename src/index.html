@@ -8,6 +8,18 @@
     <title>Landscape Lab · Procedural wallpapers</title>
   </head>
   <body>
+    <script>
+      // The opening scene as a finished picture, at once: the page's code and the terrain take longer.
+      if (!location.hash && !location.search) {
+        const poster = new Image();
+        poster.id = "opening-poster";
+        poster.alt = "";
+        poster.fetchPriority = "high";
+        poster.onerror = () => poster.remove();
+        poster.src = "/api/posters/opening";
+        document.body.append(poster);
+      }
+    </script>
     <div id="root"></div>
     <script type="module" src="./frontend.tsx"></script>
   </body>

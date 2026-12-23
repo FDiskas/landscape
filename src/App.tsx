@@ -1,10 +1,12 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { GALLERY, galleryCamera } from "./app/gallery";
 import { isShortcutBlocked } from "./app/inputGuards";
-import { fallbackPosterUrl } from "./app/previewKey";
+import { posterUrl } from "./app/posters";
+import { presetPreviewUrl } from "./app/previewKey";
 import { useBirds } from "./app/useBirds";
 import { usePrerenderHook } from "./app/usePrerenderHook";
 import { useSavedView } from "./app/useSavedView";
+import { useScenePoster } from "./app/useScenePoster";
 import { useShare } from "./app/useShare";
 import { useThumbnails, type ThumbnailCategory } from "./app/useThumbnails";
 import { useViewport, type RefinementStore } from "./app/useViewport";
@@ -36,6 +38,7 @@ import type { WaterChange } from "./ui/WaterEditor";
 import { CoordinateField } from "./ui/CoordinateField";
 import { CloseIcon, DiceIcon, SlidersIcon } from "./ui/icons";
 import { PresetPicker } from "./ui/PresetPicker";
+import { ScenePoster } from "./ui/ScenePoster";
 import { TopBar } from "./ui/TopBar";
 import { VrNotice } from "./ui/VrNotice";
 import "./index.css";
@@ -495,7 +498,8 @@ export function App() {
 
   const vrButton = useMemo(() => ({ available: vr.available, onPress: vr.press }), [vr.available, vr.press]);
 
-  const posterUrl = useMemo(() => fallbackPosterUrl(settings, camera), [settings, camera]);
+  const currentPosterUrl = useMemo(() => posterUrl({ settings, camera }), [settings, camera]);
+  const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, refinementStore });
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
 
   return (
@@ -505,9 +509,11 @@ export function App() {
       data-baking={baking}
       data-tier={quality?.activeTier ?? "auto"}
       data-headset={isHeadsetBrowser()}
+      data-poster={poster.isShown}
     >
-      {fatalWebGlError && <img className="poster-fallback" src={posterUrl} alt="Landscape still preview" />}
+      {fatalWebGlError && <img className="poster-fallback" src={currentPosterUrl ?? presetPreviewUrl(settings)} alt="Landscape still preview" />}
       <canvas key={canvasKey} ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
+      <ScenePoster {...poster} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
       {baking && !error ? (
         <div className="status" role="status">

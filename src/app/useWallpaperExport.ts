@@ -5,7 +5,7 @@ import type { SceneSettings } from "../engine/settings";
 import {
   QUALITY_OPTIONS,
   downloadBlob,
-  encodeJpeg,
+  encodeImage,
   fitResolution,
   looksBlank,
   resolutionOptions,
@@ -103,7 +103,7 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
         const pictureBrightness = still.brightness;
         record({ rendered: `${still.width} × ${still.height}`, renderMs: performance.now() - started, pictureBrightness });
         if (looksBlank(pictureBrightness, attempt.screenBrightness ?? 0)) throw new BlankPictureError();
-        const file = await still.encodeJpeg();
+        const file = await still.encode();
         downloadBlob(file, fileName(snapshot.settings, still));
         record({ fileBytes: file.size, result: "saved" });
         if (still.width !== target.width) setNotice(reducedSizeNotice(target, still));
@@ -134,7 +134,7 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
     try {
       const snapshot = controller.snapshot();
       const image = controller.captureView(overlay?.current);
-      downloadBlob(await encodeJpeg(image), fileName(snapshot.settings, image));
+      downloadBlob(await encodeImage(image), fileName(snapshot.settings, image));
       setError(null);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
