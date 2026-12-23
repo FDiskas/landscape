@@ -118,16 +118,71 @@ button {
   transition-duration: 0.2s;
 }
 
-/* The picture is finished, so nothing on it says that work goes on. The bar at the top still does. */
+/* The picture is finished, so no text on it says that it gets sharper. The bar at the top still does. */
 .app[data-poster="true"] .refine-label,
 .app[data-poster="true"] .status:not(.error) {
   visibility: hidden;
 }
 
-/* A headset takes so long that the work must show. */
-.app[data-headset="true"][data-poster="true"] .status.start-up {
-  top: 92px;
-  visibility: visible;
+/* Shown over the finished picture too: it looks ready, but the view cannot follow the mouse yet. */
+.start-up {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  text-align: center;
+  /* From the second visit on, live 3D is there before the ring would show. */
+  animation: status-appear 0.3s ease 1.2s backwards;
+}
+
+.start-up-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--glass);
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.start-up-ring svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+
+.start-up-ring circle {
+  fill: none;
+  stroke-width: 6;
+}
+
+.start-up-track {
+  stroke: rgba(255, 255, 255, 0.2);
+}
+
+.start-up-share {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dasharray 1s linear;
+}
+
+.start-up p {
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: 16px;
+  background: var(--glass);
+}
+
+.start-up small {
+  display: block;
+  color: var(--muted);
 }
 
 .live-start {
@@ -1385,10 +1440,10 @@ button {
   contain: layout style;
   transition: opacity 0.25s ease;
   /* A short stop between two moves is no reason to flash the bar. */
-  animation: refine-appear 0.3s ease 0.35s backwards;
+  animation: status-appear 0.3s ease 0.35s backwards;
 }
 
-@keyframes refine-appear {
+@keyframes status-appear {
   from {
     opacity: 0;
   }

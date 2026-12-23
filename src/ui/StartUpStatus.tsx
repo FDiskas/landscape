@@ -1,24 +1,47 @@
 import { useEffect, useState } from "react";
+import { startUpProgress } from "../app/startUpProgress";
 import type { Readiness } from "../engine/landscapeRenderer";
 
 const TICK_MS = 1000;
+const VIEW_BOX_SIZE = 100;
+const RING_CENTRE = VIEW_BOX_SIZE / 2;
+const RING_RADIUS = 43;
+/** The ring's length as the dash pattern counts it, so that a dash is a percentage. */
+const RING_LENGTH = 100;
 
 export interface StartUpStatusProps {
   readonly readiness: Readiness | null;
 }
 
-/** Shows that work goes on while the renderer gets ready: how many of its parts are done, and for how long already. */
+/** The ring that VR shows as well: live 3D is on its way, and until then the view cannot follow the mouse. */
 export function StartUpStatus({ readiness }: StartUpStatusProps) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setSeconds((passed) => passed + 1), TICK_MS);
     return () => clearInterval(timer);
   }, []);
-  const parts = readiness && readiness.done > 0 ? ` ${readiness.done} of ${readiness.total}` : "";
+  const percent = Math.floor(startUpProgress(readiness, seconds) * 100);
+  const ring = { cx: RING_CENTRE, cy: RING_CENTRE, r: RING_RADIUS, pathLength: RING_LENGTH };
   return (
-    <div className="status start-up" role="status">
-      Preparing the landscape…{parts}
-      {seconds > 2 && ` · ${seconds} s`}
+    <div
+      className="start-up"
+      role="progressbar"
+      aria-label="Preparing live 3D"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+    >
+      <div className="start-up-ring">
+        <svg viewBox={`0 0 ${VIEW_BOX_SIZE} ${VIEW_BOX_SIZE}`} aria-hidden="true">
+          <circle className="start-up-track" {...ring} />
+          <circle className="start-up-share" {...ring} strokeDasharray={`${percent} ${RING_LENGTH}`} />
+        </svg>
+        <span>{percent}%</span>
+      </div>
+      <p>
+        Preparing live 3D…
+        <small>The first visit can take a minute.</small>
+      </p>
     </div>
   );
 }
