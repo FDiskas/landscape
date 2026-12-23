@@ -16,7 +16,8 @@ struct SceneGaps{float soil;float level;vec4 plant;};
 struct SceneGaps{float soil;float level;PlantSample plants;};
 #endif
 
-SceneGaps sceneGaps(vec3 p,float t,float exactWithin,bool needSoil){
+/** What a ray measures at a point t (km) along it. "blurred" is the distance at which the camera would see the ground as unsharp. */
+SceneGaps sceneGaps(vec3 p,float t,float blurred,float exactWithin,bool needSoil){
   vec2 bed=textureLod(heightTex,p.xz/tileSize,0.).rg;
   // A distant bound needs one sample. Refine near a possible contact.
   if(needSoil&&t<CUBIC_RANGE.y&&p.y-max(bed.x,bed.y)<.085)bed=groundSample(p.xz,t);
@@ -31,11 +32,13 @@ SceneGaps sceneGaps(vec3 p,float t,float exactWithin,bool needSoil){
   // Leave clearance for uphill trees before skipping density and detail noise.
   if(needSoil&&gaps.soil>.11)return gaps;
   vec3 normal=bakedNormal(surfaceAt(p.xz));
-  // Relief cannot reach a ray more than 18 m above the filtered ground.
-  if(needSoil&&gaps.soil<.018){
-    gaps.soil-=detailHeight(p.xz,ground,normal,t);
+  if(needSoil&&detailFade(blurred)>0.&&gaps.soil<reliefReach(normal,ground-bed.y,blurred)){
+    float fp=blurred*pixelAngle;
     // Finer gullies than these change no outline, only the shading.
-    gaps.soil-=gulliesAt(p.xz,normal,ground-bed.y,t*pixelAngle,3,gulliesLeft(p,normal.y,t*pixelAngle)).height*detailFade(t);
+    float relief=outcropRelief(p.xz,ground,normal.y,blurred)
+      +gulliesAt(p.xz,normal,ground-bed.y,fp,3,gulliesLeft(p,normal.y,fp)).height;
+    gaps.soil-=relief*detailFade(blurred);
+    if(gaps.soil<HIGHEST_STONE)gaps.soil-=walkersRelief(p.xz,ground,normal.y,blurred)*detailFade(blurred);
   }
   if(bed.y-ground>.003)return gaps;
   float fromEye=distance(p,eye);

@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { POSTERS } from "../app/posters";
 import { PREVIEW_RENDERER_VERSION } from "../app/previewKey";
+import posterRecord from "../assets/posters/pictures.json";
 import previewRecord from "../assets/previews/pictures.json";
 import vrRecord from "../assets/vr/pictures.json";
+import { getOpeningPoster, getPoster } from "./posters";
 import { getPreviewImage } from "./previews";
-import { PREVIEWS_DIR, VR_SCENES_DIR, picturePathsByHash } from "./storedPictures";
+import { POSTERS_DIR, PREVIEWS_DIR, VR_SCENES_DIR, picturePathsByHash } from "./storedPictures";
 import { getVrScene } from "./vrScenes";
 
 const OUTDATED_HASH = "0123456789abcdef";
@@ -16,6 +19,7 @@ const requestFor = (version: string, file: string) => Object.assign(new Request(
 describe("committed pictures", () => {
   test.each([
     ["previews", PREVIEWS_DIR, previewRecord],
+    ["posters", POSTERS_DIR, posterRecord],
     ["VR scenes", VR_SCENES_DIR, vrRecord],
   ])("all recorded %s exist and show different views", (_, dir, record) => {
     const paths = picturePathsByHash(dir, record);
@@ -35,6 +39,22 @@ describe("getPreviewImage", () => {
     ["a fixed file name", PREVIEW_RENDERER_VERSION, "alpine-golden.jpg"],
   ])("answers 404 for %s", (_, version, file) => {
     expect(getPreviewImage(requestFor(version, file)).status).toBe(404);
+  });
+});
+
+describe("getPoster", () => {
+  test("serves the picture that the opening address leads to", () => {
+    const [opening] = POSTERS;
+    const address = getOpeningPoster().headers.get("Location");
+    expect(address).toEndWith(`/${PREVIEW_RENDERER_VERSION}/${opening!.hash}.webp`);
+    expect(getPoster(requestFor(PREVIEW_RENDERER_VERSION, `${opening!.hash}.webp`)).status).toBe(200);
+  });
+
+  test.each([
+    ["a view without a picture", PREVIEW_RENDERER_VERSION, `${OUTDATED_HASH}.webp`],
+    ["another renderer version", "r20200101v1", `${POSTERS[0]!.hash}.webp`],
+  ])("answers 404 for %s", (_, version, file) => {
+    expect(getPoster(requestFor(version, file)).status).toBe(404);
   });
 });
 

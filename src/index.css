@@ -96,6 +96,34 @@ button {
 .viewport:active {
   cursor: grabbing;
 }
+
+/* As high as the screen and cut at the sides, so that it lies exactly on the live view, whose height is fixed too. */
+.scene-poster,
+#opening-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.scene-poster {
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+
+.scene-poster.is-shown {
+  opacity: 1;
+  transition-duration: 0.2s;
+}
+
+/* The picture is finished, so nothing on it says that work goes on. The bar at the top still does. */
+.app[data-poster="true"] .refine-label,
+.app[data-poster="true"] .status:not(.error) {
+  visibility: hidden;
+}
+
 /* Birds are drawn over the rendered view, so they fly while the landscape refines. */
 .birds {
   position: absolute;

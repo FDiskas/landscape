@@ -11,16 +11,21 @@ export interface QualityOption {
   readonly samples: number;
 }
 
+export interface ImageFormat {
+  readonly type: "image/jpeg" | "image/webp";
+  readonly quality: number;
+}
+
 /** A finished still backed by one canvas (or ImageData) so 5K exports avoid duplicate pixel copies. */
 export interface RenderedStill {
   readonly width: number;
   readonly height: number;
   readonly brightness: number;
-  encodeJpeg(quality?: number): Promise<Blob>;
+  encode(format?: ImageFormat): Promise<Blob>;
   dispose(): void;
 }
 
-const JPEG_QUALITY = 0.95;
+const WALLPAPER_FORMAT: ImageFormat = { type: "image/jpeg", quality: 0.95 };
 /** A picture under this share of the screen's brightness counts as blank and is not saved. */
 const BLANK_SHARE = 0.2;
 /** Mean brightness (0..255) under which the screen gives no reference, as in a scene that is truly black. */
@@ -99,43 +104,20 @@ export function looksBlank(pictureBrightness: number, screenBrightness: number):
   return screenBrightness >= MIN_REFERENCE_BRIGHTNESS && pictureBrightness < screenBrightness * BLANK_SHARE;
 }
 
-export async function encodeJpeg(image: ImageData, quality = JPEG_QUALITY): Promise<Blob> {
-  if (typeof OffscreenCanvas !== "undefined") {
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.putImageData(image, 0, 0);
-      return canvas.convertToBlob({ type: "image/jpeg", quality });
-    }
-  }
-  const canvas = document.createElement("canvas");
+export async function encodeImage(image: ImageData, format = WALLPAPER_FORMAT): Promise<Blob> {
+  const canvas = typeof OffscreenCanvas === "undefined" ? document.createElement("canvas") : new OffscreenCanvas(image.width, image.height);
   canvas.width = image.width;
   canvas.height = image.height;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Cannot create a 2D canvas for JPEG encoding.");
+  const context = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null;
+  if (!context) throw new Error("Cannot create a 2D canvas to encode the picture.");
   context.putImageData(image, 0, 0);
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("JPEG encoding failed."))),
-      "image/jpeg",
-      quality,
-    );
-  });
+  return encodeCanvas(canvas, format);
 }
 
-export async function encodeCanvasJpeg(
-  canvas: OffscreenCanvas | HTMLCanvasElement,
-  quality = JPEG_QUALITY,
-): Promise<Blob> {
-  if (typeof OffscreenCanvas !== "undefined" && canvas instanceof OffscreenCanvas) {
-    return canvas.convertToBlob({ type: "image/jpeg", quality });
-  }
+export async function encodeCanvas(canvas: OffscreenCanvas | HTMLCanvasElement, format = WALLPAPER_FORMAT): Promise<Blob> {
+  if (!(canvas instanceof HTMLCanvasElement)) return canvas.convertToBlob(format);
   return new Promise<Blob>((resolve, reject) => {
-    (canvas as HTMLCanvasElement).toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("JPEG encoding failed."))),
-      "image/jpeg",
-      quality,
-    );
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Encoding the picture failed."))), format.type, format.quality);
   });
 }
 

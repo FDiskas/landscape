@@ -45,6 +45,10 @@ In a headset a shared link opens a light page with **Enter VR** and **Render in 
 
 `bun run vr-scenes` traces every gallery scene into `src/assets/vr/` (0.6 to 2.5 MB each, under a minute each on an Apple M4 Pro). `bun run vr-scenes <scene id>` makes one, `--force` makes them in any case. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` makes the stored pictures outdated: run the command again, and it replaces them. Until then VR paints those scenes itself.
 
+### Finished opening pictures
+
+A gallery scene, the opening one included, shows a finished picture (`src/assets/posters/<scene id>.webp`, 3440×1440, 0.15 to 0.6 MB) until the live view under it is just as good. `index.html` asks for the opening one before any code has loaded. The first change of the view removes the picture. `bun run previews` makes the pictures together with the small previews; without one, the page shows the live view while it refines.
+
 ## Deploy
 
 A push to `main` makes Dokploy build the `Dockerfile` and start it. The server does more than serve files, so the site needs it: it stores shared scenes with their link previews, the VR pictures of shares, and previews that browsers upload. All of these lie in `/data`. Mount a persistent volume there, or a new deployment deletes them.
@@ -55,7 +59,7 @@ Everything that needs a GPU or much memory is made on your computer and committe
 
 | Files | Made by | When |
 | --- | --- | --- |
-| `src/assets/previews/` | `bun run previews` | after a new `PREVIEW_RENDERER_VERSION`, or a changed preset or gallery view |
+| `src/assets/previews/`, `src/assets/posters/` | `bun run previews` | after a new `PREVIEW_RENDERER_VERSION`, or a changed preset or gallery view |
 | `src/assets/vr/` | `bun run vr-scenes` | the same |
 | `src/assets/stars-8k/`, `src/assets/stars-16k/` | `bun run stars` | only after a change of `scripts/build-star-map.ts` |
 

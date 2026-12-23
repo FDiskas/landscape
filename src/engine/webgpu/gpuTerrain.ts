@@ -5,7 +5,7 @@ import type { ResolvedScene } from "../settings";
 import type { TerrainTextures } from "../terrainBake";
 import { VALLEY_FLOOR_SIZE, valleyFloorFromMinima } from "../valleyFloor";
 import type { BakePasses } from "./bakePasses";
-import { horizontalStrips } from "./fullscreenPass";
+import { horizontalStrips, wholeOf } from "./fullscreenPass";
 import type { GpuDevice } from "./gpuDevice";
 import { GpuTexture } from "./gpuTexture";
 import type { ImageCopier } from "./imageCopier";
@@ -123,7 +123,7 @@ export class GpuTerrainTextures implements TerrainTextures {
     draw: (encoder: GPUCommandEncoder, region: { x: number; y: number; width: number; height: number }, view: GPUTextureView) => void,
   ): void {
     const view = target.levelView(0);
-    for (const region of horizontalStrips(this.size, BAKE_STRIP_ROWS)) {
+    for (const region of horizontalStrips(wholeOf(this.size), BAKE_STRIP_ROWS)) {
       this.gpu.submit((encoder) => draw(encoder, region, view));
     }
   }
