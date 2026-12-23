@@ -222,10 +222,10 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
 
     // Seasonal snow & permanent glaciers matching local snowLine near ground and planetary snow bands in orbit.
     float localSummer=tanh(latDeg/22.)*(declinationDeg/23.44);
-    float maritimeWarm=globeGeoRegion(latDeg,lonDeg,45.,70.,-12.,24.,5.)*.55;
+    float regionalWarm=globeGeoRegion(latDeg,lonDeg,45.,70.,-12.,24.,5.)*.55+globeGeoRegion(latDeg,lonDeg,42.,54.,-120.5,-108.,2.5)*.8;
     float seasonShift=localSummer*.55*smoothstep(12.,55.,absLat);
     float extraSnow=max(0.,snowSetting-1.);
-    float latSnowKm=mix(5.0,.32,pow(smoothstep(0.,78.,absLat),1.45))+seasonShift+maritimeWarm+arid*2.1-(snowSetting-1.)*1.1-extraSnow*arid*2.5;
+    float latSnowKm=mix(5.0,.32,pow(smoothstep(0.,78.,absLat),1.45))+seasonShift+regionalWarm+arid*2.1-(snowSetting-1.)*1.1-extraSnow*arid*2.5;
     float effectiveSnowKm=mix(snowLine,latSnowKm,orbitalShare*(1.-relief));
     float greenland=globeGeoRegion(latDeg,lonDeg,60.,83.,-72.,-16.,3.)*smoothstep(.4,1.1,elevKm);
     float antarctica=1.-smoothstep(-70.,-64.,latDeg);

@@ -1,11 +1,8 @@
 {
-  "alpine-golden.vrp": "d1f43a7bc5355436",
-  "alpine-stream.vrp": "950e3d6fbe1d68d6",
-  "dolomites-sunset.vrp": "b5cdd76a587e9e4b",
-  "earth-orbit.vrp": "a75cd28d4b4824c1",
-  "fjord-golden.vrp": "e8051efa5e514874",
-  "highlands-storm.vrp": "83ca3cb1bf3da2b6",
-  "river-mouth.vrp": "4b0cd1922b298328",
-  "spring-river.vrp": "03b486de19c49d5d",
-  "storm-sea.vrp": "56391375b6a400c2"
+  "big-sur.vrp": "097c6302520d7b3e",
+  "dolomites-sunset.vrp": "45cd8c549c416e11",
+  "hoh-rainforest.vrp": "c788f22204df8181",
+  "moraine-lake.vrp": "950e1c392906f031",
+  "storm-sea.vrp": "56391375b6a400c2",
+  "wadi-rum.vrp": "a4196a2e2b002e85"
 }

@@ -181,7 +181,9 @@ void main(){
   float riparianWet=riverSig*(1.-smoothstep(.15,.8,max(realElevKm,0.)));
   float texelAridity=sat(regionalDry*(1.-smoothstep(3.2,5.2,realElevKm))*(1.-riparianWet*.72));
   float saharaSand=geoRegion(latDeg,lonDeg,16.,31.,-14.,56.,4.)*(1.-smoothstep(.9,1.8,realElevKm));
-  float texelDune=sat(max(namibDunes*.96,max(saharaSand*.72,outback*.42))*(1.-smoothstep(1.2,2.,realElevKm))*(1.-riparianWet*.85));
+  // The sandstone desert of Hisma, with Wadi Rum in it: towers of rock between flat corridors of sand.
+  float texelJebel=geoRegion(latDeg,lonDeg,28.7,30.1,34.95,36.6,.3);
+  float texelDune=(1.-.9*texelJebel)*sat(max(namibDunes*.96,max(saharaSand*.72,outback*.42))*(1.-smoothstep(1.2,2.,realElevKm))*(1.-riparianWet*.85));
   float texelStrata=sat(max(coloradoPlateau*.95,coloradoSw*.45));
   float texelCanyon=sat(texelStrata*smoothstep(.35,.85,texelReliefKm));
   float fjordBelts=max(
@@ -362,6 +364,11 @@ void main(){
     float canyonProfile=mix(canyonWall,steppedWall,.6);
     float canyonLandMask=smoothstep(.35,.85,realElevKm);
     landHeightKm-=texelCanyon*dry*canyonProfile*1.15*reliefScale*canyonLandMask;
+  }
+
+  if(texelJebel>.01){
+    float sandKm=realElevKm+detailKm*.16;
+    landHeightKm=mix(landHeightKm,sandKm+jebelHeight(baseTile,fracPos)*reliefScale,texelJebel*dry);
   }
 
   // Keep the valley floor and mapped shore intact. Exposed alpine rock fractures

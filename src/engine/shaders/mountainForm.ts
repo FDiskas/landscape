@@ -46,6 +46,35 @@ Massif massifAt(ivec3 tile,vec3 p,vec3 ecef,int ridgeCells){
   return Massif(body*(.55+.68*body)+.06*ridges,block);
 }
 
+/** Cells per 48 km tile of the sandstone towers in a desert like Wadi Rum, and of the bays and gaps between them. */
+const int JEBEL_CELLS=13,JEBEL_GAP_CELLS=29;
+const float JEBEL_KM=.80;
+
+/**
+ * Height (km) of sandstone massifs that stand on a plain of sand. What is left of a worn plateau rises straight from
+ * the sand, in groups of about the same height. Old joints split it into blocks with rounded heads.
+ */
+float jebelHeight(ivec3 tile,vec3 p){
+  vec3 bend=vec3(worldNoise(tile,p,37,701u),worldNoise(tile,p,37,703u),worldNoise(tile,p,37,709u))*.0065;
+  vec3 q=p+bend;
+  float seat=worldNoise(tile,q,JEBEL_CELLS,719u)+.62*worldNoise(tile,q,JEBEL_GAP_CELLS,727u);
+  float body=smoothstep(.12,.215,seat);
+  if(body<=0.)return 0.;
+  // Whole faces stay unbroken between sets of joints.
+  float broken=smoothstep(-.25,.55,worldNoise(tile,p,23,757u));
+  float joints=0.,depth=.8;
+  int cells=43;
+  for(int i=0;i<4;i++){
+    if(!gridHolds(cells,3.))break;
+    float gap=abs(worldNoise(tile,q,cells,733u+uint(i)*13u));
+    joints+=depth*(1.-smoothstep(0.,.17,gap))*(i==0?1.:.2+broken);
+    depth*=.6;
+    cells=cells*2;
+  }
+  float level=.62+.42*worldNoise(tile,p,7,739u)+.38*smoothstep(.2,.95,seat);
+  return JEBEL_KM*body*level*(1.-.34*min(joints,1.4));
+}
+
 /** Height (km) from one wall to the next above it. */
 const float WALL_STEP_KM=1.02;
 /** Share of that step that a wall takes, and how far (km) it pushes the ground below it down and above it up. */

@@ -21,6 +21,19 @@ describe("resolveEarthBiome", () => {
     expect(biome.desertSand[0]).toBeGreaterThan(biome.desertSand[2] * 3);
   });
 
+  test("classifies Wadi Rum as red sandstone desert whose rock is not buried in dunes", () => {
+    const biome = biomeAt(29.57, 35.42);
+    expect(biome.aridity).toBeGreaterThan(0.85);
+    expect(biome.duneStrength).toBeLessThan(0.1);
+    expect(biome.desertSand[0]).toBeGreaterThan(biome.desertSand[2] * 3);
+  });
+
+  test("lets trees grow around the high lakes of the Canadian Rockies", () => {
+    const biome = biomeAt(51.32, -116.19);
+    expect(biome.treeLineKm).toBeGreaterThan(2);
+    expect(biome.snowLineKm).toBeGreaterThan(biome.treeLineKm);
+  });
+
   test("classifies Grand Canyon as arid stratified red rock with no snow or pine forest", () => {
     const biome = biomeAt(36.106, -112.112);
     expect(biome.aridity).toBeGreaterThan(0.85);
