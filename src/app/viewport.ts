@@ -39,7 +39,7 @@ import {
   type QualitySnapshot,
   type TierBudget,
 } from "../engine/qualityTier";
-import type { GpuFence, ImageTarget, LandscapeRenderer, PresentMode, Readiness, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
+import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, PresentMode, Readiness, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
 import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { LightningStorm, type LightningFlash } from "../engine/lightning";
@@ -64,7 +64,7 @@ import {
   sampleBufferBrightness,
   type RenderedStill,
 } from "./exportImage";
-import { FIRST_STRIP_SHARE, GpuPacer, LIVE_PIXEL_FLOOR, LiveResolution, StripSize } from "./gpuPacer";
+import { AnswerDelay, GpuPacer, LIVE_PIXEL_FLOOR, LiveResolution, STRIP_LIMITS, StripSize } from "./gpuPacer";
 import { isShortcutBlocked } from "./inputGuards";
 
 export type InteractionMode = "look" | "sun";
@@ -331,11 +331,6 @@ export class ViewportController {
   private weatherCache: { key: string; sites: WeatherSites } | null = null;
   private pendingWeatherNotify = false;
   private arrivalTimer: ReturnType<typeof setTimeout> | undefined;
-  private previewFence: GpuFence | null = null;
-  private previewFenceStart = 0;
-  private previewFenceIsSample = false;
-  /** Rows that the fenced strip has; 0 when it was a whole sample. */
-  private previewFenceRows = 0;
   private readonly pacer = new GpuPacer();
   /** What the view still waited for last; null once the renderer could draw it. */
   private startUp: Readiness | null = { done: 0, total: 1, hasDraft: false };
@@ -350,9 +345,9 @@ export class ViewportController {
   private draftKey = "";
   private draftFrames = 0;
   private readonly stripSize: StripSize;
+  private readonly answerDelay = new AnswerDelay();
   private idleSampleMs = 0;
   private idleStripRow = 0;
-  private idleStripTargetKey = "";
   private pendingCameraNotify = false;
   private pendingSunNotify: SunAngles | null = null;
   private notifyFrame = 0;
@@ -375,7 +370,7 @@ export class ViewportController {
     this.renderer = this.adoptRenderer(renderer);
     this.liveResolution = new LiveResolution(LIVE_PIXEL_FLOOR[this.deviceClass]);
     this.draftResolution = new LiveResolution(LIVE_PIXEL_FLOOR[this.deviceClass]);
-    this.stripSize = new StripSize(FIRST_STRIP_SHARE[this.deviceClass]);
+    this.stripSize = new StripSize(STRIP_LIMITS[isHeadsetBrowser() ? "headset" : this.deviceClass]);
     this.quality = new QualityGovernor(this.renderer.capabilities.deviceClass, {
       initialChoice: loadSavedPreviewTier(),
       gpuName: this.renderer.capabilities.gpu,
@@ -414,7 +409,6 @@ export class ViewportController {
   setPreviewTier(choice: PreviewTierChoice): void {
     savePreviewTier(choice);
     if (!this.quality.setChoice(choice)) return;
-    this.clearPreviewFence();
     this.idleStripRow = 0;
     this.targetKey = "";
     const snap = this.quality.getSnapshot();
@@ -445,13 +439,6 @@ export class ViewportController {
   private scheduleTick(): void {
     if (this.disposed || this.animation !== 0 || this.contextLost || document.hidden) return;
     this.animation = requestAnimationFrame(this.tick);
-  }
-
-  private clearPreviewFence(): void {
-    if (!this.previewFence) return;
-    this.renderer.deleteFence(this.previewFence);
-    this.previewFence = null;
-    this.previewFenceIsSample = false;
   }
 
   private notifyViewListeners(): void {
@@ -1088,7 +1075,6 @@ export class ViewportController {
     }
     stopIfCancelled();
     this.busy = true;
-    this.clearPreviewFence();
     try {
       this.releasePreviewTarget();
       await this.renderer.prepareStillStarMap(scene, camera.altitude, longEdgePx);
@@ -1296,7 +1282,6 @@ export class ViewportController {
 
   /** Frees the preview's textures so a large still has the whole GPU budget; the next frame makes a new one. */
   private releasePreviewTarget(): void {
-    this.clearPreviewFence();
     if (this.target) this.renderer.disposeTarget(this.target);
     this.target = null;
     this.targetKey = "";
@@ -1318,7 +1303,6 @@ export class ViewportController {
       this.contextRestoreTimer = null;
     }
     if (this.strikeTimer !== null) clearTimeout(this.strikeTimer);
-    this.clearPreviewFence();
     this.viewListeners.clear();
     this.resizeObserver.disconnect();
     this.detachInput();
@@ -1341,7 +1325,6 @@ export class ViewportController {
 
   private touch(): void {
     this.lastInteraction = performance.now();
-    this.clearPreviewFence();
     this.idleStripRow = 0;
     this.scheduleTick();
   }
@@ -1437,7 +1420,6 @@ export class ViewportController {
     this.discardVr();
     cancelAnimationFrame(this.animation);
     this.animation = 0;
-    this.previewFence = null;
     this.target = null;
     this.targetKey = "";
     this.idleStripRow = 0;
@@ -1498,23 +1480,9 @@ export class ViewportController {
         this.scheduleTick();
         return;
       }
-      // Input wins immediately: drop any idle GPU fence wait and draw the latest camera right now.
-      if (this.previewFence) {
-        if (moving) {
-          this.clearPreviewFence();
-        } else if (!this.renderer.isFenceDone(this.previewFence)) {
-          this.scheduleTick();
-          return;
-        } else {
-          const sampleElapsedMs = now - this.previewFenceStart;
-          const recordSample = this.previewFenceIsSample;
-          if (this.previewFenceRows > 0) this.stripSize.record(sampleElapsedMs, this.previewFenceRows, this.target?.height ?? this.canvas.height);
-          this.clearPreviewFence();
-          if (recordSample && this.quality.recordSampleTime(sampleElapsedMs)) {
-            this.listener.onQualityChange(this.quality.getSnapshot());
-            this.resize();
-          }
-        }
+      if (!moving && !this.playing && this.pacer.isBusy) {
+        this.scheduleTick();
+        return;
       }
 
       if (this.playing) this.clock += dt;
@@ -1554,64 +1522,21 @@ export class ViewportController {
 
       const isFirstSampleLight = !isLive && target.samples === 0 && this.deviceClass === "mobile";
       const sampleQuality = isFirstSampleLight ? QUALITY.low : quality;
-      const useStrips = !isLive && budget.idlesInStrips;
-      if (useStrips) {
-        if (this.idleStripTargetKey !== this.targetKey) {
-          this.idleStripRow = 0;
-          this.idleStripTargetKey = this.targetKey;
-        }
-        const stripHeight = this.stripSize.rows(target.height, target.height - this.idleStripRow);
-        const region: Region = { x: 0, y: this.idleStripRow, width: target.width, height: stripHeight };
-        this.renderer.accumulate(target, frame, {
-          quality: sampleQuality,
-          waterDetail: budget.waterDetail,
-          region,
-          adaptive: true,
-          draft,
-        });
-        this.idleStripRow += stripHeight;
-        if (this.idleStripRow >= target.height) {
-          this.idleStripRow = 0;
-          this.renderer.completeSample(target);
-          this.liveTerrainStale = false;
-          this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
-          this.present(target, frame, isLive ? "live" : "still");
-          this.rememberFrame(frame);
-          this.gradeDirty = false;
-          this.reportConvergence(target.samples, total);
-          this.previewFence = this.renderer.createFence();
-          this.previewFenceStart = now;
-          this.previewFenceIsSample = this.isTypicalSample(target);
-        } else {
-          this.previewFence = this.renderer.createFence();
-          this.previewFenceStart = now;
-          this.previewFenceIsSample = false;
-        }
-        this.previewFenceRows = stripHeight;
-      } else {
+      if (isLive) {
         this.idleStripRow = 0;
-        this.renderer.accumulate(target, frame, {
-          quality: sampleQuality,
-          waterDetail: moving ? 0.5 : budget.waterDetail,
-          adaptive: !isLive,
-          live: isLive,
-          draft,
-        });
+        this.renderer.accumulate(target, frame, { quality, waterDetail: moving ? 0.5 : budget.waterDetail, live: true, draft });
+      } else {
+        this.drawStrip(target, frame, { quality: sampleQuality, waterDetail: budget.waterDetail, draft });
+      }
+      if (this.idleStripRow === 0) {
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
         this.present(target, frame, isLive ? "live" : "still");
         this.rememberFrame(frame);
         this.gradeDirty = false;
         this.reportConvergence(animating ? total : target.samples, total);
-        if (isLive) {
-          this.pacer.track(this.afterLiveFrame(), (milliseconds) => this.liveResolution.record(milliseconds, livePixels));
-        } else {
-          this.previewFenceRows = 0;
-          this.previewFence = this.renderer.createFence();
-          this.previewFenceStart = now;
-          this.previewFenceIsSample = this.isTypicalSample(target);
-        }
       }
+      if (isLive) this.pacer.track(this.afterLiveFrame(), (milliseconds) => this.liveResolution.record(milliseconds, livePixels));
 
       if (draft || isLive || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
         this.scheduleTick();
@@ -1727,24 +1652,8 @@ export class ViewportController {
   private refineStill(streaming: StreamingSupport, frame: Frame, budget: TierBudget): void {
     const target = this.targetWithin(budget.idlePixelBudget, "still", budget.quality);
     const samplesBefore = target.samples;
-    while (!this.pacer.isFull && target.samples < budget.previewSamples) {
-      const rows = this.stripSize.rows(target.height, target.height - this.idleStripRow);
-      this.renderer.accumulate(target, frame, {
-        quality: budget.quality,
-        waterDetail: budget.waterDetail,
-        region: { x: 0, y: this.idleStripRow, width: target.width, height: rows },
-        adaptive: true,
-      });
-      this.idleStripRow += rows;
-      const completesSample = this.idleStripRow >= target.height;
-      if (completesSample) {
-        this.idleStripRow = 0;
-        this.renderer.completeSample(target);
-      }
-      this.pacer.track(streaming.afterWork(), (milliseconds) => {
-        this.stripSize.record(milliseconds, rows, target.height);
-        this.recordStripTime(milliseconds, completesSample);
-      });
+    if (!this.pacer.isBusy && target.samples < budget.previewSamples) {
+      this.drawStrip(target, frame, { quality: budget.quality, waterDetail: budget.waterDetail });
     }
     this.liveTerrainStale = false;
     if (target.samples > samplesBefore || (this.gradeDirty && target.samples > 0)) {
@@ -1757,11 +1666,36 @@ export class ViewportController {
     if (target.samples < budget.previewSamples) this.scheduleTick();
   }
 
-  private recordStripTime(milliseconds: number, completesSample: boolean): void {
-    this.idleSampleMs += milliseconds;
-    if (!completesSample) return;
-    const changesBudget = !this.disposed && this.quality.recordSampleTime(this.idleSampleMs);
-    this.idleSampleMs = 0;
+  /**
+   * Adds the next strip to the average of a still view. Callers send one per tick, and none while the GPU is busy:
+   * the browser needs the time between two strips to draw its own page.
+   */
+  private drawStrip(target: ImageTarget, frame: Frame, options: AccumulateOptions): void {
+    if (target.samples === 0 && this.idleStripRow === 0) {
+      this.stripSize.startView();
+      this.idleSampleMs = 0;
+    }
+    const { height } = target;
+    const firstRow = this.idleStripRow;
+    const rows = this.stripSize.rows(height, firstRow);
+    this.renderer.accumulate(target, frame, { ...options, adaptive: true, region: { x: 0, y: firstRow, width: target.width, height: rows } });
+    const completesSample = firstRow + rows >= height;
+    this.idleStripRow = completesSample ? 0 : firstRow + rows;
+    if (completesSample) this.renderer.completeSample(target);
+    const isTypicalSample = completesSample && this.isTypicalSample(target);
+    this.pacer.track(this.renderer.streaming?.afterWork() ?? this.afterLiveFrame(), (milliseconds) => {
+      const workMs = this.answerDelay.workIn(milliseconds);
+      this.stripSize.record(workMs, { firstRow, rows, height });
+      this.idleSampleMs += workMs;
+      if (!completesSample) return;
+      const sampleMs = this.quality.judgesWholeSamples ? this.idleSampleMs : milliseconds;
+      this.idleSampleMs = 0;
+      if (isTypicalSample) this.recordSampleTime(sampleMs);
+    });
+  }
+
+  private recordSampleTime(milliseconds: number): void {
+    const changesBudget = !this.disposed && this.quality.recordSampleTime(milliseconds);
     if (!changesBudget) return;
     this.listener.onQualityChange(this.quality.getSnapshot());
     this.resize();
@@ -1786,6 +1720,7 @@ export class ViewportController {
     const detail = this.isDrafting ? "draft" : quality;
     const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}|${detail}`;
     const sized = this.target && this.target.width === width && this.target.height === height;
+    if (!sized || key !== this.targetKey) this.idleStripRow = 0;
     if (!sized) {
       if (this.target) this.renderer.disposeTarget(this.target);
       this.target = this.renderer.createTarget(width, height);
@@ -1861,7 +1796,6 @@ export class ViewportController {
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     this.lastInteraction = performance.now();
-    this.clearPreviewFence();
     if (this.pointers.size >= 2) {
       this.drag = null;
       this.pinchDistance = this.currentPinchDistance();
@@ -1998,7 +1932,6 @@ export class ViewportController {
     event.preventDefault();
     this.keys.add(event.code);
     this.lastInteraction = performance.now();
-    this.clearPreviewFence();
     this.scheduleTick();
   };
 
@@ -2054,7 +1987,6 @@ export class ViewportController {
       this.clearHeldInput();
       cancelAnimationFrame(this.animation);
       this.animation = 0;
-      this.clearPreviewFence();
       return;
     }
     this.lastTick = 0;

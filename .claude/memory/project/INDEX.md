@@ -29,3 +29,4 @@
 - [vr-lightning](vr-lightning.md) — live lightning over the still VR picture; picture depth hides the bolt; soft glow, reduced motion; test recipe. tags: vr, lightning, storm, quest
 - [vr-depth-panel](vr-depth-panel.md) — why true scale looks flat; Depth and Eye distance sliders in the headset; shared distance formula. tags: vr, depth, stereo, panel, controller
 - [vr-live-water-rain-rainbow](vr-live-water-rain-rainbow.md) — ripples, falling rain and the bow live over the still VR picture; effects map, LVR2 files, cost, test. tags: vr, water, rain, rainbow, quest
+- [refinement-pacing](refinement-pacing.md) — lag while the Refining bar shows; one short strip per frame; how to measure page lag. tags: refining, lag, strips, pacing, headset

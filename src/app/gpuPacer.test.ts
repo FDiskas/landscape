@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FIRST_STRIP_SHARE, GpuPacer, LIVE_PIXEL_FLOOR, LiveResolution, StripSize } from "./gpuPacer";
+import { AnswerDelay, GpuPacer, LIVE_PIXEL_FLOOR, LiveResolution, STRIP_LIMITS, StripSize } from "./gpuPacer";
 
 const MOST_PIXELS = 1_500_000;
 
@@ -19,6 +19,15 @@ describe("GpuPacer", () => {
     finish();
     await Promise.resolve();
     expect(pacer.isFull).toBe(false);
+  });
+
+  test("is busy until the last piece of work finishes", async () => {
+    const pacer = new GpuPacer();
+    expect(pacer.isBusy).toBe(false);
+    pacer.track(Promise.resolve(), () => {});
+    expect(pacer.isBusy).toBe(true);
+    await Promise.resolve();
+    expect(pacer.isBusy).toBe(false);
   });
 });
 
@@ -65,17 +74,71 @@ describe("LiveResolution", () => {
   });
 });
 
+describe("AnswerDelay", () => {
+  test("takes the shortest time seen as the delay of every answer", () => {
+    const delay = new AnswerDelay();
+    delay.workIn(3);
+    expect(delay.workIn(11)).toBe(8);
+  });
+
+  test("does not take the work of a slow GPU for a delay", () => {
+    expect(new AnswerDelay().workIn(30)).toBe(26);
+  });
+});
+
+const HEIGHT = 1000;
+const HORIZON = 500;
+
+/** Milliseconds per row of a view with dear ground below a cheap sky. */
+const groundAndSky = (row: number) => (row < HORIZON ? 0.4 : 0.01);
+
+/** Draws one sample strip by strip and returns how long each strip took. */
+function drawSample(size: StripSize, costOfRow: (row: number) => number): number[] {
+  const times: number[] = [];
+  for (let firstRow = 0; firstRow < HEIGHT; ) {
+    const rows = size.rows(HEIGHT, firstRow);
+    let milliseconds = 0;
+    for (let row = firstRow; row < firstRow + rows; row++) milliseconds += costOfRow(row);
+    size.record(milliseconds, { firstRow, rows, height: HEIGHT });
+    times.push(milliseconds);
+    firstRow += rows;
+  }
+  return times;
+}
+
 describe("StripSize", () => {
-  test("shrinks strips on a slow GPU and grows them up to a whole sample", () => {
-    const slow = new StripSize(FIRST_STRIP_SHARE.desktop);
-    slow.record(200, 250, 1000);
-    expect(slow.rows(1000, 1000)).toBe(25);
-    const fast = new StripSize(FIRST_STRIP_SHARE.desktop);
-    for (let strip = 0; strip < 5; strip++) fast.record(1, fast.rows(1000, 1000), 1000);
-    expect(fast.rows(1000, 1000)).toBe(1000);
+  const { targetMs } = STRIP_LIMITS.desktop;
+
+  test("starts with a small strip", () => {
+    expect(new StripSize(STRIP_LIMITS.desktop).rows(HEIGHT, 0)).toBe(HEIGHT * STRIP_LIMITS.desktop.firstShare);
+  });
+
+  test("grows to a whole sample on a fast GPU", () => {
+    const size = new StripSize(STRIP_LIMITS.desktop);
+    drawSample(size, () => 0.001);
+    expect(size.rows(HEIGHT, 0)).toBe(HEIGHT);
+  });
+
+  test("keeps dear ground short after a cheap sky", () => {
+    const size = new StripSize(STRIP_LIMITS.desktop);
+    drawSample(size, groundAndSky);
+    expect(Math.max(...drawSample(size, groundAndSky))).toBeLessThan(targetMs * 1.5);
+  });
+
+  test("starts a new view as carefully as the dearest part of the last one", () => {
+    const size = new StripSize(STRIP_LIMITS.desktop);
+    drawSample(size, groundAndSky);
+    size.startView();
+    expect(size.rows(HEIGHT, HORIZON) * groundAndSky(0)).toBeLessThanOrEqual(STRIP_LIMITS.desktop.targetMs * 1.5);
+  });
+
+  test("finishes a sample in a limited number of strips on a very slow GPU", () => {
+    const size = new StripSize(STRIP_LIMITS.headset);
+    drawSample(size, () => 5);
+    expect(drawSample(size, () => 5).length).toBeLessThanOrEqual(40);
   });
 
   test("never sends more rows than remain", () => {
-    expect(new StripSize(FIRST_STRIP_SHARE.desktop).rows(1000, 7)).toBe(7);
+    expect(new StripSize(STRIP_LIMITS.desktop).rows(HEIGHT, 993)).toBe(7);
   });
 });

@@ -277,7 +277,7 @@ button {
   --glass-strong: rgba(18, 21, 28, 0.96);
 }
 
-.app[data-headset="true"] :is(.glass, .popover) {
+.app[data-headset="true"] :is(.glass, .popover, .refine-label, .status) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

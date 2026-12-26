@@ -41,8 +41,8 @@ describe("QualityGovernor", () => {
     expect(governor.getSnapshot().activeTier).toBe("low");
   });
 
-  test("keeps the tier through slow samples that are streamed in short pieces", () => {
-    const governor = new QualityGovernor("desktop", { initialChoice: "high", streamsSamples: true });
+  test.each([true, false])("keeps the tier of a desktop through slow samples, which come in short pieces (streamed: %p)", (streamsSamples) => {
+    const governor = new QualityGovernor("desktop", { initialChoice: "high", streamsSamples });
     for (let sample = 0; sample < 10; sample++) governor.recordSampleTime(900);
     expect(governor.getSnapshot().stabilityCapped).toBe(false);
   });
@@ -50,9 +50,9 @@ describe("QualityGovernor", () => {
   test("steps down Auto tier after sustained slow frames and explains why", () => {
     const gov = new QualityGovernor("desktop", { initialChoice: "auto", cores: 8 });
     expect(gov.getSnapshot().activeTier).toBe("high");
-    expect(gov.recordSampleTime(300)).toBe(false);
-    expect(gov.recordSampleTime(300)).toBe(false);
-    expect(gov.recordSampleTime(300)).toBe(true);
+    expect(gov.recordSampleTime(1800)).toBe(false);
+    expect(gov.recordSampleTime(1800)).toBe(false);
+    expect(gov.recordSampleTime(1800)).toBe(true);
     const snap = gov.getSnapshot();
     expect(snap.activeTier).toBe("medium");
     expect(snap.notice).toContain("Medium");

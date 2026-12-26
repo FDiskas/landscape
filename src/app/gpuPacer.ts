@@ -28,12 +28,29 @@ const SLOW_FRAMES_TO_STEP_DOWN = 3;
 const FAST_FRAMES_TO_STEP_UP = 8;
 /** A frame this much over the slow limit is acted on at once. */
 const STALL_FACTOR = 1.6;
-/** GPU time (ms) one strip of a still sample should take, so input waits no longer than that. */
-const STRIP_TARGET_MS = 20;
-const SHORTEST_STRIP = 4;
-export const FIRST_STRIP_SHARE: Readonly<Record<DeviceClass, number>> = { desktop: 0.25, mobile: 0.05 };
-const LARGEST_STRIP_GROWTH = 2;
+/** How the strips of a still sample are cut on one kind of device. */
+export interface StripLimits {
+  /** Share of the image in the very first strip, before anything is measured. */
+  readonly firstShare: number;
+  /** GPU time (ms) of one strip: well below a frame of the screen, because the browser draws its page with the same GPU. */
+  readonly targetMs: number;
+}
 
+/** A headset draws the room and all of its windows 72 to 120 times a second beside the page. */
+export const STRIP_LIMITS: Readonly<Record<DeviceClass | "headset", StripLimits>> = {
+  desktop: { firstShare: 0.05, targetMs: 8 },
+  mobile: { firstShare: 0.05, targetMs: 8 },
+  headset: { firstShare: 0.025, targetMs: 5 },
+};
+const SHORTEST_STRIP = 4;
+/** Keeps a slow GPU, or one whose answers come late, from refining forever. */
+const MOST_STRIPS_PER_SAMPLE = 40;
+const LARGEST_STRIP_GROWTH = 2;
+/** Parts of the image, from bottom to top, whose cost is known apart: ground costs up to ten times more than sky. */
+const COST_BANDS = 32;
+const SHORTEST_MEASURED_MS = 0.5;
+/** Most of a measured time (ms) that can be the wait for the answer: timers in a page are up to this late. */
+const LONGEST_ANSWER_DELAY_MS = 4;
 /** Keeps the GPU's queue short and measures how long each piece of work took. */
 export class GpuPacer {
   private waiting = 0;
@@ -41,6 +58,10 @@ export class GpuPacer {
 
   get isFull(): boolean {
     return this.waiting >= MAX_WAITING;
+  }
+
+  get isBusy(): boolean {
+    return this.waiting > 0;
   }
 
   /** Counts work that was just sent; `onMeasured` gets its GPU time (ms) once `done` settles. */
@@ -98,19 +119,73 @@ export class LiveResolution {
   }
 }
 
+/**
+ * Takes out of a measured time how late the browser tells that the GPU is done. Counted as work, that delay would
+ * make strips ever smaller without any gain.
+ */
+export class AnswerDelay {
+  private shortestMs = LONGEST_ANSWER_DELAY_MS;
+
+  workIn(milliseconds: number): number {
+    this.shortestMs = Math.min(this.shortestMs, milliseconds);
+    return milliseconds - this.shortestMs;
+  }
+}
+
+/** Some rows of an image. */
+export interface Strip {
+  readonly firstRow: number;
+  readonly rows: number;
+  readonly height: number;
+}
+
 /** Chooses how many rows of a still sample to send at once so that no piece holds the GPU for long. */
 export class StripSize {
-  private strip = 0;
+  /** What the whole image would cost (ms) at the price of each band; empty where this view was not measured yet. */
+  private bandCosts: (number | undefined)[] = [];
+  private lastCost: number;
+  private lastShare: number;
 
-  constructor(private readonly firstShare: number) {}
-
-  rows(height: number, remaining: number): number {
-    this.strip ||= height * this.firstShare;
-    return Math.min(remaining, Math.max(SHORTEST_STRIP, Math.ceil(this.strip)));
+  constructor(private readonly limits: StripLimits) {
+    this.lastCost = limits.targetMs / limits.firstShare;
+    this.lastShare = limits.firstShare / LARGEST_STRIP_GROWTH;
   }
 
-  record(milliseconds: number, rows: number, height: number): void {
-    const ideal = (rows * STRIP_TARGET_MS) / Math.max(milliseconds, 0.5);
-    this.strip = Math.min(height, Math.max(SHORTEST_STRIP, Math.min(ideal, rows * LARGEST_STRIP_GROWTH)));
+  /** Forgets where the last view was cheap, and starts as if all of the new one were as dear as its dearest part. */
+  startView(): void {
+    const known = this.bandCosts.filter((cost) => cost !== undefined);
+    this.bandCosts = [];
+    if (known.length === 0) return;
+    this.lastCost = Math.max(...known);
+    this.lastShare = this.limits.targetMs / this.lastCost;
+  }
+
+  rows(height: number, firstRow: number): number {
+    const shortest = Math.max(SHORTEST_STRIP, height / MOST_STRIPS_PER_SAMPLE);
+    const wanted = Math.max(shortest, this.affordableShare(firstRow / height) * height);
+    return Math.min(height - firstRow, Math.ceil(wanted));
+  }
+
+  record(milliseconds: number, { firstRow, rows, height }: Strip): void {
+    this.lastShare = rows / height;
+    this.lastCost = Math.max(milliseconds, SHORTEST_MEASURED_MS) / this.lastShare;
+    const lastBand = Math.ceil(((firstRow + rows) / height) * COST_BANDS);
+    for (let band = Math.floor((firstRow / height) * COST_BANDS); band < lastBand; band++) this.bandCosts[band] = this.lastCost;
+  }
+
+  /** Share of the image, from `start` up, that fits in the target time. Grows slowly over parts that were not measured. */
+  private affordableShare(start: number): number {
+    let share = 0;
+    let budgetMs = this.limits.targetMs;
+    let isMeasured = true;
+    for (let band = Math.floor(start * COST_BANDS); band < COST_BANDS && budgetMs > 0; band++) {
+      const cost = this.bandCosts[band];
+      isMeasured &&= cost !== undefined;
+      const bandShare = (band + 1) / COST_BANDS - Math.max(start, band / COST_BANDS);
+      const affordable = Math.min(bandShare, budgetMs / (cost ?? this.lastCost));
+      share += affordable;
+      budgetMs = affordable < bandShare ? 0 : budgetMs - affordable * (cost ?? this.lastCost);
+    }
+    return isMeasured ? share : Math.min(share, this.lastShare * LARGEST_STRIP_GROWTH);
   }
 }

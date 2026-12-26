@@ -22,8 +22,6 @@ export interface TierBudget {
   readonly previewSamples: number;
   readonly waterDetail: number;
   readonly quality: Quality;
-  /** Whether each sample of a still view is drawn in strips, so that a slow GPU never holds up the input for long. */
-  readonly idlesInStrips: boolean;
 }
 
 export interface QualitySnapshot {
@@ -45,7 +43,6 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 16,
     waterDetail: 0.55,
     quality: QUALITY.low,
-    idlesInStrips: false,
   },
   medium: {
     tier: "medium",
@@ -56,7 +53,6 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 28,
     waterDetail: 0.8,
     quality: QUALITY.medium,
-    idlesInStrips: false,
   },
   high: {
     tier: "high",
@@ -67,7 +63,6 @@ const DESKTOP_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 40,
     waterDetail: 1,
     quality: QUALITY.high,
-    idlesInStrips: false,
   },
 };
 
@@ -81,7 +76,6 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 12,
     waterDetail: 0.5,
     quality: QUALITY.low,
-    idlesInStrips: true,
   },
   medium: {
     tier: "medium",
@@ -92,7 +86,6 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 20,
     waterDetail: 0.72,
     quality: QUALITY.medium,
-    idlesInStrips: true,
   },
   high: {
     tier: "high",
@@ -103,7 +96,6 @@ const MOBILE_TIERS: Readonly<Record<ResolvedPreviewTier, TierBudget>> = {
     previewSamples: 28,
     waterDetail: 0.9,
     quality: QUALITY.high,
-    idlesInStrips: true,
   },
 };
 
@@ -120,8 +112,8 @@ const TIER_ORDER: readonly ResolvedPreviewTier[] = ["low", "medium", "high"];
 const STABILITY_STEPS = [1, 0.78, 0.62, 0.5] as const;
 const SLOW_DESKTOP_MS = 280;
 const SLOW_MOBILE_MS = 95;
-/** A streamed sample never blocks input, so only one this many times slower counts as slow. */
-const STREAMED_PATIENCE = 6;
+/** A whole sample drawn in strips never blocks input, so only one this many times slower counts as slow. */
+const WHOLE_SAMPLE_PATIENCE = 6;
 /** Streamed samples skip pixels that have settled, so a still view can afford more of them, and more pixels. */
 const STREAMED_SAMPLE_GAIN = 1.2;
 const STREAMED_PIXEL_GAIN = 1.25;
@@ -267,8 +259,8 @@ export function tierLabel(tier: ResolvedPreviewTier): string {
   return tier === "high" ? "High" : tier === "medium" ? "Medium" : "Low";
 }
 
-function scaleBudget(base: TierBudget, stabilityScale: number, forceStrip: boolean): TierBudget {
-  if (stabilityScale >= 0.999 && !forceStrip) return base;
+function scaleBudget(base: TierBudget, stabilityScale: number): TierBudget {
+  if (stabilityScale >= 0.999) return base;
   const areaScale = stabilityScale * stabilityScale;
   return {
     ...base,
@@ -276,7 +268,6 @@ function scaleBudget(base: TierBudget, stabilityScale: number, forceStrip: boole
     idlePixelBudget: Math.max(160_000, Math.round(base.idlePixelBudget * areaScale)),
     motionPixelBudget: Math.max(100_000, Math.round(base.motionPixelBudget * areaScale)),
     playPixelBudget: Math.max(140_000, Math.round(base.playPixelBudget * areaScale)),
-    idlesInStrips: base.idlesInStrips || forceStrip,
   };
 }
 
@@ -329,7 +320,7 @@ export class QualityGovernor {
     const activeTier: ResolvedPreviewTier = this.choice === "auto" ? this.autoTier : this.choice;
     const stabilityScale = STABILITY_STEPS[this.stabilityIndex] ?? 0.5;
     const stabilityCapped = this.stabilityIndex > 0;
-    const scaled = scaleBudget(this.baseBudget(activeTier), stabilityScale, stabilityCapped);
+    const scaled = scaleBudget(this.baseBudget(activeTier), stabilityScale);
     const budget = this.streamsSamples
       ? {
           ...scaled,
@@ -357,9 +348,17 @@ export class QualityGovernor {
     return (this.deviceClass === "mobile" ? MOBILE_TIERS : DESKTOP_TIERS)[tier];
   }
 
-  /** Records the measured wall-clock time of a preview sample; returns true if the budget changed. */
+  /**
+   * Whether `recordSampleTime` gets the time of a whole sample. A phone on WebGL is judged by its last strip: whole
+   * samples would lower the picture of most phones.
+   */
+  get judgesWholeSamples(): boolean {
+    return this.streamsSamples || this.deviceClass === "desktop";
+  }
+
+  /** Records the measured GPU time of a preview sample, or of its last strip; returns true if the budget changed. */
   recordSampleTime(durationMs: number): boolean {
-    const patience = this.streamsSamples ? STREAMED_PATIENCE : 1;
+    const patience = this.judgesWholeSamples ? WHOLE_SAMPLE_PATIENCE : 1;
     const slowLimit = patience * (this.deviceClass === "mobile" ? SLOW_MOBILE_MS : SLOW_DESKTOP_MS);
     const spikeLimit = patience * (this.deviceClass === "mobile" ? SPIKE_MOBILE_MS : SPIKE_DESKTOP_MS);
     const promoteLimit = this.deviceClass === "mobile" ? PROMOTE_MOBILE_MS : PROMOTE_DESKTOP_MS;
