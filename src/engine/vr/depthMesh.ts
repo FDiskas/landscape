@@ -5,8 +5,8 @@ import type { Matrix4 } from "./roomAnchor";
 /** Patches along one side of a cube face, and squares along one side of a patch. Powers of two keep shared edges exact. */
 export const PATCHES_PER_SIDE = 8;
 export const PATCH_CELLS = 32;
-/** How far (as a sine) a patch may move at the edge of the view, because near ground shifts as the head does. */
-const PARALLAX_MARGIN = 0.1;
+/** How far (as a sine) a patch may move at the edge of the view: things drawn near shift with the head and with wide eyes. */
+const PARALLAX_MARGIN = 0.2;
 
 export interface MeshPatch {
   /** Its place in the list of all patches. */

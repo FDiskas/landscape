@@ -1,6 +1,11 @@
 import { COMMON } from "./common";
 import { BOLT, LIGHTNING_COLOR } from "./lightning";
-import { NEAR_PLANE } from "./vr";
+import { DRAWN_DISTANCE, NEAR_PLANE } from "./vr";
+
+/** The bolt's plane is a grid, because its parts are drawn at different shares of their distance. */
+const BOLT_CELLS_PER_SIDE = 8;
+const VERTICES_PER_CELL = 6;
+export const BOLT_VERTICES = BOLT_CELLS_PER_SIDE ** 2 * VERTICES_PER_CELL;
 
 /** The distances (km) that the picture keeps, by direction from the scene's camera. */
 const PICTURE_DISTANCES = /* glsl */ `
@@ -38,22 +43,32 @@ precision highp int;
 ${CLOUD_OVER_BOLT}
 ${NEAR_PLANE}
 ${NEARER}
+${DRAWN_DISTANCE}
 uniform mat4 clipFromScene;
 uniform vec3 boltFoot;
 /** Reach of the branches to each side, in lengths of the bolt. */
 const float HALF_WIDTH=.8;
 /** Share of the way down, and how many lengths of the bolt to the side. */
 out vec2 place;
-/** The same place in km from the scene's camera. */
+/** The same place in true km from the scene's camera. */
 out vec3 point;
 flat out float cloudy;
+/** Corner of the grid, 0 to 1 along both sides; each cell has two triangles. */
+vec2 gridCorner(){
+  int cell=gl_VertexID/${VERTICES_PER_CELL}, corner=gl_VertexID%${VERTICES_PER_CELL};
+  ivec2 inCell=ivec2(corner==1||corner>=4,corner==2||corner==3||corner==5);
+  return vec2(ivec2(cell%${BOLT_CELLS_PER_SIDE},cell/${BOLT_CELLS_PER_SIDE})+inCell)/${BOLT_CELLS_PER_SIDE}.;
+}
 void main(){
-  place=vec2(gl_VertexID&1,(float(gl_VertexID>>1)*2.-1.)*HALF_WIDTH);
+  vec2 corner=gridCorner();
+  place=vec2(corner.x,(corner.y*2.-1.)*HALF_WIDTH);
   vec3 way=boltFoot-boltTop;
   vec3 beside=normalize(cross(way,boltTop+way*.5))*length(way);
   point=boltTop+way*place.x+beside*place.y;
-  gl_Position=clipFromScene*vec4(point,1.);
-  gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M/NEARER;
+  float trueKm=length(point);
+  float drawnKm=drawnDistance(trueKm);
+  gl_Position=clipFromScene*vec4(point*drawnKm/trueKm,1.);
+  gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M*drawnKm/drawnDistance(trueKm*NEARER);
   cloudy=cloudOverBolt();
 }
 `;

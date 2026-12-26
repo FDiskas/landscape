@@ -1,5 +1,6 @@
 import { CUBE_FACES } from "../vr/cubeFaces";
 import { PATCH_CELLS, PATCHES_PER_SIDE } from "../vr/depthMesh";
+import { LEAST_POWER, TRUE_SCALE_M } from "../vr/depthScale";
 import { COMMON } from "./common";
 import { GRADE } from "./finish";
 
@@ -50,7 +51,18 @@ export const NEAR_PLANE = /* glsl */ `
 const float NEAR_PLANE_M=.05;
 `;
 
-/** Places the panorama's points at their real distances, so each eye sees them from where it is. */
+/** Where something at a true distance (km) is drawn: the formula of `drawnMetres` in `vr/depthScale.ts`. */
+export const DRAWN_DISTANCE = /* glsl */ `
+uniform float depthStrength;
+float drawnDistance(float trueKm){
+  const float TRUE_SCALE_KM=${TRUE_SCALE_M / 1000};
+  if(depthStrength<=0.||trueKm<=TRUE_SCALE_KM)return trueKm;
+  float power=max(1.-depthStrength,${LEAST_POWER});
+  return TRUE_SCALE_KM*(1.+(pow(trueKm/TRUE_SCALE_KM,power)-1.)/power);
+}
+`;
+
+/** Places the panorama's points at the distances they are drawn at, so each eye sees them from where it is. */
 const MESH_PLACEMENT = /* glsl */ `
 precision highp float;
 precision highp int;
@@ -66,6 +78,7 @@ out vec3 position;
 
 ${FACE_AXES}
 ${NEAR_PLANE}
+${DRAWN_DISTANCE}
 const float CELLS_PER_HALF_FACE=${(PATCHES_PER_SIDE * PATCH_CELLS) / 2}.;
 const float NEAREST_KM=.0002;
 /** Beyond this both eyes see the same. */
@@ -96,7 +109,7 @@ vec4 placeCorner(){
   vec2 at=(meshPatch.yz*${PATCH_CELLS}.+vec2(corner))/CELLS_PER_HALF_FACE-1.;
   int face=int(meshPatch.x);
   vec3 direction=FACE_FORWARD[face]+at.x*FACE_RIGHT[face]+at.y*FACE_UP[face];
-  position=normalize(direction)*nearestAround(direction);
+  position=normalize(direction)*drawnDistance(nearestAround(direction));
   gl_Position=clipFromScene*vec4(position,1.);
   gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M;
   return vec4(direction,lod);

@@ -1,6 +1,6 @@
 import { createMeshProgram, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "../gl";
 import { vrLightningUniforms, type LightningFlash } from "../lightning";
-import { VR_BOLT_FRAGMENT, VR_BOLT_VERTEX, VR_GLOW_FRAGMENT, VR_GLOW_VERTEX } from "../shaders/vrLightning";
+import { BOLT_VERTICES, VR_BOLT_FRAGMENT, VR_BOLT_VERTEX, VR_GLOW_FRAGMENT, VR_GLOW_VERTEX } from "../shaders/vrLightning";
 import type { EyeView, VrPicture } from "./vrPicture";
 
 /** Draws a strike over what an eye sees of a picture. */
@@ -20,10 +20,15 @@ export class VrLightning {
   }
 
   /** Call it after the picture was drawn for the same eye: its depth covers what is behind hills and clouds. */
-  drawEye({ framebuffer, viewport, clipFromScene }: EyeView, picture: VrPicture, flash: LightningFlash): void {
+  drawEye({ framebuffer, viewport, clipFromScene, depth }: EyeView, picture: VrPicture, flash: LightningFlash): void {
     if (!this.glow.isReady() || !this.bolt.isReady()) return;
     const { gl } = this;
-    const uniforms = { ...vrLightningUniforms(flash), ...picture.bindDistances(), clipFromScene: Array.from(clipFromScene) };
+    const uniforms = {
+      ...vrLightningUniforms(flash),
+      ...picture.bindDistances(),
+      clipFromScene: Array.from(clipFromScene),
+      depthStrength: depth,
+    };
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
     gl.enable(gl.BLEND);
@@ -51,7 +56,7 @@ export class VrLightning {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(false);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.drawArrays(gl.TRIANGLES, 0, BOLT_VERTICES);
     gl.depthMask(true);
     gl.disable(gl.DEPTH_TEST);
   }

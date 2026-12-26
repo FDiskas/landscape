@@ -2,12 +2,17 @@ import type { Vec3 } from "../engine/catalog";
 import { GpuContextLostError } from "../engine/gl";
 import type { LightningFlash } from "../engine/lightning";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
+import { DepthControls } from "../engine/vr/depthControls";
+import { DepthPanel } from "../engine/vr/depthPanel";
 import { ProgressSign } from "../engine/vr/progressSign";
-import { multiply, RoomAnchor, type HeadPose, type Matrix4, type Outlook } from "../engine/vr/roomAnchor";
+import { multiply, RoomAnchor, type HeadPose, type Outlook } from "../engine/vr/roomAnchor";
+import { PlatePainter, type RoomEye } from "../engine/vr/roomPlate";
 import type { ViewStorm } from "../engine/vr/viewStorm";
 import { VrLightning } from "../engine/vr/vrLightning";
 import type { EyeView, VrPicture } from "../engine/vr/vrPicture";
 import { calmMotion } from "./calmMotion";
+import { readDepthPreference, writeDepthPreference } from "./depthPreference";
+import { VrPointers } from "./vrPointers";
 
 /** The calmest rate a Quest offers. */
 const TARGET_FRAME_RATE = 72;
@@ -17,6 +22,7 @@ const EMPTY_ROOM = [0.02, 0.026, 0.04] as const;
 const MOST_LOADING_PROGRESS = 0.99;
 /** A pause of the headset must not turn into one long step. */
 const LONGEST_STEP_S = 0.1;
+const deviceStorage = () => localStorage;
 
 /** What a stay in the headset shows. */
 export interface VrStage {
@@ -61,7 +67,11 @@ const gazeOf = ({ matrix }: HeadPose): Vec3 => [-matrix[8]!, -matrix[9]!, -matri
 class VrSession {
   private anchor: RoomAnchor | null = null;
   private picture: VrPicture | null = null;
+  private readonly plates: PlatePainter;
   private readonly sign: ProgressSign;
+  private readonly pointers: VrPointers;
+  private readonly controls: DepthControls;
+  private readonly panel: DepthPanel;
   private readonly lightning: VrLightning;
   private storm: ViewStorm | null = null;
   private flash: LightningFlash | null = null;
@@ -80,11 +90,16 @@ class VrSession {
       readonly pacer: ComfortPacer;
     },
   ) {
-    this.sign = new ProgressSign(stage.gl);
+    this.plates = new PlatePainter(stage.gl);
+    this.sign = new ProgressSign(stage.gl, this.plates);
+    this.pointers = new VrPointers(session, stage.space);
+    this.controls = new DepthControls(readDepthPreference(deviceStorage), (settings) => writeDepthPreference(deviceStorage, settings));
+    this.panel = new DepthPanel(stage.gl, this.plates, this.controls);
     this.lightning = new VrLightning(stage.gl);
     // After a recentre, the way the person faces is again the way the scene's camera looks.
     stage.space.addEventListener("reset", () => {
       this.anchor = null;
+      this.controls.close();
     });
   }
 
@@ -94,7 +109,10 @@ class VrSession {
 
   /** Call it after the session has ended. */
   finish(): VrReport {
+    this.controls.close();
+    this.panel.dispose();
     this.sign.dispose();
+    this.plates.dispose();
     this.lightning.dispose();
     if (this.problem) throw this.problem;
     if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
@@ -125,7 +143,9 @@ class VrSession {
     this.anchor ??= new RoomAnchor(pose.transform, outlook);
     this.picture ??= this.stage.findPicture();
     const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
-    this.updateSign(pose.transform, gaze, Math.min(LONGEST_STEP_S, frameMs / 1000));
+    const seconds = Math.min(LONGEST_STEP_S, frameMs / 1000);
+    this.updateSign(pose.transform, gaze, seconds);
+    this.updateControls(xrFrame, pose.transform, seconds);
     if (this.picture?.canBeShown && !this.isCalm) this.followStorm(now / 1000, gaze);
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.clearColor(...EMPTY_ROOM, 1);
@@ -140,6 +160,15 @@ class VrSession {
     if (!this.storm) return;
     this.flash = this.storm.flashAt(seconds, gaze);
     if (this.storm.isBrewing(seconds)) this.lightning.prepare();
+  }
+
+  /** What was pressed before there is a picture must not open the panel later, so the pointers are read in any case. */
+  private updateControls(xrFrame: XRFrame, head: HeadPose, seconds: number): void {
+    const pointers = this.pointers.read(xrFrame);
+    if (!this.picture?.canBeShown) return;
+    this.controls.nearestKm = this.picture.nearestKm;
+    this.controls.update({ head, pointers, seconds });
+    this.panel.update(pointers);
   }
 
   private updateSign(head: HeadPose, gaze: Vec3, seconds: number): void {
@@ -158,19 +187,24 @@ class VrSession {
     const { layer, pacer } = this.stage;
     const { scale, foveation } = pacer.eyeDetail;
     if (layer.fixedFoveation !== undefined && layer.fixedFoveation !== null) layer.fixedFoveation = foveation;
+    const { depth, eyeDistance } = this.controls.settings;
+    const { framebuffer } = layer;
     for (const eye of pose.views) {
       eye.requestViewportScale?.(scale);
       const viewport = layer.getViewport(eye);
       if (!viewport) continue;
       const clipFromRoom = multiply(eye.projectionMatrix, eye.transform.inverse.matrix);
-      this.drawEye(clipFromRoom, multiply(clipFromRoom, anchor.roomFromScene), viewport);
+      const roomFromScene = anchor.roomFromSceneFor(eye.transform.position, pose.transform.position, eyeDistance);
+      if (this.picture?.canBeShown) {
+        this.drawScene(this.picture, { framebuffer, viewport, clipFromScene: multiply(clipFromRoom, roomFromScene), depth });
+      }
+      this.drawPlates({ framebuffer, viewport, clipFromRoom });
     }
   }
 
-  private drawEye(clipFromRoom: Matrix4, clipFromScene: Matrix4, viewport: XRViewport): void {
-    const { framebuffer } = this.stage.layer;
-    if (this.picture?.canBeShown) this.drawScene(this.picture, { framebuffer, viewport, clipFromScene });
-    if (this.isSignShown) this.sign.drawEye({ framebuffer, viewport, clipFromRoom });
+  private drawPlates(eye: RoomEye): void {
+    if (this.isSignShown) this.sign.drawEye(eye);
+    this.panel.drawEye(eye);
   }
 
   private drawScene(picture: VrPicture, eye: EyeView): void {

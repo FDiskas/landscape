@@ -54,6 +54,20 @@ describe("RoomAnchor", () => {
   });
 });
 
+describe("RoomAnchor.roomFromSceneFor", () => {
+  const anchor = new RoomAnchor(head(0), LEVEL);
+  const rightEye = { ...EYE_LEVEL, x: EYE_LEVEL.x + 0.03 };
+
+  test("changes nothing for real eyes", () => {
+    expect(anchor.roomFromSceneFor(rightEye, EYE_LEVEL, 1)).toEqual(Array.from(anchor.roomFromScene));
+  });
+
+  test("shows the right eye what an eye farther to the right would see", () => {
+    const [x] = transform(anchor.roomFromSceneFor(rightEye, EYE_LEVEL, 3), basis.forward);
+    expect(x - rightEye.x).toBeCloseTo(-0.09, 6);
+  });
+});
+
 describe("RoomAnchor.sceneDirection", () => {
   test("turns the way the person looks into the way the camera looks", () => {
     expectClose(new RoomAnchor(head(0), LEVEL).sceneDirection([0, 0, -1]), basis.forward);

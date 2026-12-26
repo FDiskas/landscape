@@ -37,6 +37,10 @@ export class PanoramaPainter implements VrPicture {
     return this.panorama.canBeShown;
   }
 
+  get nearestKm(): number {
+    return this.panorama.nearestKm;
+  }
+
   progressAt(gaze: Vec3): number {
     return this.panorama.progressAt(gaze);
   }

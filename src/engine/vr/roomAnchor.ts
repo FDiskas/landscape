@@ -18,9 +18,15 @@ export function multiply(a: Matrix4, b: Matrix4): number[] {
   return product;
 }
 
+/** Metres in the headset's space: x right, y up, z towards the viewer. */
+export interface RoomPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
 export interface HeadPose {
-  /** Metres in the headset's space: x right, y up, z towards the viewer. */
-  readonly position: { readonly x: number; readonly y: number; readonly z: number };
+  readonly position: RoomPoint;
   readonly matrix: Matrix4;
 }
 
@@ -66,6 +72,19 @@ export class RoomAnchor {
     ];
     const { x, y, z } = head.position;
     this.roomFromScene = [...column(0), ...column(1), ...column(2), x, y, z, 1];
+  }
+
+  /**
+   * The same for one eye that stands this many times farther from the middle of the head than it does. Instead of the
+   * eye the scene moves, the other way, so what else is in the room stays where it is.
+   */
+  roomFromSceneFor(eye: RoomPoint, head: RoomPoint, eyeDistance: number): Matrix4 {
+    const extra = eyeDistance - 1;
+    const matrix = Array.from(this.roomFromScene);
+    matrix[12]! -= extra * (eye.x - head.x);
+    matrix[13]! -= extra * (eye.y - head.y);
+    matrix[14]! -= extra * (eye.z - head.z);
+    return matrix;
   }
 
   /** A direction (unit length) in the headset's space, seen from the scene. */

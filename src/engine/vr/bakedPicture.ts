@@ -4,6 +4,7 @@ import { BAKED_MESH_FRAGMENT, BAKED_MESH_VERTEX } from "../shaders/vr";
 import { decompress, unpackBaked } from "./bakedFile";
 import { CUBE_FACES } from "./cubeFaces";
 import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
+import { fromHalfFloat, nearestOf } from "./depthScale";
 import { DepthSurface } from "./depthSurface";
 import type { EyeView, VrPicture } from "./vrPicture";
 
@@ -23,6 +24,7 @@ export class BakedPicture implements VrPicture {
   private constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly textures: { readonly color: WebGLTexture; readonly distance: WebGLTexture },
+    readonly nearestKm: number,
   ) {
     this.surface = new DepthSurface(gl);
     this.program = createMeshProgram(gl, { vertex: BAKED_MESH_VERTEX, fragment: BAKED_MESH_FRAGMENT }, "VR stored eye");
@@ -31,7 +33,8 @@ export class BakedPicture implements VrPicture {
   /** Unpacks a stored picture into the GPU, one face at a time, so that the page stays usable. */
   static async open(gl: WebGL2RenderingContext, file: ArrayBuffer): Promise<BakedPicture> {
     const { faces, distances } = unpackBaked(file);
-    const distance = createDistances(gl, new Uint16Array(await decompress(distances)));
+    const halfFloats = new Uint16Array(await decompress(distances));
+    const distance = createDistances(gl, halfFloats);
     let color: WebGLTexture | null = null;
     try {
       for (const [face, image] of faces.entries()) {
@@ -48,7 +51,8 @@ export class BakedPicture implements VrPicture {
         await nextTask();
       }
       if (!color) throw new Error("The stored VR picture has no faces.");
-      return new BakedPicture(gl, { color, distance });
+      // The bits of positive half floats have the same order as their values.
+      return new BakedPicture(gl, { color, distance }, fromHalfFloat(nearestOf(halfFloats)));
     } catch (problem) {
       gl.deleteTexture(color);
       gl.deleteTexture(distance);

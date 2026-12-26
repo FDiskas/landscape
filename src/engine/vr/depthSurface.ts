@@ -31,7 +31,7 @@ export class DepthSurface {
   }
 
   /** Draws the patches that the eye can see. Bind the textures before. */
-  draw({ framebuffer, viewport, clipFromScene }: EyeView, { program, uniforms, cornerLods }: SurfaceLook): void {
+  draw({ framebuffer, viewport, clipFromScene, depth }: EyeView, { program, uniforms, cornerLods }: SurfaceLook): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -42,7 +42,7 @@ export class DepthSurface {
     gl.bindVertexArray(this.vertexArray);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.instances, gl.DYNAMIC_DRAW, 0, patches.length * INSTANCE_FLOATS);
-    program.use({ ...uniforms, clipFromScene: Array.from(clipFromScene) });
+    program.use({ ...uniforms, clipFromScene: Array.from(clipFromScene), depthStrength: depth });
     gl.enable(gl.DEPTH_TEST);
     // Depth has no digits left for what is hundreds of kilometres away: it equals the empty background.
     gl.depthFunc(gl.LEQUAL);

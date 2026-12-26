@@ -4,6 +4,7 @@ import type { Quality } from "../frame";
 import { bindTexture, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "../gl";
 import { CUBE_FACES, faceDirection } from "./cubeFaces";
 import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
+import { nearestOf } from "./depthScale";
 import { DepthSurface } from "./depthSurface";
 import { Refinement, type RefinementTile, type Stage } from "./refinement";
 import { TileCursor } from "./tileCursor";
@@ -58,6 +59,7 @@ export class Panorama {
   private current: { readonly tile: RefinementTile; readonly cursor: TileCursor } | null = null;
   private readonly framebuffer: WebGLFramebuffer | null;
   private readonly surface: DepthSurface;
+  private measuredNearestKm: number | null = null;
   private isDisposed = false;
 
   constructor(
@@ -162,14 +164,23 @@ export class Panorama {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  /** The finest distances (km) of a face, row by row. */
-  readDistances(face: number): number[] {
+  /**
+   * Distance (km) of the nearest ground, from the first stage: those distances are few and never change. Reading them
+   * waits for the GPU, so it happens only once.
+   */
+  get nearestKm(): number {
+    this.measuredNearestKm ??= nearestOf(CUBE_FACES.flatMap((_, face) => this.readDistances(face, this.coarsestDistanceLod)));
+    return this.measuredNearestKm;
+  }
+
+  /** The distances (km) of a face, row by row; the finest ones unless another mipmap level is asked for. */
+  readDistances(face: number, lod = 0): number[] {
     const gl = this.gl;
-    const size = this.distanceFaceSize;
+    const size = this.distanceFaceSize / 2 ** lod;
     const pixels = new Float32Array(size * size * 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, null, 0);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, this.distance, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, this.distance, lod);
     gl.readPixels(0, 0, size, size, gl.RGBA, gl.FLOAT, pixels);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return Array.from({ length: size * size }, (_, pixel) => pixels[pixel * 4]!);
@@ -192,6 +203,10 @@ export class Panorama {
   private get finishedDistanceLod(): number {
     const { faceSize } = this.refinement.stages[Math.max(0, this.finishedStages - 1)]!;
     return Math.max(0, this.distanceLodOf(faceSize));
+  }
+
+  private get coarsestDistanceLod(): number {
+    return this.distanceLodOf(this.refinement.stages[0]!.faceSize);
   }
 
   /** Below 0 for stages that are too fine to keep distances. */

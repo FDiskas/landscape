@@ -7,6 +7,8 @@ export interface EyeView {
   readonly framebuffer: WebGLFramebuffer | null;
   readonly viewport: Region;
   readonly clipFromScene: Matrix4;
+  /** How far the picture is pulled closer, as in `DepthSettings`. */
+  readonly depth: number;
 }
 
 export interface PaintMoment {
@@ -24,6 +26,8 @@ export interface VrPicture {
   readonly finishedStages: number;
   /** Whether there is a picture in every direction. */
   readonly canBeShown: boolean;
+  /** True distance (km) of the nearest ground. Ask only when the picture can be shown. */
+  readonly nearestKm: number;
   /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */
   progressAt(gaze: Vec3): number;
   drawEye(view: EyeView): void;
