@@ -3,14 +3,14 @@ name: coast-form-and-surf
 description: How the rocky coast works (cliffs, stacks, surf, tree rules), the causes of its march artifacts, and its measured cost
 keywords: [coast, cliff, sea stack, surf, foam, swash, shoreline, march, stride, artifacts, walls, trees in water, trees on cliffs]
 source: user coast task Dec 2026
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 ### Rule / Fact
 - User rule: no trees in water or on cliffs, anywhere. `canRoot` (`bakeTreeGrid.ts`) checks 8 points around each trunk; the flank gate in `forest.ts` stops stands on slopes steeper than about 38°.
 - User rule: no visible patterns (parallel bands, white foam ribbon, regular ripples), and no foam brighter than the sky.
-- The coast has two scales. Bays above 200 m are in the baked terrain (`coastalBends`, `bake.ts`); their lift grows with the slope, or steep land hides them. Cliffs, ledges, stacks and shore rocks are in `trace/coast.ts`, added by `groundSample`, because a 47 m texel cannot hold them.
-- `cliffProfile` (`coast.ts`) builds the foot of a cliff: wave-cut platform, talus, fallen blocks, bench, brink. Headlands have no platform.
+- The coast has two scales. Bays above 200 m are in the baked terrain (`coastalBends`, `bake.ts`); on steep land only the bays cut deeper. A lift of the points moves the shoreline and buries saved cameras in land. Cliffs, ledges, stacks and shore rocks are in `trace/coast.ts`, added by `groundSample`, because a 47 m texel cannot hold them.
+- `cliffProfile` (`coast.ts`) builds the foot of a cliff: wave-cut platform, talus, fallen blocks, bench, brink. Under water every coast has a wave-cut platform, then a gradual descent ([[seabed-and-tides]]).
 - Surf and foam are in `trace/surf.ts` and follow the real shore distance and depth. Thin foam fades as a whole; cut by a threshold it leaves white specks.
 - `seaRoughness` (`waves.ts`) calms the lee of the land, so ripples differ between sheltered and open water.
 - By the sea the shadow march reaches 340 m (`COAST_SHADOW_REACH`), for cliff shadows on the water.
@@ -30,4 +30,4 @@ updated: 2026-12-26
 - After a change to `coast.ts` or `march.ts`, look at a fjord, a cove from above and a hillside behind the coast; the artifacts showed there, not in the main frame.
 - Stored posters, previews and VR pictures are keyed by `PREVIEW_RENDERER_VERSION` (package.json version). They keep the old coast until the version rises and `bun run previews` and `bun run vr-scenes` run.
 
-Related: [[shader-source-layout]], [[tree-structure-and-ecology]], [[renderer-gotchas]]
+Related: [[seabed-and-tides]], [[shader-source-layout]], [[tree-structure-and-ecology]], [[renderer-gotchas]]

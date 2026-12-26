@@ -25,10 +25,10 @@ float foamLace(vec2 xz,vec2 drift,float amount,float fresh,float fp){
   float bubbles=1.-smoothstep(.0001,.0011,fp);
   float specks=bubbles>0.?carriedNoise(torn+(threads.ba-.48)*.0005,drift,.0017,fp,.53).g:.48;
   float holes=.34*net.g+.18*broad.b+.28*threads.g+.20*mix(.48,specks,bubbles);
-  float edge=mix(.32,.485,amount)+.075*fresh;
-  float soft=.045+.07*smoothstep(.0002,.0035,fp);
+  float edge=mix(.31,.455,amount)+.040*fresh;
+  float soft=.070+.05*smoothstep(.0002,.0035,fp);
   float cover=1.-smoothstep(edge-soft,edge+soft,holes);
-  float grain=.42+.75*threads.b+.55*(specks-.2);
+  float grain=.10+1.05*threads.b+.95*(specks-.2);
   return sat(cover*grain);
 }
 
@@ -69,7 +69,7 @@ Surf surfAt(vec2 xz,Coast c,Wave wave,Wave cross,float depth,float exposure,floa
   float dense=sat(max(breaker*1.1,collar*(.05+.70*surge*surge*smoothstep(.40,.60,gaps.g))));
   float lace=foamLace(xz,swell.xy*.8,amount,dense,fp);
   // Foam that runs out fades as a whole. Otherwise its last spots would lie on deep water like scraps of paper.
-  s.foam=lace*mix(.46,.95,dense)*smoothstep(.05,.42,amount+.3*dense)*exposure;
+  s.foam=lace*mix(.42,.86,dense)*smoothstep(.05,.42,amount+.3*dense)*exposure;
   // Bubbles hang only where the foam has just been stirred in. A ring of them round every rock would look painted.
   s.aerated=sat(.70*breaker+(.24*collar+.34*residue)*smoothstep(.12,.75,lace+.5*(gaps.g-.3)))*exposure;
   return s;

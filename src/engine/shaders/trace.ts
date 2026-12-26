@@ -32,6 +32,7 @@ import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
 import { WAVES, WATER_GEOMETRY, BAKE_WAVES } from "./trace/waves";
 import { SURF } from "./trace/surf";
+import { SEABED } from "./trace/seabed";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
@@ -77,6 +78,7 @@ const SCENE = [
   MEADOW,
   TERRAIN_SHADING,
   SURF,
+  SEABED,
   WATER,
   GLOBE,
 ].join("");

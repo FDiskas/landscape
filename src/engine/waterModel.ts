@@ -79,6 +79,19 @@ export function waveTrains(wind: number, direction: number) {
   };
 }
 
+/** Swell (m) that reaches an open coast from storms far away, whatever the wind there, and its length. */
+const GROUND_SWELL = { height: .85, wavelength: 64 };
+
+/** The waves of a sea under a local wind, on top of the swell from far away. "exposure" is 0 in sheltered water and 1 on an open coast. */
+export function oceanTrains(wind: number, direction: number, exposure: number) {
+  const local = waveTrains(wind, direction);
+  const far = GROUND_SWELL.height * exposure;
+  const height = Math.hypot(local.swell.height, far);
+  const farShare = height > 0 ? (far / height) ** 2 : 0;
+  const wavelength = local.swell.wavelength + Math.max(0, GROUND_SWELL.wavelength - local.swell.wavelength) * farShare;
+  return { ...local, swell: { ...local.swell, height, wavelength } };
+}
+
 export function seaPreset(state: SeaState, direction: number) {
   return waveTrains(WINDS[state], direction);
 }
@@ -110,7 +123,7 @@ export function deriveWater(c: Conditions): WaterModel {
   return {
     character, ...profile, discharge,
     sediment: clamp(profile.sediment * (.75 + discharge * .17), 0, 1),
-    ...waveTrains(wind, direction),
+    ...oceanTrains(wind, direction, wind > 0 && (earth.isOcean || earth.isCoastalOcean) ? 1 - c.fjord : 0),
     scope: "local",
     inland: { type: inland, turbidity: clamp(.07 + .09 * discharge + .24 * melt, 0, 1) },
     marine: { type: marine, turbidity: marine === "brackish" ? .45 : earth.isOcean ? .07 : .22 },

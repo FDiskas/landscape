@@ -118,16 +118,26 @@ float duneField3D(ivec3 baseTile,vec3 fracTile){
 
 /** Cells per 48 km tile of the bays along a coast, of the coves in them and of the points between coves. */
 const ivec3 BAY_CELLS=ivec3(19,47,113);
-/** How far (km) the widest bends raise or lower a gentle shore, and how much more for each unit of slope of the land behind it: a steep one needs more to move its line as far. */
-const float BAY_LIFT_KM=.026,BAY_LIFT_PER_SLOPE=.75;
+/** How far (km) the widest bends raise or lower the shore, and what the middle and the narrow ones add to them. */
+const float BAY_LIFT_KM=.021;
+const vec2 BAY_BENDS=vec2(.62,.34);
+/**
+ * How much deeper bays cut, everywhere and for each unit of slope of the land behind them: a steep coast needs more to
+ * move its line as far. Points do not grow with it. They are what the sea has left of the old line, so none is built out
+ * over deep water. Narrow coves count for more here.
+ */
+const vec2 BAY_CUT_KM=vec2(.005,.75);
+const vec2 COVE_BENDS=vec2(.92,.80);
 /** Slope of the land past which its bays grow no deeper. */
 const float STEEPEST_BAY=.16;
 /** Height (km) above and below the sea from which the bends fade, and where they end. */
 const vec2 BAY_REACH_KM=vec2(.05,.30);
 float coastalBends(ivec3 tile,vec3 place,float slope){
-  float bends=worldNoise(tile,place,BAY_CELLS.x,811u)+.92*worldNoise(tile,place,BAY_CELLS.y,821u);
-  if(gridHolds(BAY_CELLS.z,3.))bends+=.80*worldNoise(tile,place,BAY_CELLS.z,823u);
-  return -bends*(BAY_LIFT_KM+BAY_LIFT_PER_SLOPE*min(slope,STEEPEST_BAY));
+  float bay=worldNoise(tile,place,BAY_CELLS.x,811u);
+  vec2 cove=vec2(worldNoise(tile,place,BAY_CELLS.y,821u),0.);
+  if(gridHolds(BAY_CELLS.z,3.))cove.y=worldNoise(tile,place,BAY_CELLS.z,823u);
+  float cut=max(bay+dot(cove,COVE_BENDS),0.)*(BAY_CUT_KM.x+BAY_CUT_KM.y*min(slope,STEEPEST_BAY));
+  return -(bay+dot(cove,BAY_BENDS))*BAY_LIFT_KM-cut;
 }
 
 float geoLonDelta(float lon,float center){

@@ -1,7 +1,5 @@
 /** The material is evaluated in metres. Only the ray and terrain interfaces use km. */
 export const WATER = /* glsl */ `
-struct Medium {vec3 extinction;vec3 scatter;vec3 bubbles;};
-
 Medium mediumAt(float fresh,float silt){
   vec4 a=mix(marineAbsorption,inlandAbsorption,fresh);
   vec4 clear=mix(marineScatter,inlandScatter,fresh);
@@ -149,7 +147,8 @@ float foamAt(vec2 xz,vec2 velocity,float wake,float lip,float fp,float storm,flo
   return mix(white,average,smoothstep(.00045,.005,fp));
 }
 
-vec3 shallowBed(vec2 xz,vec3 n,vec3 rd,float depth,float fp,vec3 light){
+/** The bed of a river or lake. The sea has a floor of its own form: see seabed.ts. */
+vec3 shallowBed(vec2 xz,vec3 n,vec3 rd,float depth,float fp,vec3 sky,vec3 incident){
   vec3 ray=refract(rd,n,.75);
   vec2 q=xz+ray.xz*.001*depth/max(.35,-ray.y);
   vec4 shoal=detailNoise(q,.25,.89,fp);
@@ -162,16 +161,12 @@ vec3 shallowBed(vec2 xz,vec3 n,vec3 rd,float depth,float fp,vec3 light){
     float rock=boulderHeight(q,plainGroundSample(q,0.).x,bakedNormal(surfaceAt(q)).y,fp);
     stone=mix(stone,vec3(.105,.096,.073)*(.44+gravel.g),smoothstep(.00002,.0004,rock));
   }
-  if(waterDetail>.7&&fp<.0015){
-    vec4 refracted=detailNoise(q+cloudTime*.00045*swell.xy,.016,.83,fp);
-    float focus=(1.-smoothstep(.012,.097,abs(refracted.g-pebbles.g)))*(1.-smoothstep(.00004,.00042,fp));
-    stone*=1.+focus*exp(-depth*.36);
-  }
   // Beneath the surface only the light transmitted into the bed and
   // reflected diffusely back out contributes to the eye.
   float bars=smoothstep(.18,.95,suspendedLoad*dischargeScale);
   vec3 sand=vec3(.17,.143,.097)*(.66+.51*shoal.g+.21*pebbles.g);
   stone=mix(stone,sand,.64*bars);
+  vec3 light=sky+incident*max(.0,sunDir.y)*caustics(q*1000.,depth,fp,suspendedLoad*.5);
   return stone*light*mix(.71,.32,smoothstep(.3,4.,depth));
 }
 
@@ -324,7 +319,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   vec2 xz=p.xz;
   float fp=t*pixelAngle*max(1.,.37/max(.016,-rd.y));
   vec2 bed=plainGroundSample(xz,t);
-  Coast shoreline=Coast(0.,0.,0.,1e4,0.,0.,1e3);
+  Coast shoreline=noCoast(-2.5e3);
   if(isOcean>.5&&t<COAST_RANGE.y){
     shoreline=coastAt(xz,bed,fp);
     bed.x=mix(bed.x,bed.y+shoreline.ground*.001,shoreline.share>0.?coastFade(t):0.);
@@ -507,21 +502,26 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   medium.scatter+=vec3(.010,.029,.019)*surfLight;
   // Sand and torn weed cloud the water where the waves reach the bottom: green-grey there, blue only further out.
   float stirred=shoreline.share*exp(-max(depth,0.)*.16)*(.35+.65*silt.g);
-  medium.scatter=mix(medium.scatter,vec3(dot(medium.scatter,vec3(.25,.55,.20)))*vec3(.90,1.12,1.02),.60*stirred);
+  medium.scatter=mix(medium.scatter,vec3(dot(medium.scatter,vec3(.25,.55,.20)))*vec3(.96,1.10,.94),.78*stirred);
   float view=mix(1.,.14+.86*skyView,range)*(1.-storm*(.03+.23*trough));
   vec3 reflected=medium.scatter*sky*1.35*(1.-view);
   ray.weight*=view;
   float column=max(.03,depth+y);
-  if(column<4.&&t<DETAIL_FAR){
+  if(column<4.&&t<DETAIL_FAR&&shoreline.share<=0.){
     float stone=detailHeight(xz,bed.x,bakedNormal(surfaceAt(xz)),t)*1000.;
     column=max(.03,column-stone*(1.-smoothstep(.85,3.4,column)));
   }
-  float path=column*(1.+1./max(.45,-refract(rd,n,.75).y));
+  vec3 below=refract(rd,n,.75);
+  float path=column*(1.+1./max(.45,-below.y));
   vec3 bottom=vec3(0);
-  if(column<18.)bottom=shallowBed(xz,n,rd,column,fp,sky+incident*max(.0,sunDir.y))*(1.-smoothstep(8.,18.,column));
-  // Pale sand lies in the coves, dark weed and rock before the headlands.
-  float reef=sat(shoreline.hard*.7+1.5*(silt.g-.42));
-  bottom*=mix(vec3(1.),mix(vec3(1.80,1.62,1.32),vec3(.62,.58,.46),reef),shoreline.share);
+  bool seaFloor=shoreline.share>0.;
+  if(seaFloor&&column<DEEPEST_SEEN*1.5){
+    Seabed seabed=traceSeabed(xz,y,below,t,fp);
+    path=seabed.seen+seabed.depth;
+    if(seabed.depth<DEEPEST_SEEN)bottom=shadeSeabed(seabed,sky,incident,medium)*(1.-smoothstep(.6,1.,seabed.depth/DEEPEST_SEEN));
+  }else if(!seaFloor&&column<18.){
+    bottom=shallowBed(xz,n,rd,column,fp,sky,incident)*(1.-smoothstep(8.,18.,column));
+  }
   if(lip>.01){
     // A curled sheet transmits light over its thickness, not the full water column.
     path=mix(path,max(.06,.32*a.amplitude),lip);
@@ -544,7 +544,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   reflected=mix(reflected,sky*medium.scatter*1.44,.63*turbulence);
   ray.weight*=1.-.63*turbulence;
   sky*=1.-.34*turbulence;
-  float exposure=isOcean*smoothstep(0.,.45,shoreline.share)*(1.-smoothstep(.015,.23,stream.z))*smoothstep(.31,2.1,swell.w)*(1.-storm);
+  float exposure=isOcean*smoothstep(0.,.45,shoreline.share)*(1.-smoothstep(.015,.23,stream.z))*smoothstep(.2,1.7,swell.w)*(1.-storm);
   // Depth-limited waves collapse in short groups where the wind has
   // clear fetch. Outflow shelters the inside of the estuary.
   Surf surf=surfAt(xz,shoreline,a,b,depth,exposure,fp);

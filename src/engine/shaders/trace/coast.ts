@@ -12,6 +12,7 @@ struct Coast{
   float hard;   // 0 in a cove with a beach, 1 on a headland of solid rock
   float platform; // 0 where a cliff drops into the sea, 1 behind a broad shelf with fallen stones
   float clear;  // distance within which no rock face can stand: safe for a ray to cross
+  float sediment; // 0 on bare rock of the sea floor, 1 on sand and gravel that lie in its low ground
 };
 
 /** Height above and depth below the sea within which waves and spray have shaped the land. */
@@ -26,6 +27,8 @@ const vec2 COAST_SEAT=vec2(.18,2.);
 const float INMOST_COVE=11.;
 /** Mean run of the plain ramp for each metre that it rises. */
 const float SHORE_RUN=4.3;
+/** No coast at all: the open sea, or land far from it. */
+Coast noCoast(float ramp){return Coast(0.,ramp,ramp,-ramp*SHORE_RUN,0.,0.,1e3,0.);}
 /** Height of a cliff above the ramp, in a cove and on a headland. */
 const vec2 CLIFF_HEIGHT=vec2(1.5,17.);
 /** Height (km) above the ramp that no cliff or stack passes. */
@@ -40,6 +43,13 @@ const vec2 CLIFF_WIDTH=vec2(11.,3.5);
 const vec2 CLIFF_FOOT=vec2(1.9,.9);
 /** How much further back (m of ramp) the foot stands behind a broad platform of rock, and height (m) of the stones piled on it. */
 const float PLATFORM_DEPTH=4.6,TALUS_HEIGHT=5.2;
+/** Depth (m of ramp) out to which waves have cut a platform into the rock, in a cove and on a headland, and how much of the ramp's fall it keeps. */
+const vec2 CUT_PLATFORM=vec2(6.5,4.);
+const float PLATFORM_FALL=.24;
+/** How many times deeper than its platform the sea floor meets the ramp again. */
+const float PLATFORM_RUNOUT=6.;
+/** Height (m) to which sand fills the low ground of the sea floor, over the mean of the rock: in a cove and off a headland. */
+const vec2 SAND_FILL=vec2(.50,-1.35);
 /** Thickness (m) of the thick beds and of the thin ones between them. */
 const vec2 BED_METRES=vec2(5.6,1.55);
 /** Fall of the beds (m per km), so that no ledge runs level. */
@@ -80,10 +90,10 @@ float cliffFoot(Cliff cliff){return mix(CLIFF_FOOT.x,CLIFF_FOOT.y,cliff.hard)+PL
 float cliffProfile(float u,Cliff cliff){
   float hard=cliff.hard;
   if(u<0.){
-    // Rock drops off under water, but not off a platform. A beach runs out as a shallow shelf before it reaches the depth of the ramp.
-    float shallow=max(1.-hard,cliff.platform);
-    float shelf=mix(.30,1.,smoothstep(4.,30.,-u));
-    return u*mix(1.,shelf,shallow)-2.6*(1.-shallow)*smoothstep(0.,2.2,-u);
+    // No coast drops away at its foot. The waves have cut a platform into it, and only past that the floor goes down. Where
+    // the ramp itself is a wall, as in a fjord, all of this lies within a few metres.
+    float cut=mix(CUT_PLATFORM.x,CUT_PLATFORM.y,hard)*(.75+.5*cliff.platform);
+    return u*mix(PLATFORM_FALL,1.,smoothstep(cut,cut*PLATFORM_RUNOUT,-u));
   }
   float foot=cliffFoot(cliff);
   // Straight in the middle and rounded at foot and brink: steeper than this, small bumps stretch into columns.
@@ -96,13 +106,13 @@ float cliffProfile(float u,Cliff cliff){
   return rise+talus+cliff.height*climb*(1.-smoothstep(foot+8.,foot+40.,u));
 }
 
-/** Kinds of rock that stand apart from the land: stacks, shore rocks, and blocks that fell from a face. */
-const int ROCK_KINDS=3;
+/** Kinds of rock that stand apart from the land: stacks, shore rocks, blocks that fell from a face, and boulders of the sea floor. */
+const int ROCK_KINDS=4;
 /** Width of the cells that hold at most one rock each, least and greatest radius, and height as a share of the radius. */
-const vec4 ROCK_KIND[3]=vec4[3](vec4(71.,5.,17.,.95),vec4(21.,1.6,6.5,.60),vec4(6.7,.6,2.7,.85));
+const vec4 ROCK_KIND[4]=vec4[4](vec4(71.,5.,17.,.95),vec4(21.,1.6,6.5,.60),vec4(6.7,.6,2.7,.85),vec4(13.,1.5,4.6,.62));
 
 /** Distance (m) to the nearest rock of each kind that the search of the neighbouring cells can miss. */
-const vec3 ROCK_UNSEEN=vec3(48.,13.,3.5);
+const vec4 ROCK_UNSEEN=vec4(48.,13.,3.5,7.);
 /** Least true distance for each metre that the bent, stretched form of a rock reports. */
 const float ROCK_CLEARANCE=.28;
 /** Least run (m) of the bent ramp for each metre that it rises. */
@@ -133,20 +143,26 @@ vec2 rocksWanted(vec2 xz){
     (.16+.62*cluster)*smoothstep(-1.6,.6,offshore)*(1.-smoothstep(4.,11.,offshore)));
 }
 
+/** Whether coastAt is asked for the floor under the water. Rays above it have no use for the stones that lie down there. */
+bool underWater=false;
+
 /**
  * Raises rocks out of the coast, broken along joints into tilted blocks. "wanted" is the greatest share of cells that
  * hold a rock of each kind near here, 0 where none can stand.
  */
-void standRocks(inout Coast c,vec2 metres,vec3 wanted,vec3 bends,vec3 joints,vec3 chips){
+void standRocks(inout Coast c,vec2 metres,vec4 wanted,vec3 bends,vec3 joints,vec3 chips){
   // D3D copies a function to every place that calls it, so all kinds share one loop.
-  // Fallen blocks lie on the platform and the stones below the face, the others stand on the sea floor.
-  float bed=max(c.ground,0.);
+  // Fallen blocks and boulders lie on the ground there, above the water or below it. The others are measured from the sea.
+  float bed=c.ground;
   for(int kind=0;kind<ROCK_KINDS;kind++){
-    float share=kind==0?wanted.x:kind==1?wanted.y:wanted.z;
+    float share=wanted[kind];
     if(share<=.01)continue;
-    c.clear=min(c.clear,ROCK_UNSEEN[kind]);
     vec4 rock=ROCK_KIND[kind];
-    vec3 broken=kind==0?bends:kind==1?joints:chips;
+    // What stays under water stands in no ray's way above it.
+    bool drowned=kind>1&&bed+rock.z*rock.w*1.7<0.;
+    if(drowned&&!underWater)continue;
+    if(!drowned)c.clear=min(c.clear,ROCK_UNSEEN[kind]);
+    vec3 broken=kind==0?bends:kind==2?chips:joints;
     vec2 home=floor(metres/rock.x);
     for(int k=0;k<9;k++){
       vec2 cell=home+vec2(k%3-1,k/3-1);
@@ -160,7 +176,7 @@ void standRocks(inout Coast c,vec2 metres,vec3 wanted,vec3 bends,vec3 joints,vec
       // Flat sides along the joints, rounded a little by the waves.
       float block=max(max(abs(d.x)*.88,abs(d.y)),abs(d.x*.62+d.y*.71));
       float edge=mix(block,length(d),.35)/radius+(broken.z-.48)*.42;
-      c.clear=min(c.clear,max(0.,edge-1.15)*radius*ROCK_CLEARANCE);
+      if(!drowned)c.clear=min(c.clear,max(0.,edge-1.15)*radius*ROCK_CLEARANCE);
       if(edge>2.6)continue;
       if(kind<2){
         vec2 there=rocksWanted((cell+.12+.76*r.xy)*rock.x*.001-waveOffset-COAST_SEAT);
@@ -170,10 +186,14 @@ void standRocks(inout Coast c,vec2 metres,vec3 wanted,vec3 bends,vec3 joints,vec
       float height=radius*rock.w*mix(.55,1.35,s.z);
       float sunk=kind<2?0.:1.-smoothstep(0.,.14,share-r.z);
       float top=height*(.74+.55*dot(d/radius,vec2(s.x-.5,s.z-.5))+.30*(broken.y-.48));
-      float side=height*(1.-edge)*1.75;
+      // Below the water the foot of a stack spreads, and runs down to the sea floor before its reach ends.
+      float side=height*(1.-edge)*1.75-24.*smoothstep(1.9,2.6,edge);
       // The head is worn round where its sides meet.
       float worn=sat(.5+.5*(top-side)/(.30*height));
-      c.ground=max(c.ground,(kind<2?0.:bed)+mix(top,side,worn)-.30*height*worn*(1.-worn)*step(edge,1.)-1.5*height*sunk);
+      float stands=(kind<2?0.:bed)+mix(top,side,worn)-.30*height*worn*(1.-worn)*step(edge,1.)-1.5*height*sunk;
+      c.ground=max(c.ground,stands);
+      // Only a rock that breaks the surface has an edge of dry land.
+      if(kind>1&&bed+height<.4)continue;
       // Its reach ends softly, or the foam round it would be cut off along a line.
       c.reach=min(c.reach,(edge-1.+.86*sunk)*radius/max(.001,1.-smoothstep(1.3,2.6,edge)));
     }
@@ -183,7 +203,8 @@ void standRocks(inout Coast c,vec2 metres,vec3 wanted,vec3 bends,vec3 joints,vec
 /** The coast at a place whose plain heightfield has this bed and water level (km). "fp" is the pixel's footprint (km). */
 Coast coastAt(vec2 xz,vec2 bed,float fp){
   float ramp=(bed.x-bed.y)*1000.;
-  Coast c=Coast(coastShare(xz,bed),ramp,ramp,-ramp*SHORE_RUN,0.,0.,1e3);
+  Coast c=noCoast(ramp);
+  c.share=coastShare(xz,bed);
   if(c.share<=0.)return c;
   vec2 q=xz+waveOffset+COAST_SEAT;
   vec4 form=coastForm(xz,fp);
@@ -225,21 +246,38 @@ Coast coastAt(vec2 xz,vec2 bed,float fp){
   // and leaves the low ledges and shelves.
   float worn=max(max(ramp+(points+bays)*c.share,(ramp-INMOST_COVE)*.7),LOW_LEDGE)+BUTTRESS_REACH;
   c.ground=cliffProfile(min(weathered,worn),cliff);
-  // Broken ground at the foot of a face and on the shelf before it.
-  float lowRock=max(c.hard,c.platform)*(1.-smoothstep(4.,16.,abs(c.inland)));
-  c.ground+=((crag.b-.48)*2.4+(crag.a-.48)*1.5+(broken.a-.48)*1.1*c.platform)*lowRock;
-  // Reefs and channels of sand cross the sea floor, so its depth does not grow in even bands from the shore.
+  float seaward=max(-c.inland,0.);
+  // Reefs and channels cross the sea floor, so its depth does not grow in even bands from the shore.
   float floorRelief=(bite.g-.48)*15.+(form.b-.48)*26.+(crag.g-.48)*3.;
-  c.ground=mix(c.ground,min(c.ground+floorRelief,min(c.ground*.45,-1.8)),smoothstep(2.5,10.,-c.inland));
+  c.ground=mix(c.ground,min(c.ground+floorRelief,min(c.ground*.45,-1.8)),smoothstep(2.5,12.,seaward));
+  // Broken ground at the foot of a face, on the shelf before it and on down: the same beds, stepped by the waves.
+  float lowRock=c.inland<0.?mix(max(c.hard,c.platform),1.,smoothstep(.5,4.,seaward))*(1.-.6*smoothstep(18.,46.,seaward))
+    :max(c.hard,c.platform)*(1.-smoothstep(4.,16.,c.inland));
+  float relief=(crag.b-.48)*2.4+(crag.a-.48)*1.5+(broken.a-.48)*1.1*c.platform;
+  // Water wears the fine points off and leaves broad backs with channels between them.
+  float drowned=smoothstep(0.,1.6,seaward);
+  relief=mix(relief,(crag.g-.48)*4.6+(bite.b-.48)*3.6+(crag.b-.48)*1.15+(broken.g-.48)*.75+(broken.b-.48)*.30,drowned);
+  float steps=ledge*.55*smoothstep(.3,3.,seaward)*smoothstep(.40,.60,crag.g*.4+form.a*.6);
+  float bare=c.ground+(relief*mix(1.,1.35,smoothstep(1.,9.,seaward))+steps)*lowRock;
+  // Sand and gravel fill the low ground level by level: whole coves where the sea is weak, only pockets off a headland.
+  float fill=mix(SAND_FILL.x,SAND_FILL.y,c.hard)+(bite.a-.48)*3.2+(crag.r-.79)*.8;
+  float sand=min(c.ground+fill,c.ground*.45-.05);
+  float laid=smoothstep(.05,.9,seaward);
+  c.sediment=smoothstep(-.16,.26,sand-bare)*laid;
+  c.ground=mix(bare,max(bare,sand),laid);
   c.reach=-c.inland*SHORE_RUN;
   c.clear=LEAST_RUN*max(max(-c.inland,c.inland-LAST_FACE),0.);
   vec2 metres=q*1000.;
   float offshore=-(ramp+(points+bays)*c.share);
-  vec3 wanted=vec3(
+  float cluster=smoothstep(.36,.60,bite.g*.4+crag.g*.6);
+  vec4 wanted=vec4(
     offshore>-14.&&offshore<46.?.62:0.,
     offshore>-9.&&offshore<20.?.78:0.,
-    fp<.003?(.20+.34*c.hard+.42*c.platform)*(.45+1.1*crag.g)*smoothstep(-2.8,-.6,c.inland)*(1.-smoothstep(foot-.3,foot+1.4,c.inland)):0.);
+    fp<.003?(.20+.34*c.hard+.42*c.platform)*(.45+1.1*crag.g)*smoothstep(-24.,-5.,c.inland)*mix(.25+.75*cluster,1.,smoothstep(-5.,-.6,c.inland))*(1.-smoothstep(foot-.3,foot+1.4,c.inland)):0.,
+    fp<.004?(.10+.62*cluster)*(1.-.55*c.sediment)*smoothstep(.6,2.6,seaward)*(1.-smoothstep(24.,44.,seaward)):0.);
+  float laidTo=c.ground;
   standRocks(c,metres,wanted,vec3(bite.b,bite.a,bite.a*.5+crag.g*.5),vec3(crag.g,crag.b,crag.a*.5+crag.g*.5),broken.gba);
+  c.sediment*=1.-smoothstep(.02,.42,c.ground-laidTo);
   c.ground=mix(ramp,c.ground,smoothstep(0.,.35,c.share));
   return c;
 }
