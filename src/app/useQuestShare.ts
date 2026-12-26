@@ -15,6 +15,8 @@ export interface SharedScene {
   readonly url: string;
   readonly view: ViewState;
   readonly hasVrPicture: boolean;
+  /** Whether the browser let the page put the link on the clipboard. */
+  readonly isCopied: boolean;
 }
 
 export type QuestShareState =

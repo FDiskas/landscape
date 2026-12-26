@@ -1,4 +1,4 @@
-import { useMemo, useState, type RefObject } from "react";
+import { useCallback, useMemo, useState, type RefObject } from "react";
 import { DEVICE_PROFILES, detectDeviceClass, exportReadoutEnabled } from "../engine/capabilities";
 import { LANDSCAPES } from "../engine/catalog";
 import type { SceneSettings } from "../engine/settings";
@@ -13,11 +13,13 @@ import {
   type ResolutionOption,
 } from "./exportImage";
 import { describeExport, type ExportRun } from "./exportReadout";
+import { describeTimeLeft } from "./timeLeft";
 import type { StillRequest, StillSupport, ViewportController } from "./viewport";
 
 export interface ExportJob {
   readonly label: string;
   readonly progress: number;
+  readonly timeLeft: string | null;
   readonly cancel: () => void;
 }
 
@@ -31,7 +33,19 @@ function fileName(settings: SceneSettings, size: { readonly width: number; reado
   return `landscape-${place}-${settings.lighting}-${settings.seed}-${size.width}x${size.height}.jpg`;
 }
 
-function reducedSizeNotice(asked: ResolutionOption, saved: { readonly width: number; readonly height: number }): string {
+export interface SavedNotice {
+  readonly message: string;
+  /** The file is not what the person asked for, so the message must not go away unread. */
+  readonly isReduced: boolean;
+}
+
+const BYTES_PER_MEGABYTE = 1_000_000;
+
+function savedMessage(saved: { readonly width: number; readonly height: number }, file: Blob): string {
+  return `Wallpaper saved: ${saved.width} × ${saved.height}, ${(file.size / BYTES_PER_MEGABYTE).toFixed(1)} MB.`;
+}
+
+function reducedSizeMessage(asked: ResolutionOption, saved: { readonly width: number; readonly height: number }): string {
   return `Saved at ${saved.width} × ${saved.height}, not ${asked.width} × ${asked.height}: this device does not have enough graphics memory for the larger size. Pick a smaller size to skip this step.`;
 }
 
@@ -51,17 +65,27 @@ export interface WallpaperView {
   readonly overlay?: RefObject<HTMLCanvasElement | null>;
 }
 
+interface ExportOptions extends WallpaperView {
+  /** Called once a file was handed to the browser. */
+  readonly onSaved: () => void;
+}
+
 /** Owns the export choices and runs a tiled render into a downloaded JPG. */
-export function useWallpaperExport(controller: ViewportController | null, { decorate, overlay }: WallpaperView) {
+export function useWallpaperExport(controller: ViewportController | null, { decorate, overlay, onSaved }: ExportOptions) {
   const resolutions = useMemo(resolutionOptions, []);
   const [resolution, setResolution] = useState<ResolutionOption>(resolutions[0] as ResolutionOption);
   const [quality, setQuality] = useState<QualityOption>(defaultQuality);
   const [job, setJob] = useState<ExportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<SavedNotice | null>(null);
   const [support, setSupport] = useState<StillSupport | null>(null);
   const [run, setRun] = useState<ExportRun | null>(null);
   const [readoutEnabled] = useState(exportReadoutEnabled);
+
+  function finish(notice: SavedNotice): void {
+    setSavedNotice(notice);
+    onSaved();
+  }
 
   async function save(): Promise<void> {
     if (!controller || job) return;
@@ -85,8 +109,8 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
       setRun(attempt);
     };
     setError(null);
-    setNotice(null);
-    setJob({ label, progress: 0, cancel: () => abort.abort() });
+    setSavedNotice(null);
+    setJob({ label, progress: 0, timeLeft: null, cancel: () => abort.abort() });
     try {
       record({ screenBrightness: controller.screenBrightness() });
       const started = performance.now();
@@ -97,7 +121,8 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
         samples: quality.samples,
         signal: abort.signal,
         decorate,
-        onProgress: (progress) => setJob((current) => current && { ...current, progress }),
+        onProgress: (progress) =>
+          setJob((current) => current && { ...current, progress, timeLeft: describeTimeLeft(progress, performance.now() - started) }),
       });
       try {
         const pictureBrightness = still.brightness;
@@ -106,7 +131,8 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
         const file = await still.encode();
         downloadBlob(file, fileName(snapshot.settings, still));
         record({ fileBytes: file.size, result: "saved" });
-        if (still.width !== target.width) setNotice(reducedSizeNotice(target, still));
+        const isReduced = still.width !== target.width;
+        finish({ message: isReduced ? reducedSizeMessage(target, still) : savedMessage(still, file), isReduced });
       } finally {
         still.dispose();
       }
@@ -134,17 +160,38 @@ export function useWallpaperExport(controller: ViewportController | null, { deco
     try {
       const snapshot = controller.snapshot();
       const image = controller.captureView(overlay?.current);
-      downloadBlob(await encodeImage(image), fileName(snapshot.settings, image));
+      const file = await encodeImage(image);
+      downloadBlob(file, fileName(snapshot.settings, image));
       setError(null);
+      finish({ message: savedMessage(image, file), isReduced: false });
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
     }
   }
+
+  const clearSavedNotice = useCallback(() => setSavedNotice(null), []);
 
   const readout =
     readoutEnabled && controller
       ? describeExport({ capabilities: controller.capabilities, maxImageSize: controller.maxImageSize, tileEdge: controller.exportTileEdge }, run)
       : null;
 
-  return { resolutions, resolution, setResolution, qualityOptions: QUALITY_OPTIONS, quality, setQuality, job, error, notice, clearError: () => setError(null), save, support, checkSupport, saveScreenView, readout };
+  return {
+    resolutions,
+    resolution,
+    setResolution,
+    qualityOptions: QUALITY_OPTIONS,
+    quality,
+    setQuality,
+    job,
+    error,
+    clearError: () => setError(null),
+    savedNotice,
+    clearSavedNotice,
+    save,
+    support,
+    checkSupport,
+    saveScreenView,
+    readout,
+  };
 }

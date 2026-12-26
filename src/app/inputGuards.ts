@@ -11,11 +11,16 @@ function matchesSelector(node: EventTarget | null, selector: string): boolean {
   return node.closest(selector) !== null;
 }
 
+function isModalOpen(): boolean {
+  return typeof document !== "undefined" && document.querySelector("dialog[open]") !== null;
+}
+
 /**
- * True when a keyboard event belongs to a form control, dropdown picker, or focused interactive widget
+ * True when a keyboard event belongs to a modal card, form control, dropdown picker, or focused interactive widget
  * and must not trigger global shortcuts (such as N or Space) or WASD camera flight.
  */
 export function isShortcutBlocked(target: EventTarget | null, code?: string): boolean {
+  if (isModalOpen()) return true;
   if (code === "Escape") return false;
   const active = typeof document !== "undefined" ? document.activeElement : null;
   if (matchesSelector(target, TEXT_AND_MENU_SELECTOR) || matchesSelector(active, TEXT_AND_MENU_SELECTOR)) {

@@ -58,29 +58,36 @@ button {
   pointer-events: none;
 }
 
-.tier-notice {
+/* One column, so that two messages never lie on each other. */
+.notices {
   position: absolute;
   top: 76px;
   left: 50%;
-  transform: translateX(-50%);
   z-index: 25;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  width: max-content;
+  max-width: min(520px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.notice {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: calc(100vw - 24px);
   padding: 6px 8px 6px 14px;
-  border-radius: 999px;
+  border-radius: 16px;
   font-size: 12px;
+  line-height: 1.4;
   color: var(--text);
+  pointer-events: auto;
+  animation: rise 0.16s ease-out;
 }
 
-.vr-notice {
-  top: 132px;
-  z-index: 26;
-  width: max-content;
-  max-width: min(520px, calc(100vw - 24px));
-  border-radius: 16px;
-  line-height: 1.4;
+.notice .icon-button {
+  flex: none;
 }
 
 .viewport {
@@ -358,20 +365,15 @@ button {
   right: 0;
   z-index: 30;
   width: 304px;
-  padding: 12px 13px;
+  max-height: calc(100dvh - 210px);
   white-space: normal;
-  touch-action: pan-y;
 }
 
 .quality-title {
-  margin: 0 2px 4px;
+  margin: 14px 2px 4px;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.01em;
-}
-
-.quality-subtitle {
-  margin-top: 14px;
 }
 
 .quality-choices {
@@ -466,17 +468,14 @@ button {
   top: calc(100% + 8px);
   right: 0;
   z-index: 30;
-  display: grid;
-  grid-template-columns: repeat(var(--columns, 1), 220px);
-  gap: 8px;
   max-width: calc(100vw - 56px);
   max-height: calc(100dvh - 210px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
-  padding: 8px;
-  contain: layout style;
+}
+
+.gallery-list {
+  display: grid;
+  grid-template-columns: repeat(2, 220px);
+  gap: 8px;
 }
 
 .gallery-card {
@@ -510,7 +509,7 @@ button {
   opacity: 0.6;
 }
 
-.gallery-placeholder-thumb {
+.gallery-thumb.gallery-placeholder-thumb {
   display: grid;
   place-items: center;
   background: none;
@@ -521,6 +520,7 @@ button {
 .gallery-thumb {
   display: block;
   width: 100%;
+  height: auto;
   aspect-ratio: 16 / 9;
   margin-bottom: 7px;
   border-radius: 9px;
@@ -818,24 +818,20 @@ button {
   left: -2px;
   bottom: calc(100% + 18px);
   z-index: 30;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
   width: 520px;
   max-width: calc(100vw - 24px);
   max-height: min(62dvh, calc(100dvh - 210px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
   white-space: normal;
-  padding: 10px;
-  contain: layout style;
+}
+
+.preset-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .picker-note {
-  grid-column: 1 / -1;
-  margin: 0 4px 4px;
+  margin: 0 4px 10px;
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.35;
@@ -882,15 +878,45 @@ button {
   white-space: normal;
 }
 
+/* Only the body scrolls: the title, the close button and the main action stay in reach. */
 .panel {
-  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
 }
 
 .panel-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 8px;
+  padding: 12px 12px 8px 18px;
+}
+
+.panel-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 4px 18px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.panel-foot {
+  flex: none;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* A menu hangs on its button, which closes it too. As a sheet it covers the button and shows its head. */
+.menu-panel .panel-head {
+  display: none;
+}
+
+.menu-panel .panel-body {
+  padding: 10px;
 }
 
 .panel-head h2 {
@@ -911,21 +937,7 @@ button {
   --dock-clearance: 116px;
   position: absolute;
   z-index: 30;
-  padding: 14px 16px 16px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
-  contain: layout style;
   transition: opacity 0.15s ease, background-color 0.15s ease;
-}
-
-.adjust-panel .panel-head {
-  gap: 8px;
-}
-
-.adjust-panel .panel-actions {
-  gap: 2px;
 }
 
 .adjust-panel .text-button {
@@ -1260,7 +1272,8 @@ button {
 }
 
 .adjust-panel .adjust-tabs {
-  margin-bottom: 14px;
+  flex: none;
+  padding: 0 16px 10px;
 }
 
 .adjust-panel .adjust-tabs button {
@@ -1338,11 +1351,11 @@ button {
   width: 360px;
   max-width: calc(100vw - 20px);
   max-height: calc(100dvh - 180px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
   z-index: 30;
+}
+
+.export-panel .hint:last-child {
+  margin-bottom: 0;
 }
 
 .resolution-list {
@@ -1424,7 +1437,8 @@ button {
   background: var(--accent);
 }
 
-.export-panel .text-button {
+.panel-foot .text-button,
+.modal-card .primary-button + .text-button {
   width: 100%;
   margin-top: 8px;
 }
@@ -1508,26 +1522,51 @@ button {
   pointer-events: none;
 }
 
-.export-overlay {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+.modal-card {
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text);
+  animation: rise 0.16s ease-out;
+}
+
+.modal-card::backdrop {
   background: rgba(5, 7, 12, 0.25);
 }
 
-.export-card {
-  width: 340px;
-  padding: 18px 20px;
+.modal-content {
+  padding: 0 20px 18px;
+  outline: none;
 }
 
-.export-card.error {
+.modal-content .panel-head {
+  min-height: 52px;
+  padding: 12px 0 8px;
+  margin-right: -8px;
+}
+
+.modal-content .hint {
+  margin: 10px 0 0;
+}
+
+.modal-error {
+  margin: 0 0 14px;
   color: #ffb4a8;
+  line-height: 1.45;
 }
 
-.export-card.error p {
-  margin: 0 0 12px;
-  line-height: 1.45;
+.share-actions {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.share-actions .quest-button {
+  margin-top: 0;
 }
 
 .debug-readout {
@@ -1583,7 +1622,7 @@ button {
 
 @media (max-width: 860px) {
   .topbar {
-    inset: max(10px, env(safe-area-inset-top)) 10px auto;
+    inset: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) auto max(10px, env(safe-area-inset-left));
     grid-template-columns: auto 1fr auto;
     gap: 8px;
   }
@@ -1597,8 +1636,8 @@ button {
   }
 
   .dock-area {
-    left: 10px;
-    right: 10px;
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
     bottom: max(8px, env(safe-area-inset-bottom));
     transform: none;
     max-width: none;
@@ -1703,89 +1742,127 @@ button {
     color: var(--active-text);
   }
 
-  .gallery-popover {
-    position: fixed;
-    left: 10px;
-    right: 10px;
-    top: calc(max(10px, env(safe-area-inset-top)) + 104px);
-    bottom: auto;
-    max-width: none;
-    width: auto;
-    max-height: calc(100dvh - 300px);
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    z-index: 35;
-  }
-
-  .quality-popover {
-    position: fixed;
-    left: 10px;
-    right: 10px;
-    top: calc(max(10px, env(safe-area-inset-top)) + 104px);
-    width: auto;
-    z-index: 35;
-  }
-
-  .picker-popover {
-    position: fixed;
-    left: 10px;
-    right: 10px;
-    top: auto;
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 162px);
-    width: auto;
-    max-width: none;
-    max-height: calc(100dvh - 285px);
-    grid-template-columns: 1fr;
-    z-index: 35;
-  }
-
-  .export-panel {
-    position: fixed;
-    left: 10px;
-    right: 10px;
-    top: auto;
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 186px);
-    width: auto;
-    max-width: none;
-    max-height: calc(100dvh - 306px);
-    z-index: 35;
-  }
-
-  .adjust-panel {
-    position: fixed;
-    top: auto;
-    right: 10px;
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 186px);
-    left: 10px;
-    width: auto;
-    max-height: calc(100dvh - 306px);
-    padding: 12px 14px 14px;
-    z-index: 35;
-  }
-
-  .adjust-panel .adjust-controls {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0 18px;
-  }
-
-  .adjust-panel .choice,
-  .adjust-panel .cloud-editor {
-    grid-column: 1 / -1;
-  }
-
-  .adjust-panel .adjust-tabs {
-    margin-bottom: 8px;
-  }
-
-  .adjust-panel .adjust-tabs button {
-    padding: 8px 1px;
-  }
-
-  .tier-notice {
+  .notices,
+  .refine-label {
     top: calc(max(10px, env(safe-area-inset-top)) + 102px);
   }
 }
 
+/*
+ * No room beside the landscape: every panel becomes a sheet at the bottom edge, over the dock, so that the
+ * landscape stays in view above it.
+ */
+@media (max-width: 860px), (max-height: 560px) {
+  /* Each of these would hold the sheets inside its own box. */
+  .topbar {
+    contain: none;
+  }
+
+  .app:is([data-panel="landscape"], [data-panel="lighting"]) .dock {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .dock-area {
+    transform: none;
+  }
+
+  .panel {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 35;
+    width: auto;
+    max-width: 560px;
+    max-height: calc(100dvh - 64px - env(safe-area-inset-top));
+    margin-inline: auto;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-width: 1px 0 0;
+    border-radius: 20px 20px 0 0;
+    animation-name: sheet-in;
+  }
+
+  /* Lower than the others: here the landscape shows what each control does. */
+  .adjust-panel {
+    max-height: 56dvh;
+  }
+
+  .menu-panel .panel-head {
+    display: flex;
+  }
+
+  .menu-panel .panel-body {
+    padding-top: 4px;
+  }
+
+  .gallery-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resolution-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .resolution {
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 7px 12px;
+    border-color: var(--line);
+  }
+
+  /* The odd one out of the pairs is the most likely choice. */
+  .resolution:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .resolution.selected {
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+/* A phone on its side: the sheet stands at the right edge, and the bars take one row each. */
+@media (max-height: 560px) and (min-width: 561px) {
+  .panel,
+  .adjust-panel {
+    inset: 0 0 0 auto;
+    width: min(380px, 52vw);
+    max-height: none;
+    margin: 0;
+    padding-right: env(safe-area-inset-right);
+    border-width: 0 0 0 1px;
+    border-radius: 20px 0 0 20px;
+  }
+
+  .top-right {
+    flex-direction: row;
+  }
+
+  .notices,
+  .refine-label {
+    top: calc(max(10px, env(safe-area-inset-top)) + 56px);
+  }
+
+  .dock {
+    flex-wrap: nowrap;
+  }
+
+  .picker {
+    flex: 1.3 1 0;
+  }
+
+  .attribution {
+    font-size: 9px;
+  }
+}
 /* Phone: the top bar drops the brand and fullscreen (unsupported on iPhone) so the rest fits. */
 @media (max-width: 640px) {
   .topbar {
@@ -1814,16 +1891,13 @@ button {
 }
 
 @media (max-width: 520px) {
-  .gallery-popover {
+  .preset-list {
     grid-template-columns: 1fr;
   }
 
-  .adjust-panel .adjust-controls {
-    grid-template-columns: 1fr;
-  }
-
-  .export-card {
-    width: min(340px, calc(100vw - 24px));
+  /* In reach of the thumb, and off the picture that is on its way. */
+  .modal-card {
+    margin-bottom: max(12px, env(safe-area-inset-bottom));
   }
 }
 
@@ -1834,13 +1908,56 @@ button {
 }
 
 @media (pointer: coarse) {
-  .seed input {
+  /* A phone zooms the page into any smaller text field. */
+  .seed input:not(.coords-input),
+  .coords-input,
+  .share-link,
+  .water-menu select {
     font-size: 16px;
   }
 
   .icon-button {
     min-width: 38px;
     min-height: 38px;
+  }
+
+  :is(.panel, .modal-card) :is(.icon-button, .text-button, .segmented button, .adjust-tabs button, .quest-button, select) {
+    min-height: 44px;
+  }
+
+  :is(.panel, .modal-card) .icon-button {
+    min-width: 44px;
+  }
+
+  .panel-head {
+    padding-block: 6px;
+  }
+
+  /* A slip on the way to the close button must not reset the look. */
+  .panel-actions {
+    gap: 12px;
+  }
+
+  .primary-button {
+    height: 48px;
+  }
+
+  .cloud-layer-summary {
+    min-height: 44px;
+  }
+
+  .cloud-layer-meta {
+    gap: 12px;
+  }
+
+  .cloud-layer-toggle {
+    width: 24px;
+    height: 24px;
+  }
+
+  .info-tip-button {
+    width: 32px;
+    height: 32px;
   }
 
   .preset {
@@ -1863,15 +1980,21 @@ button {
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .popover,
+  .modal-card,
+  .notice {
+    animation: none;
+  }
+}
+
 .share-link {
   width: 100%;
-  margin: 14px 0 10px;
+  margin: 12px 0;
   padding: 8px 10px;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.08);
   color: var(--text);
-  font: inherit;
-  font-size: 12px;
 }
 
 .quest-button {
@@ -1978,7 +2101,6 @@ button {
 
 .water-editor {
   display: grid;
-  grid-column: 1 / -1;
   gap: 8px;
 }
 
@@ -2027,7 +2149,6 @@ button {
   background: var(--hover);
   border: 1px solid rgba(255,255,255,.15);
   border-radius: 7px;
-  font: inherit;
   padding: 6px;
   width: 65%;
 }

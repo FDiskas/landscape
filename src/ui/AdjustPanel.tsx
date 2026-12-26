@@ -9,7 +9,7 @@ import type {
 } from "../engine/cloudLayers";
 import { SLIDER_GROUPS, WATER_LEVEL_STEP_METERS, type AdjustableKey, type SceneSettings } from "../engine/settings";
 import { CloudLayerEditor } from "./CloudLayerEditor";
-import { CloseIcon } from "./icons";
+import { Panel } from "./Panel";
 import { WaterEditor, type WaterChange } from "./WaterEditor";
 import type { WaterModel } from "../engine/waterModel";
 import { Slider } from "./Slider";
@@ -287,40 +287,35 @@ export const AdjustPanel = memo(function AdjustPanel({
   );
 
   return (
-    <div className={`popover panel adjust-panel${dragging ? " dragging" : ""}`}>
-      <header className="panel-head">
-        <h2>Adjust</h2>
-        <div className="panel-actions">
-          <button type="button" className="text-button" onClick={onResetLook}>
-            Reset look
-          </button>
-          <button type="button" className="icon-button small" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
-        </div>
-      </header>
-
-      {tabBar}
-
-      <div className="adjust-controls">
-        {tabId === "water" ? (
-          <WaterEditor settings={settings} model={waterModel} playing={playing}
-            onChange={onWaterChange} activeSliderId={activeSliderId} onSliderDragStart={setActiveSliderId}>
-            {sliders}
-          </WaterEditor>
-        ) : sliders}
-        {tabId === "sky" && (
-          <CloudLayerEditor
-            mode={settings.cloudMode}
-            layers={settings.cloudLayers}
-            resolved={resolvedCloudSystem}
-            activeSliderId={activeSliderId}
-            onSliderDragStart={setActiveSliderId}
-            onModeChange={onCloudMode}
-            onLayerChange={onCloudLayerChange}
-          />
-        )}
-      </div>
-    </div>
+    <Panel
+      title="Adjust"
+      className={`adjust-panel${dragging ? " dragging" : ""}`}
+      onClose={onClose}
+      actions={
+        <button type="button" className="text-button" onClick={onResetLook}>
+          Reset look
+        </button>
+      }
+      toolbar={tabBar}
+      section={tabId}
+    >
+      {tabId === "water" ? (
+        <WaterEditor settings={settings} model={waterModel} playing={playing}
+          onChange={onWaterChange} activeSliderId={activeSliderId} onSliderDragStart={setActiveSliderId}>
+          {sliders}
+        </WaterEditor>
+      ) : sliders}
+      {tabId === "sky" && (
+        <CloudLayerEditor
+          mode={settings.cloudMode}
+          layers={settings.cloudLayers}
+          resolved={resolvedCloudSystem}
+          activeSliderId={activeSliderId}
+          onSliderDragStart={setActiveSliderId}
+          onModeChange={onCloudMode}
+          onLayerChange={onCloudLayerChange}
+        />
+      )}
+    </Panel>
   );
 });

@@ -139,6 +139,13 @@ export const ShareIcon = () => (
   </Icon>
 );
 
+export const LinkIcon = () => (
+  <Icon>
+    <path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1" />
+    <path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1" />
+  </Icon>
+);
+
 export const InfoIcon = () => (
   <Icon width={14} height={14} strokeWidth={1.8}>
     <circle cx="12" cy="12" r="9.5" />

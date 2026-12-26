@@ -8,6 +8,7 @@ import {
 } from "../engine/qualityTier";
 import { BACKEND_OPTIONS, type BackendChoice } from "../engine/rendererChoice";
 import { ChevronIcon } from "./icons";
+import { Panel } from "./Panel";
 
 export interface QualityMenuProps {
   readonly open: boolean;
@@ -71,15 +72,14 @@ export const QualityMenu = memo(function QualityMenu(props: QualityMenuProps) {
         </span>
       </button>
       {open && (
-        <div className="popover quality-popover" aria-label="Preview quality">
-          <h3 className="quality-title">Preview quality</h3>
+        <Panel title="Preview quality" className="quality-popover" onClose={onToggle}>
           <p className="picker-note">
             Changes preview speed and detail only. Same place, light, weather and composition.
           </p>
           <ChoiceRow label="Preview quality tier" options={PREVIEW_TIER_OPTIONS} value={choice} onSelect={onSelect} />
           {backendChoice && (
             <>
-              <h3 className="quality-title quality-subtitle">Renderer</h3>
+              <h3 className="quality-title">Renderer</h3>
               <p className="picker-note">Starts the view again.</p>
               <ChoiceRow label="Renderer" options={BACKEND_OPTIONS} value={backendChoice} onSelect={onSelectBackend} />
             </>
@@ -108,7 +108,7 @@ export const QualityMenu = memo(function QualityMenu(props: QualityMenuProps) {
               {quality.notice}
             </p>
           )}
-        </div>
+        </Panel>
       )}
     </div>
   );

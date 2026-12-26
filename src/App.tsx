@@ -38,13 +38,14 @@ import {
 import { seasonDeclination } from "./engine/waterModel";
 import type { WaterChange } from "./ui/WaterEditor";
 import { CoordinateField } from "./ui/CoordinateField";
-import { CloseIcon, DiceIcon, SlidersIcon } from "./ui/icons";
+import { ExportStatus } from "./ui/ExportStatus";
+import { DiceIcon, SlidersIcon } from "./ui/icons";
 import { LiveStartCard } from "./ui/LiveStartCard";
+import { Notice } from "./ui/Notice";
 import { PresetPicker } from "./ui/PresetPicker";
 import { ScenePoster } from "./ui/ScenePoster";
 import { StartUpStatus } from "./ui/StartUpStatus";
 import { TopBar } from "./ui/TopBar";
-import { VrNotice } from "./ui/VrNotice";
 import "./index.css";
 
 const AdjustPanel = lazy(() => import("./ui/AdjustPanel").then((m) => ({ default: m.AdjustPanel })));
@@ -56,6 +57,10 @@ type Panel = "landscape" | "lighting" | "adjust" | "export" | "gallery" | "quali
 const LANDSCAPE_OPTIONS = LANDSCAPE_IDS.map((id) => ({ id, name: LANDSCAPES[id].name, caption: LANDSCAPES[id].caption }));
 const LIGHTING_OPTIONS = LIGHTING_IDS.map((id) => ({ id, name: LIGHTING[id].name }));
 const ORBITAL_ALTITUDE_KM = 28;
+/** Panels to pick one thing from. A tap on the landscape closes them; the others stay, to frame the view with them. */
+const MENU_PANELS: ReadonlySet<Panel> = new Set<Panel>(["landscape", "lighting", "gallery", "quality"]);
+const SAVED_NOTICE_MS = 8000;
+const HIDDEN_HINT_MS = 4000;
 
 /** A shared link or a reload keeps its view; a first visit opens the first gallery item. */
 function readOpeningView(hash: string): ViewState {
@@ -71,10 +76,7 @@ function toggleFullscreen(): void {
 
 /** Crop guide: the largest rectangle of the export aspect that fits the view. */
 function CropFrame({ aspect }: { aspect: number }) {
-  const viewAspect = innerWidth / innerHeight;
-  const width = aspect >= viewAspect ? 100 : (aspect / viewAspect) * 100;
-  const height = aspect >= viewAspect ? (viewAspect / aspect) * 100 : 100;
-  return <div className="crop-frame" style={{ width: `${width}%`, height: `${height}%` }} />;
+  return <div className="crop-frame" style={{ aspectRatio: aspect, width: `min(100%, ${aspect * 100}dvh)` }} />;
 }
 
 /** Isolated progress indicator so refinement samples never re-render the main App tree. */
@@ -106,6 +108,7 @@ export function App() {
   const [mode, setMode] = useState<InteractionMode>("look");
   const [panel, setPanel] = useState<Panel>(null);
   const [hidden, setHidden] = useState(false);
+  const [hasHiddenHint, setHasHiddenHint] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const [isLive, setIsLive] = useState(() => !isHeadsetBrowser() || isPrerenderPage());
@@ -163,7 +166,8 @@ export function App() {
   });
   const savedView = useSavedView(controller);
   const drawBirds = useBirds(controller, birdsRef);
-  const exporter = useWallpaperExport(controller, { decorate: drawBirds, overlay: birdsRef });
+  const closePanel = useCallback(() => setPanel(null), []);
+  const exporter = useWallpaperExport(controller, { decorate: drawBirds, overlay: birdsRef, onSaved: closePanel });
   const sharer = useShare(controller, { decorate: drawBirds });
 
   useEffect(() => controller?.setSettings(settings), [controller, settings]);
@@ -299,7 +303,7 @@ export function App() {
   const toggleLandscape = useCallback(() => togglePanel("landscape"), [togglePanel]);
   const toggleLighting = useCallback(() => togglePanel("lighting"), [togglePanel]);
   const toggleAdjust = useCallback(() => togglePanel("adjust"), [togglePanel]);
-  const closePanel = useCallback(() => setPanel(null), []);
+  const closeMenu = useCallback(() => setPanel((current) => (MENU_PANELS.has(current) ? null : current)), []);
   const selectPreviewTier = useCallback(
     (choice: PreviewTierChoice) => {
       setDismissedNotice(null);
@@ -334,7 +338,11 @@ export function App() {
       return { ...current, waterModel: { ...model, [layer]: { ...model[layer], type } } };
     });
   }, []);
-  const hideUi = useCallback(() => setHidden(true), []);
+  const hideUi = useCallback(() => {
+    setHidden(true);
+    setHasHiddenHint(true);
+  }, []);
+  const dismissHiddenHint = useCallback(() => setHasHiddenHint(false), []);
 
   const sharerRef = useRef(sharer);
   sharerRef.current = sharer;
@@ -412,7 +420,7 @@ export function App() {
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
     Space: togglePlaying,
-    KeyH: () => setHidden((value) => !value),
+    KeyH: () => (hidden ? setHidden(false) : hideUi()),
     KeyF: toggleFullscreen,
     KeyP: openExport,
     KeyR: resetView,
@@ -520,19 +528,28 @@ export function App() {
   const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, isLive, refinementStore });
   const isStartingUp = isLive && !error && (!controller || startUp !== null);
   const isWaitingForView = isStartingUp && !startUp?.hasDraft;
+  const isExporting = exporter.job !== null;
+  const isExportPanelOpen = panel === "export" && !isExporting && !exporter.error;
   const visibleTierNotice = quality?.notice && quality.notice !== dismissedNotice ? quality.notice : null;
 
   return (
     <main
-      className={`app${hidden ? " ui-hidden" : ""}`}
+      className={`app${hidden || isExporting ? " ui-hidden" : ""}`}
       data-refined={mainRefined}
       data-baking={baking}
       data-tier={quality?.activeTier ?? "auto"}
       data-headset={isHeadsetBrowser()}
       data-poster={poster.isShown}
+      data-panel={panel ?? undefined}
     >
       {fatalWebGlError && <img className="poster-fallback" src={currentPosterUrl ?? presetPreviewUrl(settings)} alt="Landscape still preview" />}
-      <canvas key={canvasKey} ref={canvasRef} className="viewport" onDoubleClick={() => hidden && setHidden(false)} />
+      <canvas
+        key={canvasKey}
+        ref={canvasRef}
+        className="viewport"
+        onPointerDown={closeMenu}
+        onDoubleClick={() => hidden && setHidden(false)}
+      />
       <ScenePoster {...poster} />
       <canvas ref={birdsRef} className="birds" aria-hidden="true" />
       {baking && !error && !isWaitingForView ? (
@@ -549,21 +566,23 @@ export function App() {
           {error}
         </div>
       )}
-      {visibleTierNotice && !error && !hidden && (
-        <div className="glass tier-notice" role="status">
-          <span>{visibleTierNotice}</span>
-          <button
-            type="button"
-            className="icon-button small"
-            aria-label="Dismiss notice"
-            onClick={() => setDismissedNotice(visibleTierNotice)}
-          >
-            <CloseIcon />
-          </button>
-        </div>
-      )}
-      {vrMessage && <VrNotice message={vrMessage} onDismiss={dismissVrMessage} />}
-      {(panel === "export" || exporter.job) && <CropFrame aspect={exportAspect} />}
+      {(panel === "export" || isExporting) && <CropFrame aspect={exportAspect} />}
+      <div className="notices">
+        {visibleTierNotice && !error && !hidden && (
+          <Notice message={visibleTierNotice} onDismiss={() => setDismissedNotice(visibleTierNotice)} />
+        )}
+        {vrMessage && <Notice message={vrMessage} onDismiss={dismissVrMessage} />}
+        {exporter.savedNotice && (
+          <Notice
+            message={exporter.savedNotice.message}
+            onDismiss={exporter.clearSavedNotice}
+            timeoutMs={exporter.savedNotice.isReduced ? undefined : SAVED_NOTICE_MS}
+          />
+        )}
+        {hidden && hasHiddenHint && (
+          <Notice message="Controls hidden. Double-tap the landscape or press H to show them." onDismiss={dismissHiddenHint} timeoutMs={HIDDEN_HINT_MS} />
+        )}
+      </div>
 
       <div className="chrome">
         <TopBar
@@ -604,7 +623,7 @@ export function App() {
 
         <footer className="dock-area">
           <Suspense fallback={null}>
-            {panel === "export" && (
+            {isExportPanelOpen && (
               <ExportPanel
                 resolutions={exporter.resolutions}
                 resolution={exporter.resolution}
@@ -612,7 +631,6 @@ export function App() {
                 quality={exporter.quality}
                 onResolution={exporter.setResolution}
                 onQuality={exporter.setQuality}
-                notice={exporter.notice}
                 support={exporter.support}
                 onSave={() => void exporter.save()}
                 onSaveScreenView={() => void exporter.saveScreenView()}
@@ -696,38 +714,14 @@ export function App() {
         </footer>
       </div>
 
-      {exporter.job && (
-        <div className="export-overlay">
-          <div className="glass export-card">
-            <span>Rendering {exporter.job.label}</span>
-            <div className="progress">
-              <div style={{ transform: `scaleX(${exporter.job.progress})` }} />
-            </div>
-            <div className="export-meta">
-              <span>{Math.round(exporter.job.progress * 100)}%</span>
-              <button type="button" className="text-button" onClick={exporter.job.cancel}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ExportStatus
+        job={exporter.job}
+        error={exporter.error}
+        onDismissError={exporter.clearError}
+        onSaveScreenView={() => void exporter.saveScreenView()}
+      />
       <Suspense fallback={null}>{sharer.state && <ShareDialog state={sharer.state} quest={sharer.quest} onClose={sharer.close} />}</Suspense>
-      {exporter.error && (
-        <div className="export-overlay" onClick={exporter.clearError}>
-          <div className="glass export-card error" onClick={(event) => event.stopPropagation()}>
-            <p>{exporter.error}</p>
-            <div className="export-meta">
-              <button type="button" className="text-button" onClick={() => void exporter.saveScreenView()}>
-                Save the view on screen instead
-              </button>
-              <button type="button" className="text-button" onClick={exporter.clearError}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+
     </main>
   );
 }

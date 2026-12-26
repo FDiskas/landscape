@@ -1,6 +1,7 @@
 import type { QualityOption, ResolutionOption } from "../app/exportImage";
 import type { StillSupport } from "../app/viewport";
-import { CloseIcon, DownloadIcon } from "./icons";
+import { DownloadIcon } from "./icons";
+import { Panel } from "./Panel";
 
 export interface ExportPanelProps {
   readonly resolutions: readonly ResolutionOption[];
@@ -9,7 +10,6 @@ export interface ExportPanelProps {
   readonly quality: QualityOption;
   readonly onResolution: (option: ResolutionOption) => void;
   readonly onQuality: (option: QualityOption) => void;
-  readonly notice: string | null;
   readonly support: StillSupport | null;
   readonly onSave: () => void;
   readonly onSaveScreenView: () => void;
@@ -19,17 +19,29 @@ export interface ExportPanelProps {
 }
 
 export function ExportPanel(props: ExportPanelProps) {
-  const { resolutions, resolution, qualities, quality, onResolution, onQuality, notice, support, onSave, onSaveScreenView, onClose, readout } = props;
+  const { resolutions, resolution, qualities, quality, onResolution, onQuality, support, onSave, onSaveScreenView, onClose, readout } = props;
   const unavailable = support?.available === false ? support.reason : null;
   const precisionNotice = support?.available ? support.precisionNotice : null;
-  return (
-    <div className="popover panel export-panel">
-      <header className="panel-head">
-        <h2>Save wallpaper</h2>
-        <button type="button" className="icon-button small" onClick={onClose} aria-label="Close">
-          <CloseIcon />
+  const footer = (
+    <>
+      {unavailable && (
+        <p className="hint" role="alert">
+          {unavailable}
+        </p>
+      )}
+      <button type="button" className="primary-button" onClick={onSave} disabled={unavailable !== null}>
+        <DownloadIcon />
+        Render and save JPG
+      </button>
+      {unavailable && (
+        <button type="button" className="text-button" onClick={onSaveScreenView}>
+          Save the view on screen instead
         </button>
-      </header>
+      )}
+    </>
+  );
+  return (
+    <Panel title="Save wallpaper" className="export-panel" onClose={onClose} footer={footer}>
       <div className="resolution-list" role="radiogroup" aria-label="Resolution">
         {resolutions.map((option) => (
           <button
@@ -68,26 +80,7 @@ export function ExportPanel(props: ExportPanelProps) {
           {precisionNotice}
         </p>
       )}
-      {notice && (
-        <p className="hint" role="status">
-          {notice}
-        </p>
-      )}
-      {unavailable && (
-        <p className="hint" role="alert">
-          {unavailable}
-        </p>
-      )}
-      <button type="button" className="primary-button" onClick={onSave} disabled={unavailable !== null}>
-        <DownloadIcon />
-        Render and save JPG
-      </button>
-      {unavailable && (
-        <button type="button" className="text-button" onClick={onSaveScreenView}>
-          Save the view on screen instead
-        </button>
-      )}
       {readout && <pre className="debug-readout">{readout}</pre>}
-    </div>
+    </Panel>
   );
 }

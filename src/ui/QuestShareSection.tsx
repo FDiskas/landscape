@@ -1,5 +1,6 @@
 import type { QuestShare } from "../app/useQuestShare";
 import { HeadsetIcon } from "./icons";
+import { TaskProgress } from "./TaskProgress";
 
 /** The part of the share dialog that sends the scene to a Meta Quest. */
 export function QuestShareSection({ state, send, cancel }: QuestShare) {
@@ -14,35 +15,25 @@ export function QuestShareSection({ state, send, cancel }: QuestShare) {
     case "preparing":
       return (
         <div className="quest-share">
-          <span>Preparing the scene for VR… Keep this tab open.</span>
-          <div className="progress unmeasured" role="progressbar" aria-label="Preparing the scene for VR">
-            <div />
-          </div>
-          <div className="export-meta">
-            <span />
-            <button type="button" className="text-button" onClick={cancel}>
-              Cancel
-            </button>
-          </div>
+          <TaskProgress label="Preparing the scene for VR… Keep this tab open." progress={null} onCancel={cancel} />
         </div>
       );
     case "baking":
       return (
         <div className="quest-share">
-          <span>{state.progress < 1 ? "Tracing" : "Packing"} the VR picture. Keep this tab open.</span>
-          <div className="progress">
-            <div style={{ transform: `scaleX(${state.progress})` }} />
-          </div>
-          <div className="export-meta">
-            <span>{Math.round(state.progress * 100)}%</span>
-            <button type="button" className="text-button" onClick={cancel}>
-              Cancel
-            </button>
-          </div>
+          <TaskProgress
+            label={`${state.progress < 1 ? "Tracing" : "Packing"} the VR picture. Keep this tab open.`}
+            progress={state.progress}
+            onCancel={cancel}
+          />
         </div>
       );
     case "uploading":
-      return <div className="quest-share">Uploading the VR picture…</div>;
+      return (
+        <div className="quest-share">
+          <TaskProgress label="Uploading the VR picture…" progress={null} onCancel={cancel} />
+        </div>
+      );
     case "ready":
       return (
         <div className="quest-share">

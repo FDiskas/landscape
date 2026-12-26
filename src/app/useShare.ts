@@ -12,6 +12,16 @@ export type ShareState =
   | { readonly status: "done"; readonly scene: SharedScene }
   | { readonly status: "error"; readonly message: string };
 
+/** A page without https has no clipboard, and some phones refuse one so long after the tap. */
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Renders a link preview of the current view, uploads it and returns a short link. */
 export function useShare(controller: ViewportController | null, { decorate }: WallpaperView) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -36,11 +46,11 @@ export function useShare(controller: ViewportController | null, { decorate }: Wa
       form.set("state", writeViewState(snapshot));
       form.set("image", blob, "preview.jpg");
       const response = await fetch("/api/share", { method: "POST", body: form, signal: abort.signal });
-      const body = (await response.json().catch(() => ({}))) as Partial<Omit<SharedScene, "view">> & { error?: string };
+      const body = (await response.json().catch(() => ({}))) as Partial<Omit<SharedScene, "view" | "isCopied">> & { error?: string };
       const { id, url, hasVrPicture = false } = body;
       if (!response.ok || !id || !url) throw new Error(body.error ?? `Sharing failed (${response.status}).`);
-      void navigator.clipboard?.writeText(url).catch(() => undefined);
-      setState({ status: "done", scene: { id, url, hasVrPicture, view: snapshot } });
+      const isCopied = await copyToClipboard(url);
+      setState({ status: "done", scene: { id, url, hasVrPicture, view: snapshot, isCopied } });
     } catch (problem) {
       if (abort.signal.aborted) setState(null);
       else setState({ status: "error", message: problem instanceof Error ? problem.message : String(problem) });
