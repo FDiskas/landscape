@@ -252,81 +252,83 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   gravel=mix(gravel,stones*SCREE_PALE*streaks,talus);
 
   vec3 albedo=mix(rock,gravel,scree);
-  float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
-  Sward sward=swardField(xz,fp,drainage,broad);
-  sward.green=sat(sward.green+hill.lush);
-  FieldParcel parcel=sampleFieldParcel(xz,ground,nBase.y,drainage,fp);
-  vec4 landSurf=lowlandLandCover(parcel,sward,xz,fp,ground,drainage,convex,woods,alpine,broad,fine);
-  vec3 grass=landSurf.rgb;
-  float floodplain=isOcean*(1.-smoothstep(.008,.045,rel))*humid;
-  if(floodplain>.01){
-    vec4 marsh=detailNoise(xz+.031*(fine.bg-.49),.17,.23,fp);
-    float tussock=smoothstep(.31,.67,marsh.g*.55+fine.g*.29+broad.a*.16);
-    vec3 sedge=mix(vec3(.055,.078,.018),vec3(.15,.168,.044),tussock);
-    grass=mix(grass,sedge*(.47+1.18*marsh.a),.79*floodplain);
-  }
-  // Blend earthy soil and tufted moss around the foot of geological boulders so they sit embedded in the ground.
-  if(boulderCollar>.01){
-    grass=mix(grass,mix(SOIL,vec3(.052,.064,.034),fine.g*.5),boulderCollar*.82);
-  }
-  ao*=mix(1.,(.65+.35*sward.density)*(1.+hill.cavity*.55),grassCover);
   // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
   if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
-  float swardShade=1.;
-  // Close up, the sward is a layer of blades over dark soil; under trees the same slice march renders
-  // patchy shade-tolerant forest understory (fern fronds and bilberry tufts) over needle duff, with zero new march loops.
   float understorey=sat(woods*1.6);
-  vec3 floorCol=understorey>0.?forestFloor(xz,fp,fine,woods):grass;
-  float closeRange=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover);
-  float filteredLight=smoothstep(.15,.42,understorey)*(1.-smoothstep(.74,1.04,woods));
-  float fernPatch=closeRange>0.&&understorey>.15?smoothstep(.42,.70,detailNoise(xz,.016,.41,fp).g)*filteredLight:0.;
-  float bilberryPatch=closeRange>0.&&understorey>.15?smoothstep(.46,.74,detailNoise(xz,.009,.63,fp).b)*smoothstep(.18,.48,understorey)*(1.-smoothstep(.88,1.12,woods)):0.;
-  float understoryCover=sat(max(fernPatch*.95,bilberryPatch*.75));
-  float turfBladeView=closeRange*landSurf.a*(1.-FLOOR_BLADE_LOSS*understorey);
-  float understoryView=closeRange*understoryCover;
-  float bladeView=max(turfBladeView,understoryView);
-  float understoryShare=bladeView>0.?sat(understoryView/(bladeView+1e-4)):0.;
-  float slant=max(dot(-rd,nBase),0.);
-  float meanShade=mix(.92,.76,slant);
-  grass=mix(grass,floorCol,understorey*.9);
-  if(bladeView>0.){
-    float frondHeight=mix(.00042,.00095,fernPatch);
-    float layerHeight=mix(swardHeight(xz,ground,drainage,sward),frondHeight,understoryShare);
-    float layerDensity=mix(sward.density,mix(.68,.94,understoryCover),understoryShare);
-    vec3 blade=grassBlades(p,rd,nBase,layerHeight,layerDensity);
-    float hit=step(.001,blade.x);
-    vec3 straw=vec3(.17,.14,.075);
-    // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
-    // more toward the tips of dry clumps.
-    vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z)*(.55+.9*sward.lit);
-    // Harmonize close-up blade tint with the field parcel (wheat, hay, young crop, pasture) so blades match at handoff.
-    vec3 fieldTint=landSurf.rgb/max(swardAlbedo(sward,alpine,fine,broad),vec3(.02));
-    struck*=clamp(fieldTint,vec3(.55),vec3(1.65));
-    float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
-    struck=mix(struck,straw*(.7+.6*blade.z),dead);
-    if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground,drainage,woods)*.28)struck=petalField(xz,0.,fine);
-    // Shade-tolerant fern fronds and bilberry leaves in filtered woodland light.
-    vec3 fernCol=mix(vec3(.034,.068,.020),vec3(.062,.094,.026),blade.y)*(.72+.56*blade.z);
-    vec3 bilberryCol=mix(vec3(.024,.046,.017),vec3(.042,.064,.022),blade.z);
-    vec3 understoryLeaf=mix(bilberryCol,fernCol,smoothstep(.15,.65,fernPatch));
-    struck=mix(struck,understoryLeaf,understoryShare);
-    vec3 baseDirt=mix(SOIL,floorCol,understorey);
-    vec3 bladeColor=mix(baseDirt,struck,hit);
-    float bladeShade=mix(.54,mix(.48,1.,pow(blade.x,1.4)),hit);
-    grass=mix(grass,bladeColor,bladeView);
-    swardShade=mix(meanShade,bladeShade,bladeView);
-    // Blades face every way, so each catches the sun differently.
-    float facing=blade.z*TAU*5.;
-    vec3 bladeNormal=normalize(nBase*.6+vec3(cos(facing),0.,sin(facing)));
-    n=normalize(mix(n,bladeNormal,bladeView*hit*grassCover));
-  }else{
-    swardShade=meanShade;
+  float swardShade=1.;
+  if(grassCover>0.){
+    float alpine=smoothstep(treeLine-.05,treeLine+.3,ground);
+    Sward sward=swardField(xz,fp,drainage,broad);
+    sward.green=sat(sward.green+hill.lush);
+    FieldParcel parcel=sampleFieldParcel(xz,ground,nBase.y,drainage,fp);
+    vec4 landSurf=lowlandLandCover(parcel,sward,xz,fp,ground,drainage,convex,woods,alpine,broad,fine);
+    vec3 grass=landSurf.rgb;
+    float floodplain=isOcean*(1.-smoothstep(.008,.045,rel))*humid;
+    if(floodplain>.01){
+      vec4 marsh=detailNoise(xz+.031*(fine.bg-.49),.17,.23,fp);
+      float tussock=smoothstep(.31,.67,marsh.g*.55+fine.g*.29+broad.a*.16);
+      vec3 sedge=mix(vec3(.055,.078,.018),vec3(.15,.168,.044),tussock);
+      grass=mix(grass,sedge*(.47+1.18*marsh.a),.79*floodplain);
+    }
+    // Blend earthy soil and tufted moss around the foot of geological boulders so they sit embedded in the ground.
+    if(boulderCollar>.01){
+      grass=mix(grass,mix(SOIL,vec3(.052,.064,.034),fine.g*.5),boulderCollar*.82);
+    }
+    ao*=mix(1.,(.65+.35*sward.density)*(1.+hill.cavity*.55),grassCover);
+    // Close up, the sward is a layer of blades over dark soil; under trees the same slice march renders
+    // patchy shade-tolerant forest understory (fern fronds and bilberry tufts) over needle duff, with zero new march loops.
+    vec3 floorCol=understorey>0.?forestFloor(xz,fp,fine,woods):grass;
+    float closeRange=near*(1.-smoothstep(GRASS_NEAR*.5,GRASS_NEAR,footprintDistance))*step(.05,grassCover);
+    float filteredLight=smoothstep(.15,.42,understorey)*(1.-smoothstep(.74,1.04,woods));
+    float fernPatch=closeRange>0.&&understorey>.15?smoothstep(.42,.70,detailNoise(xz,.016,.41,fp).g)*filteredLight:0.;
+    float bilberryPatch=closeRange>0.&&understorey>.15?smoothstep(.46,.74,detailNoise(xz,.009,.63,fp).b)*smoothstep(.18,.48,understorey)*(1.-smoothstep(.88,1.12,woods)):0.;
+    float understoryCover=sat(max(fernPatch*.95,bilberryPatch*.75));
+    float turfBladeView=closeRange*landSurf.a*(1.-FLOOR_BLADE_LOSS*understorey);
+    float understoryView=closeRange*understoryCover;
+    float bladeView=max(turfBladeView,understoryView);
+    float understoryShare=bladeView>0.?sat(understoryView/(bladeView+1e-4)):0.;
+    float slant=max(dot(-rd,nBase),0.);
+    float meanShade=mix(.92,.76,slant);
+    grass=mix(grass,floorCol,understorey*.9);
+    if(bladeView>0.){
+      float frondHeight=mix(.00042,.00095,fernPatch);
+      float layerHeight=mix(swardHeight(xz,ground,drainage,sward),frondHeight,understoryShare);
+      float layerDensity=mix(sward.density,mix(.68,.94,understoryCover),understoryShare);
+      vec3 blade=grassBlades(p,rd,nBase,layerHeight,layerDensity);
+      float hit=step(.001,blade.x);
+      vec3 straw=vec3(.17,.14,.075);
+      // Each blade has its own shade, and each clump leans toward dry or lush; some blades are dead straw,
+      // more toward the tips of dry clumps.
+      vec3 struck=swardColour(sat(sward.green+(blade.y-.48)*1.5),alpine,blade.z)*(.55+.9*sward.lit);
+      // Harmonize close-up blade tint with the field parcel (wheat, hay, young crop, pasture) so blades match at handoff.
+      vec3 fieldTint=landSurf.rgb/max(swardAlbedo(sward,alpine,fine,broad),vec3(.02));
+      struck*=clamp(fieldTint,vec3(.55),vec3(1.65));
+      float dead=step(.86-.25*smoothstep(.5,.9,blade.y)*blade.x*(1.-sward.green*.5),blade.z);
+      struck=mix(struck,straw*(.7+.6*blade.z),dead);
+      if(blade.x>.55&&blade.z>1.-flowerDrift(xz,0.,broad,ground,drainage,woods)*.28)struck=petalField(xz,0.,fine);
+      // Shade-tolerant fern fronds and bilberry leaves in filtered woodland light.
+      vec3 fernCol=mix(vec3(.034,.068,.020),vec3(.062,.094,.026),blade.y)*(.72+.56*blade.z);
+      vec3 bilberryCol=mix(vec3(.024,.046,.017),vec3(.042,.064,.022),blade.z);
+      vec3 understoryLeaf=mix(bilberryCol,fernCol,smoothstep(.15,.65,fernPatch));
+      struck=mix(struck,understoryLeaf,understoryShare);
+      vec3 baseDirt=mix(SOIL,floorCol,understorey);
+      vec3 bladeColor=mix(baseDirt,struck,hit);
+      float bladeShade=mix(.54,mix(.48,1.,pow(blade.x,1.4)),hit);
+      grass=mix(grass,bladeColor,bladeView);
+      swardShade=mix(meanShade,bladeShade,bladeView);
+      // Blades face every way, so each catches the sun differently.
+      float facing=blade.z*TAU*5.;
+      vec3 bladeNormal=normalize(nBase*.6+vec3(cos(facing),0.,sin(facing)));
+      n=normalize(mix(n,bladeNormal,bladeView*hit*grassCover));
+    }else{
+      swardShade=meanShade;
+    }
+    // Shrubs too far to model feather forest edges and hedgerows into scrub instead of a hard dark strip.
+    float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.68:0.;
+    vec3 scrubCol=mix(vec3(.042,.060,.028),vec3(.066,.076,.036),fine.g);
+    grass=mix(grass,scrubCol,scrub);
+    albedo=mix(albedo,grass,grassCover);
   }
-  // Shrubs too far to model feather forest edges and hedgerows into scrub instead of a hard dark strip.
-  float scrub=detailed?shrubDensity(xz,ground,baked.y,woods)*shrubsAsTint(length(xz-eye.xz))*.68:0.;
-  vec3 scrubCol=mix(vec3(.042,.060,.028),vec3(.066,.076,.036),fine.g);
-  grass=mix(grass,scrubCol,scrub);
-  albedo=mix(albedo,grass,grassCover);
   // Wetlands, riparian oases and coastal mangroves stay richer and damper near water level.
   if(wetland>.05){
     float lowWet=(1.-smoothstep(.005,.09,max(rel,0.)))*smoothstep(.75,.95,nBase.y)*wetland;

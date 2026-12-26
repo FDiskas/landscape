@@ -6,6 +6,8 @@ import {
   PIXEL_RAY,
   REFLECTION_SPREAD,
   REFLECTION_WEIGHTS,
+  SAMPLE_AVERAGE,
+  SAMPLE_STATISTICS,
   SPRAY_LIGHT,
   SUN_GLARE,
 } from "./framePieces";
@@ -203,7 +205,7 @@ ${SPRAY_LIGHT}    color=mix(color,lit,opacity);
   open*=leaves.transmittance;
 #endif
   vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
-  color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
+  if(mist.a<1.)color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
   ray.weight*=mist.a;
 #ifdef VIEW_DISTANCE
   if(!secondary)viewEffects*=mist.a;
@@ -227,7 +229,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     if(bounceIndex>0)break;
     local.a=lit.a;
     float traced=reflectionTraced(ray);
-    if(traced<1.)local.rgb+=ray.weight*(1.-traced)*untracedReflection(ray.direction);
+    if(traced!=1.)local.rgb+=ray.weight*(1.-traced)*untracedReflection(ray.direction);
     ray.weight*=traced;
     if(max(ray.weight.r,max(ray.weight.g,ray.weight.b))<.001)break;
     origin=ro+rd*t+vec3(0.,max(.00008,pixelAngle*t*.28),0.);
@@ -251,26 +253,7 @@ uniform bool adaptive;
 layout(location=1) out vec4 effects;
 #endif
 #ifdef SAMPLE_STATS
-// Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
-// A still picture for VR has single samples, and keeps its effects (x, y and w) in their place.
-uniform sampler2D statsTex;
-layout(location=1) out vec4 stats;
-const float ADAPTIVE_SAMPLES=12.;
-/** Error of the average, as a share of its brightness, that no longer shows. */
-const float SETTLED_ERROR=.006;
-
-/** Whether the average here and close by is already within the error nobody sees. */
-bool isSettled(ivec2 pixel){
-  float sum=0.,peak=0.;
-  ivec2 limit=textureSize(statsTex,0)-1;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-    vec4 near=texelFetch(statsTex,clamp(pixel+2*ivec2(x,y),ivec2(0),limit),0);
-    float variance=near.x/max(near.y,1.);
-    sum+=variance;
-    peak=max(peak,variance);
-  }
-  return sum/9.<SETTLED_ERROR*SETTLED_ERROR&&peak<9.*SETTLED_ERROR*SETTLED_ERROR;
-}
+${SAMPLE_STATISTICS}layout(location=1) out vec4 stats;
 #else
 uniform sampler2D refinementTex;
 #endif
@@ -279,7 +262,7 @@ void main(){
   ivec2 pixel=ivec2(tileOrigin)+localPixel;
 #ifdef SAMPLE_STATS
   vec4 known=blend>0.?texelFetch(statsTex,localPixel,0):vec4(0);
-  if(adaptive&&known.y>=ADAPTIVE_SAMPLES&&isSettled(localPixel)){
+  if(adaptive&&known.y>=ADAPTIVE_SAMPLES&&isAverageSettled(localPixel)){
     frag=texelFetch(history,localPixel,0);
     stats=known;
     return;
@@ -302,12 +285,7 @@ ${PIXEL_RAY}  vec4 result=renderView(eye,rd,jitter);
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
 #ifdef SAMPLE_STATS
-  float count=known.y;
-  vec4 average=mix(result,previous,count/(count+1.));
-  vec4 deviation=(result-previous)/(vec4(.08,.08,.08,1.)+average);
-  float surprise=max(max(abs(deviation.r),abs(deviation.g)),max(abs(deviation.b),abs(deviation.a)));
-  float spread=(known.x+surprise*surprise/(count+1.))*count/(count+1.);
-  stats=stillPicture?vec4(viewEffects.xy,viewDistance,viewEffects.z):vec4(spread,count+1.,viewDistance,0.);
+${SAMPLE_AVERAGE}  stats=stillPicture?vec4(viewEffects.xy,viewDistance,viewEffects.z):vec4(spread,count+1.,viewDistance,0.);
 #else
   vec4 average=mix(result,previous,blend);
 #endif

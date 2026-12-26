@@ -7,6 +7,15 @@ const SAME_SHAPE: Readonly<Record<string, string>> = {
   pow: "pow", radians: "radians", round: "round", sign: "sign", sin: "sin", sqrt: "sqrt", step: "step",
   tan: "tan", tanh: "tanh", trunc: "trunc", normalize: "normalize", reflect: "reflect", cross: "cross",
 };
+/** Built-ins that store numbers in whole ones, or read them back: the WGSL twin and the type of the result. */
+const PACKING: Readonly<Record<string, { readonly twin: string; readonly type: string }>> = {
+  packHalf2x16: { twin: "pack2x16float", type: "uint" },
+  unpackHalf2x16: { twin: "unpack2x16float", type: "vec2" },
+  packSnorm2x16: { twin: "pack2x16snorm", type: "uint" },
+  unpackSnorm2x16: { twin: "unpack2x16snorm", type: "vec2" },
+  floatBitsToUint: { twin: "bitcast<u32>", type: "uint" },
+  uintBitsToFloat: { twin: "bitcast<f32>", type: "float" },
+};
 const SCALAR_RESULT = new Set(["dot", "length", "distance"]);
 const COMPARISONS: Readonly<Record<string, string>> = {
   lessThan: "<", lessThanEqual: "<=", greaterThan: ">", greaterThanEqual: ">=", equal: "==", notEqual: "!=",
@@ -46,6 +55,8 @@ function widest(args: readonly BuiltinArgument[]): string {
 export function translateBuiltin(name: string, args: readonly BuiltinArgument[]): BuiltinCall | null {
   const codes = args.map((argument) => argument.code);
   if (SCALAR_RESULT.has(name)) return { code: `${name}(${codes.join(", ")})`, type: componentType(args[0]!.type) };
+  const packing = PACKING[name];
+  if (packing) return { code: `${packing.twin}(${codes[0]})`, type: packing.type };
   const comparison = COMPARISONS[name];
   if (comparison) return { code: `(${codes.join(` ${comparison} `)})`, type: vectorOf("bool", componentCount(args[0]!.type)) };
   if (name === "any" || name === "all") return { code: `${name}(${codes[0]})`, type: "bool" };

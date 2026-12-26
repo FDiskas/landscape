@@ -534,7 +534,7 @@ export class FunctionEmitter {
       return { code: `${wgslType(type)}(textureDimensions(${texture.code}, ${level.code}))`, type, constant: false, cheap: true };
     }
     const at = this.emit(args[1]!);
-    const result = { type: "vec4", constant: false, cheap: false };
+    const result = { type: texture.type === "usampler2D" ? "uvec4" : "vec4", constant: false, cheap: false };
     if (name === "texelFetch") return { code: `textureLoad(${texture.code}, ${at.code}, ${level.code})`, ...result };
     const sampler = this.referenceSampler(args[0]!);
     if (texture.type !== "sampler2DArray") {

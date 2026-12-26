@@ -45,7 +45,8 @@ export type Statement =
     }
   | { readonly kind: "return"; readonly value?: Expression }
   | { readonly kind: "break" }
-  | { readonly kind: "continue" };
+  | { readonly kind: "continue" }
+  | { readonly kind: "discard" };
 
 export interface Parameter {
   readonly name: string;

@@ -5,6 +5,8 @@ import {
   PIXEL_RAY,
   REFLECTION_SPREAD,
   REFLECTION_WEIGHTS,
+  SAMPLE_AVERAGE,
+  SAMPLE_STATISTICS,
   SPRAY_LIGHT,
   SUN_GLARE,
 } from "./framePieces";
@@ -14,18 +16,20 @@ import {
  * baked land, the light of ground and of water there, the planet beyond, the air with its clouds, and the ray that a
  * surface mirrors. All but the last run again for that ray, before the picture puts the results together.
  */
-export type SplitPass = "hit" | "ground" | "water" | "globe" | "air" | "mirror" | "picture";
+export const SPLIT_PASSES = ["hit", "ground", "water", "globe", "air", "mirror", "picture"] as const;
+export type SplitPass = (typeof SPLIT_PASSES)[number];
 
 /**
  * What the passes hand to each other per pixel, packed into whole numbers so that distances keep all their digits.
- * Each pass writes a single texture: for more than one, Direct3D compiles the shader again at the first draw and stops
- * the page meanwhile.
+ * For WebGL each pass writes a single texture: for more than one, Direct3D compiles the shader again at the first draw
+ * and stops the page meanwhile.
  */
 const PIXEL_STORE = /* glsl */ `
 precision highp usampler2D;
 uniform usampler2D hitTex, landTex, globeTex, airTex, mirrorTex, mirrorAirTex;
-uniform sampler2D refinementTex;
 uniform bool adaptive, isMirrorPass;
+// Where in the picture the lower left pixel of these textures lies: they may cover only the part being drawn.
+uniform vec2 layerOrigin;
 
 const float MOST_LIGHT=60000.;
 uvec2 packLight(vec4 v){v=min(v,vec4(MOST_LIGHT));return uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw));}
@@ -107,8 +111,15 @@ Mirror mirrorAt(ivec2 pixel){
 const float LEAST_MIRRORED=.001;
 bool isMirrored(vec3 weight){return max(weight.r,max(weight.g,weight.b))>=LEAST_MIRRORED;}
 
-/** Whether the average of this pixel has settled, so that this sample leaves it alone. */
+#ifdef SAMPLE_STATS
+${SAMPLE_STATISTICS}/** Whether the average of this pixel has settled, so that this sample leaves it alone. */
+bool isSettled(ivec2 pixel){
+  return adaptive&&blend>0.&&texelFetch(statsTex,pixel,0).y>=ADAPTIVE_SAMPLES&&isAverageSettled(pixel);
+}
+#else
+uniform sampler2D refinementTex;
 bool isSettled(ivec2 pixel){return adaptive&&texelFetch(refinementTex,pixel/${BLOCK_SIZE},0).r<.5;}
+#endif
 `;
 
 /** Finds the ray of this pass: the camera's, or the mirrored one. Leaves the pixel where there is none. */
@@ -116,7 +127,7 @@ const beginPass = (leave: string) => /* glsl */ `
   ivec2 localPixel=ivec2(gl_FragCoord.xy);
   ivec2 pixel=ivec2(tileOrigin)+localPixel;
   ${leave}
-  if(isSettled(localPixel))return;
+  if(isSettled(localPixel+ivec2(layerOrigin)))return;
 ${PIXEL_RAY}
   vec3 ro=eye;
   float cone=0.;
@@ -225,9 +236,16 @@ const AIR = /* glsl */ `
 layout(location=0) out uvec4 airOut;
 /** A far part of the planet has at most the air of this distance (km) in front of it. */
 const float MOST_AIR_KM=320.;
+#ifdef VIEW_DISTANCE
+/** What the ray shows, in the order of a pixel's statistics: shares of water and rain, distance (km), sunlit drops. */
+layout(location=1) out vec4 viewOut;
+#endif
 
 void main(){
-  ${beginPass("airOut=uvec4(0);")}
+  ${beginPass(`airOut=uvec4(0);
+#ifdef VIEW_DISTANCE
+  viewOut=vec4(0);
+#endif`)}
   uvec4 surface=texelFetch(globeTex,localPixel,0);
   vec4 spray=sprayAt(localPixel);
   float reached=uintBitsToFloat(surface.z);
@@ -247,12 +265,21 @@ void main(){
   bool fine=quality>=3&&waterDetail>.7;
   float stepScale=quality==0?2.4:quality==1?1.65:quality==2?1.15:fine?.75:1.3;
   float cloudSunSeen=1.;
+#ifdef VIEW_DISTANCE
+  if(secondary)stepScale*=REFLECTED_CLOUD_STRIDE;
+#endif
   vec4 cloud=evaluateAllClouds(ro,rd,tCloudEnd,air,jitter,stepScale,max(cone,pixelAngle),cloudSunSeen);
   bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudShellTop,maxHeight)+.4&&cloudShellBase>maxHeight+.15;
   if(aboveAllClouds&&cloud.a<=CLOUD_OPAQUE){
     airOut=uvec4(packLight(vec4(cloud.rgb,0.)),0u,0u);
+#ifdef VIEW_DISTANCE
+    viewOut=vec4(0.,0.,cloudDistance,0.);
+#endif
     return;
   }
+#ifdef VIEW_DISTANCE
+  float water=hitDistanceAt(localPixel)<0.?through.g*cloud.a:0.;
+#endif
   color=color*cloud.a+cloud.rgb;
   through*=cloud.a;
   if(open>0.&&!secondary)color+=solarDisc(rd,cloudSunSeen);
@@ -264,9 +291,13 @@ ${SUN_GLARE}
   open*=rain.a;
   float fogDepthKm;
   vec4 mist=traceFog(ro,rd,min(tEnd,MAX_DIST),air,fogDepthKm);
-  color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
+  if(mist.a<1.)color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
   through*=mist.a;
   airOut=uvec4(packLight(vec4(color,open*cloudSunSeen*mist.a)),packLight(vec4(through,0.)));
+#ifdef VIEW_DISTANCE
+  vec3 effects=vec3(water*rain.a,1.-rain.a,sunlitRain)*(1.-spray.a)*mist.a;
+  viewOut=vec4(effects.xy,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd,effects.z);
+#endif
 }
 `;
 
@@ -290,29 +321,44 @@ const PICTURE = /* glsl */ `
 /** The planet as its own shader has drawn it, for views between the land and space. */
 uniform sampler2D planetTex;
 layout(location=0) out vec4 frag;
+#ifdef SAMPLE_STATS
+uniform sampler2D viewTex;
+layout(location=1) out vec4 stats;
+#endif
 
-vec4 landView(ivec2 localPixel){
-  vec4 view=unpackLight(texelFetch(airTex,localPixel,0).xy);
-  Reflection ray=mirrorAt(localPixel).ray;
+vec4 landView(ivec2 layerPixel){
+  vec4 view=unpackLight(texelFetch(airTex,layerPixel,0).xy);
+  Reflection ray=mirrorAt(layerPixel).ray;
   if(!isMirrored(ray.weight))return view;
   float traced=reflectionTraced(ray);
   view.rgb+=ray.weight*(1.-traced)*untracedReflection(ray.direction);
-  view.rgb+=ray.weight*traced*unpackLight(texelFetch(mirrorAirTex,localPixel,0).xy).rgb;
+  view.rgb+=ray.weight*traced*unpackLight(texelFetch(mirrorAirTex,layerPixel,0).xy).rgb;
   return view;
 }
 
 void main(){
   ivec2 localPixel=ivec2(gl_FragCoord.xy);
+  ivec2 layerPixel=localPixel-ivec2(layerOrigin);
   vec4 previous=texelFetch(history,localPixel,0);
   if(isSettled(localPixel)){
     frag=previous;
+#ifdef SAMPLE_STATS
+    stats=texelFetch(statsTex,localPixel,0);
+#endif
     return;
   }
   float globeBlend=orbitalBlend();
-  vec4 result=globeBlend<1.?landView(localPixel):vec4(0);
-  if(globeBlend>0.)result=mix(result,texelFetch(planetTex,localPixel,0),globeBlend);
+  vec4 result=globeBlend<1.?landView(layerPixel):vec4(0);
+  if(globeBlend>0.)result=mix(result,texelFetch(planetTex,layerPixel,0),globeBlend);
   result.rgb=min(result.rgb,vec3(64.));
+#ifdef SAMPLE_STATS
+  vec4 known=blend>0.?texelFetch(statsTex,localPixel,0):vec4(0);
+${SAMPLE_AVERAGE}  frag=average;
+  vec4 view=texelFetch(viewTex,layerPixel,0)*vec2(1.-globeBlend,1).xxyx;
+  stats=stillPicture?view:vec4(spread,count+1.,view.z,0.);
+#else
   frag=mix(result,previous,blend);
+#endif
 }
 `;
 
@@ -332,6 +378,10 @@ export const splitFrame = (pass: SplitPass): string => /* glsl */ `
 ${LOCAL_CYLINDER_EXIT}
 /** Transmittance below which a pixel shows the clouds rather than what is behind them. */
 const float CLOUD_SHOWS=.6;
+#ifdef VIEW_DISTANCE
+/** Waves blur a reflected sky, so its clouds need fewer steps. */
+const float REFLECTED_CLOUD_STRIDE=2.2;
+#endif
 ${REFLECTION_WEIGHTS}
 ${PIXEL_NOISE}
 ${PIXEL_STORE}

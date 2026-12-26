@@ -25,9 +25,9 @@ function bindGroupLayout(device: GPUDevice, shader: TranslatedShader): GPUBindGr
   if (shader.uniforms.length > 0) {
     entries.push({ binding: 0, visibility, buffer: { hasDynamicOffset: true, minBindingSize: shader.uniformByteLength } });
   }
-  for (const { binding, samplerBinding, dimension } of shader.textures) {
+  for (const { binding, samplerBinding, dimension, isInteger } of shader.textures) {
     const isFiltered = samplerBinding !== undefined;
-    entries.push({ binding, visibility, texture: { sampleType: isFiltered ? "float" : "unfilterable-float", viewDimension: dimension } });
+    entries.push({ binding, visibility, texture: { sampleType: isInteger ? "uint" : isFiltered ? "float" : "unfilterable-float", viewDimension: dimension } });
     if (isFiltered) entries.push({ binding: samplerBinding, visibility, sampler: { type: "filtering" } });
   }
   return device.createBindGroupLayout({ entries });

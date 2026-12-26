@@ -30,6 +30,8 @@ export interface PassTarget {
   readonly depthSlice?: number;
   /** Draws only this part and keeps the rest. */
   readonly region?: Region;
+  /** Keeps what was drawn before wherever the shader discards a pixel. */
+  readonly drawsOver?: boolean;
 }
 
 function writeUniform(view: DataView, { name, type, offset, arraySize = 1 }: UniformField, value: number | readonly number[] | undefined): void {
@@ -81,6 +83,7 @@ export class FullscreenPass {
     if (this.gpu.isDisposed) return;
     this.pipeline = await this.gpu.compile(descriptor);
   }
+
   get isReady(): boolean {
     this.compiled ??= this.start();
     return this.pipeline !== null;
@@ -88,13 +91,13 @@ export class FullscreenPass {
 
   draw(encoder: GPUCommandEncoder, inputs: PassInputs, target: PassTarget): void {
     if (!this.pipeline || !this.compiled) throw new Error(`${this.source.label} is still compiling`);
-    const { region } = target;
+    const { region, drawsOver } = target;
     const pass = encoder.beginRenderPass({
       label: this.source.label,
       colorAttachments: target.views.map((view) => ({
         view,
         depthSlice: target.depthSlice,
-        loadOp: region ? "load" : "clear",
+        loadOp: region || drawsOver ? "load" : "clear",
         storeOp: "store",
       })),
     });

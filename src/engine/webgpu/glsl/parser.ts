@@ -13,7 +13,7 @@ import type {
 } from "./syntax";
 
 const BUILT_IN_TYPE =
-  /^(void|bool|int|uint|float|[biu]?vec[234]|mat[234]|sampler2D|sampler3D|samplerCube|sampler2DArray)$/;
+  /^(void|bool|int|uint|float|[biu]?vec[234]|mat[234]|u?sampler2D|sampler3D|samplerCube|sampler2DArray)$/;
 const PRECISION = new Set(["highp", "mediump", "lowp"]);
 const ASSIGNMENTS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
 /** Binary operators from the loosest to the tightest binding. */
@@ -175,7 +175,7 @@ class Parser {
       this.expect(";");
       return { kind: "return", value };
     }
-    for (const kind of ["break", "continue"] as const) {
+    for (const kind of ["break", "continue", "discard"] as const) {
       if (!this.accept(kind)) continue;
       this.expect(";");
       return { kind };

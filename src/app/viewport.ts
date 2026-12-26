@@ -1221,6 +1221,7 @@ export class ViewportController {
             this.renderer.accumulate(tileTarget, frame, {
               quality: QUALITY.final,
               waterDetail: 1,
+              adaptive: true,
               region: paddedRegion,
               fullResolution,
               tileOrigin,
@@ -1553,6 +1554,11 @@ export class ViewportController {
           this.listener.onQualityChange(this.quality.getSnapshot());
           this.resize();
           this.scheduleTick();
+          return;
+        }
+        if (this.renderer.backend === "webgpu") {
+          // No smaller preview is left, but a simpler renderer may still fit.
+          this.handleRecoverableContextLoss(problem);
           return;
         }
       }

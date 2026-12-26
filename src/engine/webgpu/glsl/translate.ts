@@ -6,6 +6,8 @@ import { isSampler, layoutUniforms, textureDimension, wgslType, type UniformDecl
 export interface TextureBinding {
   readonly name: string;
   readonly dimension: GPUTextureViewDimension;
+  /** Holds whole numbers, which a shader reads without a sampler. */
+  readonly isInteger: boolean;
   readonly binding: number;
   /** Binding of the sampler; absent when the shader only fetches texels. */
   readonly samplerBinding?: number;
@@ -149,7 +151,7 @@ class ShaderModule implements ModuleScope {
       if (!isSampler(type) || !reached.has(uniformKey(name))) continue;
       const binding = next++;
       const samplerBinding = reached.has(samplerReference(safeName(name))) ? next++ : undefined;
-      bindings.push({ name, dimension: textureDimension(type), binding, samplerBinding });
+      bindings.push({ name, dimension: textureDimension(type), isInteger: type === "usampler2D", binding, samplerBinding });
     }
     return bindings;
   }

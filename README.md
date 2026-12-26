@@ -13,11 +13,11 @@ bun dev        # http://localhost:3000
 
 Type check: `bunx tsc --noEmit -p .` · Production build: `bun run build`
 
-The page starts with WebGPU. It changes to WebGL 2 by itself when the browser has no WebGPU, the graphics device lacks a needed feature, a shader fails, or the device is lost twice. Both draw the same scenes from the same shader sources. WebGPU gives smoother and steadier pictures while the camera moves, and a more exact average when it rests. The quality menu names the one in use.
+The page starts with WebGPU and several small camera shaders. If a shader fails or the device is lost twice, it goes on with a single large camera shader. If that fails too, or when the browser has no WebGPU or the graphics device lacks a needed feature, it changes to WebGL 2 by itself. Both draw the same scenes from the same shader sources. WebGPU gives smoother and steadier pictures while the camera moves, and a more exact average when it rests. The quality menu names the one in use.
 
 WebGL 2 needs the `EXT_color_buffer_float` and `OES_texture_float_linear` extensions (any current desktop Chrome, Edge, Firefox or Safari). At start-up that renderer draws into each float format it relies on, because a listed extension does not prove the format works (`src/engine/capabilities.ts`). Its running image average is half-float (RGBA16F); it falls back to RGBA32F, then to RGBA8 with a log-encoded, randomly rounded average (the save panel says when precision is reduced).
 
-Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics interface (`webgpu` still falls back; the preview quality menu sets the same switch), `?accum=f16|f32|u8` forces the WebGL accumulation format, `?device=mobile|desktop|headset` forces the device class (headset: the page as a Quest shows it; mobile: 256 px tiles, save panel starts on Draft), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
+Test switches in the page address: `?renderer=webgpu|webgl` picks the graphics interface (`webgpu` still falls back; the preview quality menu sets the same switch), `?accum=f16|f32|u8` forces the WebGL accumulation format, `?device=mobile|desktop|headset` forces the device class (headset: the page as a Quest shows it; mobile: 256 px tiles, save panel starts on Draft), `?trace=single` makes WebGPU draw the camera pass with one large shader instead of several small ones (the switch "Fast shaders" in the preview quality menu sets it), `?stillfail=1` makes every still fail to reserve memory (the Render button is then disabled and the view on screen can be saved instead).
 
 ## VR on a Meta Quest
 

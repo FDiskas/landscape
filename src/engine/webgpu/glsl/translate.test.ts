@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { FINISH } from "../../shaders/finish";
 import { HANDOVER, TEMPORAL } from "../../shaders/temporal";
-import { traceShaderWithStats } from "../../shaders/trace";
+import { splitTraceShaderWithStats, traceShaderWithStats } from "../../shaders/trace";
+import { SPLIT_PASSES } from "../../shaders/trace/splitFrame";
 import { PACK_TILE } from "../../shaders/vr";
 import { translateFragmentShader } from "./translate";
 
@@ -51,6 +52,24 @@ describe("translateFragmentShader", () => {
     expect(shader.outputCount).toBe(2);
   });
 
+  test("reads whole numbers from a texture of whole numbers", () => {
+    const shader = translateFragmentShader(`${HEADER}uniform usampler2D packed;\nvoid main(){uvec4 v=texelFetch(packed,ivec2(0),0);frag=vec4(v);}`);
+    expect(shader.code).toContain("let v: vec4<u32> = textureLoad(");
+    expect(shader.textures).toEqual([{ name: "packed", dimension: "2d", isInteger: true, binding: 1, samplerBinding: undefined }]);
+  });
+
+  test.each([
+    ["vec2 v=unpackHalf2x16(packHalf2x16(vec2(1)));", "unpack2x16float(pack2x16float("],
+    ["vec2 v=unpackSnorm2x16(packSnorm2x16(vec2(1)));", "unpack2x16snorm(pack2x16snorm("],
+    ["float v=uintBitsToFloat(floatBitsToUint(1.));", "bitcast<f32>(bitcast<u32>("],
+  ])("stores numbers in whole ones: %s", (statement, expected) => {
+    expect(translated(`void main(){${statement}frag=vec4(1);}`)).toContain(expected);
+  });
+
+  test("leaves out a discarded pixel", () => {
+    expect(translated("void main(){if(gl_FragCoord.x<1.)discard;frag=vec4(1);}")).toContain("discard;");
+  });
+
   test("follows preprocessor conditions", () => {
     expect(translated("#define FAST\nvoid main(){\n#ifdef FAST\nfrag=vec4(.25);\n#else\nfrag=vec4(.75);\n#endif\n}")).not.toContain("0.75");
   });
@@ -70,7 +89,7 @@ describe("translateFragmentShader", () => {
   });
 
   test("translates the shaders of the WebGPU engine within its texture limit", () => {
-    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), traceShaderWithStats("solid", "planet"), traceShaderWithStats("solid", "draft"), TEMPORAL, HANDOVER, FINISH, PACK_TILE].map(translateFragmentShader);
+    const shaders = [traceShaderWithStats("solid"), traceShaderWithStats("volume"), traceShaderWithStats("solid", "planet"), traceShaderWithStats("solid", "draft"), ...SPLIT_PASSES.map(splitTraceShaderWithStats), TEMPORAL, HANDOVER, FINISH, PACK_TILE].map(translateFragmentShader);
     for (const shader of shaders) expect(shader.textures.length).toBeLessThanOrEqual(TEXTURES_PER_STAGE);
   });
 });

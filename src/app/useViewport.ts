@@ -7,7 +7,16 @@ import type { PreviewTierChoice, QualitySnapshot } from "../engine/qualityTier";
 import type { Readiness } from "../engine/landscapeRenderer";
 import type { SceneSettings } from "../engine/settings";
 import type { ViewState } from "./urlState";
-import { addressWithBackend, avoidsWebGl, backendChoiceIn, requestedBackend, RendererChoice, type BackendChoice } from "../engine/rendererChoice";
+import {
+  addressWithBackend,
+  addressWithSplitTrace,
+  avoidsWebGl,
+  backendChoiceIn,
+  requestedBackend,
+  RendererChoice,
+  splitsTraceIn,
+  type BackendChoice,
+} from "../engine/rendererChoice";
 import { ViewportController, type SunAngles } from "./viewport";
 
 export interface ViewportHandlers {
@@ -38,6 +47,12 @@ export interface ViewportHandle {
   readonly backendChoice: BackendChoice;
   /** Starts the view again with another graphics interface. */
   readonly setBackendChoice: (choice: BackendChoice) => void;
+  /** Whether WebGPU draws the camera pass with several small shaders. */
+  readonly splitsTrace: boolean;
+  /** The small shaders did not work here, so the page turned them off. */
+  readonly hasSplitTraceFailed: boolean;
+  /** Starts the view again with several small shaders or with a single one. */
+  readonly setSplitsTrace: (splitsTrace: boolean) => void;
   readonly quality: QualitySnapshot | null;
   readonly setPreviewTier: (choice: PreviewTierChoice) => void;
   readonly refinementStore: RefinementStore;
@@ -48,7 +63,8 @@ export interface ViewportHandle {
   readonly startUp: Readiness | null;
 }
 
-const MAX_CONTEXT_REMOUNTS = 2;
+/** Enough for WebGPU to lose its device, then to give up its split shader, and for WebGL to take over. */
+const MAX_CONTEXT_REMOUNTS = 3;
 
 export interface ViewportRequest {
   readonly canvasRef: RefObject<HTMLCanvasElement | null>;
@@ -69,8 +85,10 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
   const [quality, setQuality] = useState<QualitySnapshot | null>(null);
   const [remounts, setRemounts] = useState(0);
   const [backendChoice, setBackendChoiceState] = useState(() => (avoidsWebGl() ? "auto" : backendChoiceIn(location.search)));
+  const [maySplitTrace, setMaySplitTrace] = useState(() => splitsTraceIn(location.search));
+  const [hasSplitTraceFailed, setHasSplitTraceFailed] = useState(false);
   // A canvas keeps its graphics interface for life.
-  const canvasKey = `${backendChoice}-${remounts}`;
+  const canvasKey = `${backendChoice}-${maySplitTrace ? "split" : "single"}-${remounts}`;
   const demRef = useRef<EarthDem | null>(null);
   const rendererChoiceRef = useRef<RendererChoice | null>(null);
   const refinementRef = useRef<Refinement | null>(null);
@@ -98,18 +116,34 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
     [controller],
   );
 
+  /** Forgets what failed so far and has the page start a new renderer, as this address asks for. */
+  const startAgain = useCallback((address: string) => {
+    history.replaceState(history.state, "", address);
+    rendererChoiceRef.current = null;
+    refinementRef.current = null;
+    setController(null);
+    setMainRefined(false);
+    setRemounts(0);
+    setHasSplitTraceFailed(false);
+  }, []);
+
   const setBackendChoice = useCallback(
     (choice: BackendChoice) => {
       if (choice === backendChoice) return;
-      history.replaceState(history.state, "", addressWithBackend(location.href, choice));
-      rendererChoiceRef.current = null;
-      refinementRef.current = null;
-      setController(null);
-      setMainRefined(false);
-      setRemounts(0);
+      startAgain(addressWithBackend(location.href, choice));
       setBackendChoiceState(choice);
     },
-    [backendChoice],
+    [backendChoice, startAgain],
+  );
+
+  const splitsTrace = maySplitTrace && !hasSplitTraceFailed;
+  const setSplitsTrace = useCallback(
+    (choice: boolean) => {
+      if (choice === splitsTrace) return;
+      startAgain(addressWithSplitTrace(location.href, choice));
+      setMaySplitTrace(choice);
+    },
+    [splitsTrace, startAgain],
   );
 
   useEffect(() => {
@@ -121,7 +155,11 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
     demPromise
       .then(async (dem) => {
         if (cancelled) return;
-        const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice(requestedBackend(location.search), !avoidsWebGl()));
+        const rendererChoice = (rendererChoiceRef.current ??= new RendererChoice({
+          backend: requestedBackend(location.search),
+          mayUseWebGl: !avoidsWebGl(),
+          splitsTrace: splitsTraceIn(location.search),
+        }));
         demRef.current = dem;
         setEarthDem(dem);
         const renderer = await rendererChoice.create(canvas, dem);
@@ -152,6 +190,7 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
           onContextRecoveryNeeded: (problem) => {
             if (cancelled) return;
             if (renderer.backend === "webgpu") rendererChoice.recordWebGpuFailure(problem);
+            setHasSplitTraceFailed(rendererChoice.hasSplitTraceFailed);
             setRemounts((current) => {
               if (current >= MAX_CONTEXT_REMOUNTS) {
                 setError("Graphics context could not be restored automatically. Showing still preview.");
@@ -190,6 +229,9 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
     canvasKey,
     backendChoice,
     setBackendChoice,
+    splitsTrace,
+    hasSplitTraceFailed,
+    setSplitsTrace,
     quality,
     setPreviewTier,
     refinementStore,

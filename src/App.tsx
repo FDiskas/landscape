@@ -128,6 +128,9 @@ export function App() {
     canvasKey,
     backendChoice,
     setBackendChoice,
+    splitsTrace,
+    hasSplitTraceFailed,
+    setSplitsTrace,
     quality,
     setPreviewTier,
     refinementStore,
@@ -329,6 +332,13 @@ export function App() {
     },
     [pause, setBackendChoice],
   );
+  const selectSplitTrace = useCallback(
+    (choice: boolean) => {
+      pause();
+      setSplitsTrace(choice);
+    },
+    [pause, setSplitsTrace],
+  );
   const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(isLive)), [playing, pause, isLive]);
   const changeWater = useCallback((change: WaterChange) => {
     setSettings((current) => {
@@ -495,6 +505,11 @@ export function App() {
     [controller, fatalWebGlError, backendChoice],
   );
 
+  const canSplitTrace = backendChoice !== "webgl2" && controller?.capabilities.backend !== "webgl2";
+  const fastShaders = useMemo(
+    () => ({ isOn: splitsTrace && canSplitTrace, isAvailable: canSplitTrace, hasFailed: hasSplitTraceFailed }),
+    [splitsTrace, canSplitTrace, hasSplitTraceFailed],
+  );
   const qualityMenuProps = useMemo(
     () => ({
       open: panel === "quality",
@@ -504,8 +519,10 @@ export function App() {
       onSelect: selectPreviewTier,
       backendChoice: avoidsWebGl() ? null : backendChoice,
       onSelectBackend: selectBackend,
+      fastShaders,
+      onSelectFastShaders: selectSplitTrace,
     }),
-    [panel, quality, rendererInfo, toggleQuality, selectPreviewTier, backendChoice, selectBackend],
+    [panel, quality, rendererInfo, toggleQuality, selectPreviewTier, backendChoice, selectBackend, fastShaders, selectSplitTrace],
   );
 
   // A headset opens finished pictures without the page's renderer, unless that one can draw for it already.

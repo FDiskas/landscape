@@ -1,4 +1,5 @@
 import { detectDeviceClass, isHeadsetBrowser, readDebugFlags, type DeviceClass, type GpuCapabilities } from "../capabilities";
+import type { CrownModel } from "../catalog";
 import type { EarthDem } from "../earthDem";
 import { showsPatch, type Frame } from "../frame";
 import {
@@ -21,14 +22,16 @@ import { FINISH } from "../shaders/finish";
 import { traceShaderWithStats } from "../shaders/trace";
 import { StarMapLoader } from "../starMap";
 import { earthTextureRows, needsRegionMap, regionMapSize, RegionRelief } from "../regionRelief";
-import { isPlanetView, TraceChoice } from "../traceChoice";
+import { isPlanetView, TraceChoice, type TraceScope } from "../traceChoice";
 import { TerrainBake } from "../terrainBake";
 import { TREE_ATLAS_TILES, treeAtlasDimensions, type TreeAtlasDimensions } from "../treeAtlas";
 import { createBakePasses, type BakePasses } from "./bakePasses";
 import { FullscreenPass, type PassInputs } from "./fullscreenPass";
+import { GpuSingleTrace, type GpuCameraTrace } from "./gpuCameraTrace";
 import { GpuDevice } from "./gpuDevice";
 import { ACCUMULATION_FORMAT, DISPLAY_FORMAT, GLOW_LOD_SHIFT, GpuImageTarget, STATS_FORMAT, type GpuImageTargetOptions } from "./gpuImageTarget";
 import { GpuRegionTextures } from "./gpuRegionTextures";
+import { GpuSplitTrace } from "./gpuSplitTrace";
 import { GpuStarCubes } from "./gpuStarCubes";
 import { GpuTerrainTextures } from "./gpuTerrain";
 import { GpuTexture } from "./gpuTexture";
@@ -48,6 +51,14 @@ interface SceneRequest {
   readonly options: AccumulateOptions;
   /** The directions that the rays take, seen from above; null for all of them. */
   readonly view: PlanView | null;
+}
+
+/** What the WebGPU engine draws with and into. */
+export interface WebGpuSetup {
+  readonly canvas: HTMLCanvasElement;
+  readonly earthDem: EarthDem;
+  /** Draws the camera pass with several small shaders where it can, instead of a single large one. */
+  readonly splitsTrace: boolean;
 }
 
 /** A fence that flips once the GPU has finished everything submitted before it. */
@@ -98,7 +109,10 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   private readonly passes: BakePasses;
   private readonly finish: FullscreenPass;
   private readonly liveView: LiveView;
-  private readonly trace: TraceChoice<FullscreenPass>;
+  private readonly trace: TraceChoice<GpuCameraTrace>;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly splitsTrace: boolean;
+  private planetTrace: GpuCameraTrace | null = null;
   private readonly terrainTextures: GpuTerrainTextures;
   private readonly noise: GpuTexture;
   private readonly noiseBake: VolumeBake;
@@ -122,10 +136,11 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
 
   constructor(
     private readonly gpu: GpuDevice,
-    private readonly canvas: HTMLCanvasElement,
-    earthDem: EarthDem,
+    { canvas, earthDem, splitsTrace }: WebGpuSetup,
   ) {
     super(earthDem);
+    this.canvas = canvas;
+    this.splitsTrace = splitsTrace;
     const flags = readDebugFlags();
     const deviceClass = detectDeviceClass();
     this.simulateStillMemoryFailure = flags.simulateStillMemoryFailure;
@@ -140,14 +155,8 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       simulateStillMemoryFailure: flags.simulateStillMemoryFailure,
     };
     this.trace = new TraceChoice({
-      build: (scope, crowns) =>
-        new FullscreenPass(gpu, {
-          label: `Trace (${scope})`,
-          glsl: traceShaderWithStats(crowns, scope),
-          formats: [ACCUMULATION_FORMAT, STATS_FORMAT],
-          isSlowToCompile: this.compilesAhead,
-        }),
-      isReady: (pass) => pass.isReady,
+      build: (scope, crowns) => this.buildTrace(scope, crowns),
+      isReady: (trace) => trace.isReady,
       compilesAhead: this.compilesAhead,
     });
     this.copier = new ImageCopier(gpu);
@@ -220,7 +229,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       scene: {
         isReady: (frame) => this.isReady(frame),
         eye: (frame) => this.basis(frame).eye,
-        findTrace: (frame) => this.trace.find(frame),
+        findTrace: (frame) => this.findTrace(frame),
         inputs: (frame, image, options) => this.sceneInputs(frame, { image, options, view: null }),
       },
     });
@@ -228,6 +237,36 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     const context = this.canvasContext;
     this.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device: gpu.device, format: this.canvasFormat, alphaMode: "opaque" });
+  }
+
+  private buildTrace(scope: TraceScope, crowns: CrownModel): GpuCameraTrace {
+    if (scope === "planet") return this.sharedPlanetTrace();
+    // The passes of a split trace do not hand over the foliage that a ray gathers in volume crowns.
+    if (scope === "everything" && crowns === "solid" && this.splitsTrace) {
+      return new GpuSplitTrace(this.gpu, () => this.sharedPlanetTrace(), this.compilesAhead);
+    }
+    return this.buildSingleTrace(scope, crowns);
+  }
+
+  private sharedPlanetTrace(): GpuCameraTrace {
+    return (this.planetTrace ??= this.buildSingleTrace("planet", "solid"));
+  }
+
+  private buildSingleTrace(scope: TraceScope, crowns: CrownModel): GpuCameraTrace {
+    return new GpuSingleTrace(
+      new FullscreenPass(this.gpu, {
+        label: `Trace (${scope})`,
+        glsl: traceShaderWithStats(crowns, scope),
+        formats: [ACCUMULATION_FORMAT, STATS_FORMAT],
+        isSlowToCompile: this.compilesAhead,
+      }),
+    );
+  }
+
+  /** The camera shaders in full detail; null while one that this view needs compiles. */
+  private findTrace(frame: Frame): GpuCameraTrace | null {
+    const trace = this.trace.find(frame);
+    return trace?.isReadyFor(frame) ? trace : null;
   }
 
   get onContextLost(): (() => void) | null {
@@ -260,6 +299,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     this.starMap.dispose();
     this.region.dispose();
     this.liveView.release();
+    for (const trace of this.trace.programs) trace.releaseTextures();
     this.waves.dispose();
     this.treeGrid.dispose();
     this.cloudShadow.dispose();
@@ -273,7 +313,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     const isReady = (pass: { readonly isReady: boolean }) => () => pass.isReady;
     const slices = STARTUP_SLICES[this.capabilities.deviceClass];
     const always = [isReady(noise), () => this.noiseBake.step(slices), isReady(this.finish), isReady(this.starCubes), isReady(this.liveView)];
-    const canTrace = () => this.trace.find(frame) !== null;
+    const canTrace = () => this.findTrace(frame) !== null;
     if (isPlanetView(frame) && !this.compilesAhead) {
       return [...always, ...(needsRegionMap(frame.camera.altitude) ? [isReady(terrain)] : []), canTrace];
     }
@@ -283,7 +323,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   }
 
   protected override canDraft(frame: Frame): boolean {
-    return this.trace.find(frame) === null && this.trace.findDraft(frame) !== null;
+    return this.findTrace(frame) === null && this.trace.findDraft(frame) !== null;
   }
 
   get canPrepare(): boolean {
@@ -332,15 +372,17 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     }
     const { samples } = target;
     const { draft = false } = options;
-    const trace = draft ? this.trace.findDraft(frame) : this.trace.find(frame);
+    const trace = draft ? this.trace.findDraft(frame) : this.findTrace(frame);
     if (!trace) throw new Error("The camera shader is still compiling");
     this.keepDraftsApart(draft);
     const [width, height] = options.fullResolution ?? [target.width, target.height];
     const scene = this.sceneInputs(frame, { image: target, options, view: planView(this.basis(frame), width / height) });
     this.gpu.submit((encoder) => {
-      trace.draw(
-        encoder,
-        {
+      trace.draw(encoder, {
+        frame,
+        width: target.width,
+        height: target.height,
+        inputs: {
           uniforms: {
             ...scene.uniforms,
             adaptive: options.adaptive ? 1 : 0,
@@ -349,8 +391,9 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
           },
           textures: { ...scene.textures, history: target.latest.light, statsTex: target.latest.stats },
         },
-        { views: [target.next.light.levelView(0), target.next.stats.levelView(0)], region: options.region },
-      );
+        views: [target.next.light.levelView(0), target.next.stats.levelView(0)],
+        region: options.region,
+      });
     });
     if (!options.region) this.completeSample(target);
   }
@@ -522,6 +565,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
     this.liveView.release();
     this.waves.release();
     this.treeGrid.release();
+    for (const trace of this.trace.programs) trace.releaseTextures();
   }
 
   createFence(): GpuFence | null {
@@ -545,11 +589,11 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
 }
 
 /** Null when this browser or GPU cannot run the WebGPU engine. */
-export async function createWebGpuRenderer(canvas: HTMLCanvasElement, earthDem: EarthDem): Promise<LandscapeRenderer | null> {
+export async function createWebGpuRenderer(setup: WebGpuSetup): Promise<LandscapeRenderer | null> {
   const gpu = await GpuDevice.request();
   if (!gpu) return null;
   try {
-    return new WebGpuRenderer(gpu, canvas, earthDem);
+    return new WebGpuRenderer(gpu, setup);
   } catch (problem) {
     gpu.dispose();
     throw problem;

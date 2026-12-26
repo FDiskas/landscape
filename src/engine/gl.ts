@@ -200,10 +200,10 @@ export class GpuContextLostError extends Error {
   }
 }
 
-/** WebGPU reported a fault that another try will not cure, so the host should fall back to WebGL 2. */
+/** WebGPU reported a fault that another try will not cure, so the host should start again with something simpler. */
 export class WebGpuFailureError extends GpuContextLostError {
   constructor(readonly detail: string) {
-    super("WebGPU stopped working on this device. Switching to WebGL 2…");
+    super("WebGPU stopped working on this device. Starting the view again…");
     this.name = "WebGpuFailureError";
   }
 }

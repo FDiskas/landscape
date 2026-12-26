@@ -5,11 +5,10 @@ import type { Frame } from "./frame";
 import { bindTexture, createFramebuffer, createProgram, createTexture2D, type ShaderProgram, type UniformValues } from "./gl";
 import { splitTraceShader } from "./shaders/trace";
 import { ORBITAL_BLEND_KM } from "./shaders/trace/globe";
-import type { SplitPass } from "./shaders/trace/splitFrame";
+import { SPLIT_PASSES, type SplitPass } from "./shaders/trace/splitFrame";
 
 type Layer = keyof typeof SPLIT_UNIT;
 
-const PASS_NAMES: readonly SplitPass[] = ["hit", "ground", "water", "globe", "air", "mirror", "picture"];
 /** Most views never show the planet's own picture, so that layer takes no memory until one does. */
 const LAND_LAYERS = ["hitTex", "landTex", "globeTex", "airTex", "mirrorTex", "mirrorAirTex"] as const satisfies readonly Layer[];
 const DIRECT3D = /Direct3D/i;
@@ -55,7 +54,7 @@ export class SplitTrace implements CameraTrace {
     private readonly gl: WebGL2RenderingContext,
     private readonly planet: () => CameraTrace,
   ) {
-    this.passes = new Map(PASS_NAMES.map((name) => [name, createProgram(gl, splitTraceShader(name), `Trace (${name})`)]));
+    this.passes = new Map(SPLIT_PASSES.map((name) => [name, createProgram(gl, splitTraceShader(name), `Trace (${name})`)]));
     for (const program of this.passes.values()) program.start();
   }
 
@@ -115,7 +114,7 @@ export class SplitTrace implements CameraTrace {
   private drawPass(name: SplitPass, shot: CameraShot, framebuffer: WebGLFramebuffer): void {
     const program = this.passes.get(name);
     if (!program) throw new Error(`Unknown pass ${name}`);
-    const uniforms: UniformValues = { isMirrorPass: 0, ...shot.uniforms, ...SPLIT_UNIT, ...this.standIns(name) };
+    const uniforms: UniformValues = { isMirrorPass: 0, layerOrigin: [0, 0], ...shot.uniforms, ...SPLIT_UNIT, ...this.standIns(name) };
     drawShot(this.gl, program, { ...shot, framebuffer, uniforms });
   }
 

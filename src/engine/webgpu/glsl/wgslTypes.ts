@@ -1,6 +1,6 @@
 /** GLSL type names mapped to WGSL, with the few facts the translator needs about each. */
 
-export type SamplerType = "sampler2D" | "sampler3D" | "samplerCube" | "sampler2DArray";
+export type SamplerType = "sampler2D" | "usampler2D" | "sampler3D" | "samplerCube" | "sampler2DArray";
 
 const SCALAR_WGSL: Readonly<Record<string, string>> = { float: "f32", int: "i32", uint: "u32", bool: "bool" };
 const VECTOR = /^([biu]?)vec([234])$/;
@@ -9,12 +9,14 @@ const VECTOR_PREFIX: Readonly<Record<string, string>> = { float: "", int: "i", u
 const MATRIX = /^mat([234])$/;
 const TEXTURE_WGSL: Readonly<Record<SamplerType, string>> = {
   sampler2D: "texture_2d<f32>",
+  usampler2D: "texture_2d<u32>",
   sampler3D: "texture_3d<f32>",
   samplerCube: "texture_cube<f32>",
   sampler2DArray: "texture_2d_array<f32>",
 };
 const TEXTURE_DIMENSION: Readonly<Record<SamplerType, GPUTextureViewDimension>> = {
   sampler2D: "2d",
+  usampler2D: "2d",
   sampler3D: "3d",
   samplerCube: "cube",
   sampler2DArray: "2d-array",

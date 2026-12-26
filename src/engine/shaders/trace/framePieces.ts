@@ -46,14 +46,27 @@ export const SPRAY_LIGHT = /* glsl */ `    vec3 q=sprayPoint-vec3(swell.x,.19,sw
 export const REFLECTION_WEIGHTS = /* glsl */ `/** Weight up to which a moving view does not follow a reflection, off a smooth surface and off a rough one, which shows no shapes. */
 const vec2 FAINT_REFLECTION=vec2(.035,.12);
 
+/** Weight from which every sample of a still follows a reflection. */
+const float CERTAIN_REFLECTION=.1;
+/** Pixels along the edge of a block that decides as one: a GPU saves nothing if some of a group still trace. */
+const float MIRROR_BLOCK=8.;
+
 /**
- * Share of a reflection that deserves a ray. That ray costs as much as the camera's own, so a moving view gives a
- * faint reflection the light of the sky instead. A picture in full quality follows them all.
+ * How much of a reflection its ray stands for; the light of the sky stands for the rest. That ray costs as much as the
+ * camera's own. A moving view leaves it out where the reflection is faint. A still follows a faint one in some samples
+ * only and counts it for the others as well (Russian roulette), so the average is the same as with a ray in each.
  */
 float reflectionTraced(Reflection ray){
-  if(quality>=3)return 1.;
+  float weight=max(ray.weight.r,max(ray.weight.g,ray.weight.b));
+  if(quality>=3){
+    float chance=weight/CERTAIN_REFLECTION;
+    // A picture for VR averages so few samples that the blocks would show in deep shade.
+    if(chance>=1.||stillPicture)return 1.;
+    ivec2 block=ivec2(floor((tileOrigin+gl_FragCoord.xy)/MIRROR_BLOCK));
+    return fract(hashCell(ivec3(block,11),83u).x+mirrorSequence)<chance?1./chance:0.;
+  }
   float faint=mix(FAINT_REFLECTION.x,FAINT_REFLECTION.y,smoothstep(.06,.16,ray.cone));
-  return smoothstep(faint,2.*faint,max(ray.weight.r,max(ray.weight.g,ray.weight.b)));
+  return smoothstep(faint,2.*faint,weight);
 }
 
 /** What a faint reflection shows without a ray: the sky, and less of it the further the ray points down. */
@@ -102,4 +115,34 @@ export const PIXEL_RAY = /* glsl */ `  // Keep camera FOV consistent with camera
   vec3 noise=hashCell(ivec3(pixel,int(sequence*4096.)),29u);
   voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
   lightJitter=fract(noise.x*13.7+noise.y);
+`;
+
+/** The statistics that a pixel keeps beside its average, and whether that average is good enough. */
+export const SAMPLE_STATISTICS = /* glsl */ `// Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
+// A still picture for VR has single samples, and keeps its effects (x, y and w) in their place.
+uniform sampler2D statsTex;
+const float ADAPTIVE_SAMPLES=12.;
+/** Error of the average, as a share of its brightness, that no longer shows. */
+const float SETTLED_ERROR=.006;
+
+/** Whether the average here and close by is already within the error nobody sees. */
+bool isAverageSettled(ivec2 pixel){
+  float sum=0.,peak=0.;
+  ivec2 limit=textureSize(statsTex,0)-1;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec4 near=texelFetch(statsTex,clamp(pixel+2*ivec2(x,y),ivec2(0),limit),0);
+    float variance=near.x/max(near.y,1.);
+    sum+=variance;
+    peak=max(peak,variance);
+  }
+  return sum/9.<SETTLED_ERROR*SETTLED_ERROR&&peak<9.*SETTLED_ERROR*SETTLED_ERROR;
+}
+`;
+
+/** Adds a sample to the average of its pixel, by the statistics known so far. */
+export const SAMPLE_AVERAGE = /* glsl */ `  float count=known.y;
+  vec4 average=mix(result,previous,count/(count+1.));
+  vec4 deviation=(result-previous)/(vec4(.08,.08,.08,1.)+average);
+  float surprise=max(max(abs(deviation.r),abs(deviation.g)),max(abs(deviation.b),abs(deviation.a)));
+  float spread=(known.x+surprise*surprise/(count+1.))*count/(count+1.);
 `;

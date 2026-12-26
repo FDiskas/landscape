@@ -7,6 +7,7 @@ import { PACK_TILE } from "../shaders/vr";
 import { LARGEST_TILE, type RefinementTile } from "../vr/refinement";
 import { tileRays, type TileTracer, type TracedView } from "../vr/tileTracer";
 import { FullscreenPass, type PassInputs } from "./fullscreenPass";
+import type { GpuCameraTrace } from "./gpuCameraTrace";
 import type { GpuDevice } from "./gpuDevice";
 import { ACCUMULATION_FORMAT, STATS_FORMAT } from "./gpuImageTarget";
 import { GpuTexture } from "./gpuTexture";
@@ -16,7 +17,7 @@ export interface GpuScene {
   isReady(frame: Frame): boolean;
   eye(frame: Frame): Vec3;
   /** The page's own camera shader, so that VR has no large shader to wait for; null while it compiles. */
-  findTrace(frame: Frame): FullscreenPass | null;
+  findTrace(frame: Frame): GpuCameraTrace | null;
   /** Everything a camera shader reads, for rays in any direction. */
   inputs(frame: Frame, image: ImageTarget, options: AccumulateOptions): PassInputs;
 }
@@ -71,19 +72,21 @@ export class GpuTileTracer implements TileTracer {
     if (this.problem) throw this.problem;
     const { frame } = view;
     const { image, options, uniforms } = tileRays(view, tile);
-    const pass = this.scene.findTrace(frame);
-    if (!pass) throw new Error("The camera shader is still compiling");
+    const trace = this.scene.findTrace(frame);
+    if (!trace) throw new Error("The camera shader is still compiling");
     const { light, stats, noLight, noStats } = (this.textures ??= this.createTextures());
     const scene = this.scene.inputs(frame, image, options);
     this.gpu.submit((encoder) =>
-      pass.draw(
-        encoder,
-        {
+      trace.draw(encoder, {
+        ...TILE_SIZE,
+        frame,
+        inputs: {
           uniforms: { ...scene.uniforms, ...uniforms, adaptive: 0, accumQuantized: 0, blend: 0 },
           textures: { ...scene.textures, history: noLight, statsTex: noStats },
         },
-        { views: [light.levelView(0), stats.levelView(0)], region },
-      ),
+        views: [light.levelView(0), stats.levelView(0)],
+        region,
+      }),
     );
   }
 

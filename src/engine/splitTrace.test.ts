@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { GpuCapabilities } from "./capabilities";
 import type { Frame } from "./frame";
 import { splitTraceShader } from "./shaders/trace";
-import type { SplitPass } from "./shaders/trace/splitFrame";
+import { SPLIT_PASSES } from "./shaders/trace/splitFrame";
 import { needsSplitTrace, planetShare } from "./splitTrace";
 
 const WINDOWS_PC = {
@@ -50,9 +50,10 @@ describe("planetShare", () => {
 });
 
 describe("splitTraceShader", () => {
-  const PASSES: readonly SplitPass[] = ["hit", "ground", "water", "globe", "air", "mirror", "picture"];
+  /** The source without what only WebGPU compiles. */
+  const forWebGl = (source: string) => source.replace(/#ifdef (?:VIEW_DISTANCE|SAMPLE_STATS)\n[\s\S]*?#(?:else|endif)/g, "");
 
-  test.each(PASSES)("%s writes one texture, or Direct3D compiles it again at the first draw", (pass) => {
-    expect(splitTraceShader(pass).match(/layout\(location=\d\) out /g)).toHaveLength(1);
+  test.each(SPLIT_PASSES)("%s writes one texture, or Direct3D compiles it again at the first draw", (pass) => {
+    expect(forWebGl(splitTraceShader(pass)).match(/layout\(location=\d\) out /g)).toHaveLength(1);
   });
 });

@@ -4,6 +4,7 @@
 - [gpu-process-freezes](gpu-process-freezes.md) — page frozen up to a minute when a device or program is destroyed while it compiles; reload, renderer switch, lasting shared worker; how to trace. tags: freeze, unresponsive, reload, webgpu, webgl, compile, worker
 - [draft-camera-shader](draft-camera-shader.md) — small shader to move the view early while the full one compiles; start-up ring and label; how to see it. tags: draft, startup, compile, webgpu, webgl
 - [split-webgl-trace](split-webgl-trace.md) — WebGL camera pass as seven small shaders on Direct3D; one output each; how to compare. tags: webgl, direct3d, compile, split
+- [split-webgpu-trace](split-webgpu-trace.md) — WebGPU camera pass as seven small shaders, on by default ("Fast shaders" switch), fallback order; half the GPU time; bands. tags: webgpu, split, compile, fallback, menu
 - [volumetric-foliage-trial](volumetric-foliage-trial.md) — Solid/Volume crowns setting via #ifdef FOLIAGE_VOLUME; volume slower; directive-in-comment gotcha; bake to 3D texture for a gain. tags: trees, foliage, volume, crowns
 - [renderer-gotchas](renderer-gotchas.md) — keep water surface shading, share one haze model; erosion/tree/cloud/grass/rock pitfalls; marched valley fog; bird size rule; banding causes; dev server :3000; headless Chrome test; Cloud Lab credit. tags: webgl, glsl, erosion, clouds, testing
 - [export-gpu-memory](export-gpu-memory.md) — phone export error was GPU memory, not float format; still targets reserved up front and shrunk; headless test recipe. tags: export, phone, framebuffer, memory
@@ -30,3 +31,4 @@
 - [vr-depth-panel](vr-depth-panel.md) — why true scale looks flat; Depth and Eye distance sliders in the headset; shared distance formula. tags: vr, depth, stereo, panel, controller
 - [vr-live-water-rain-rainbow](vr-live-water-rain-rainbow.md) — ripples, falling rain and the bow live over the still VR picture; effects map, LVR2 files, cost, test. tags: vr, water, rain, rainbow, quest
 - [refinement-pacing](refinement-pacing.md) — lag while the Refining bar shows; one short strip per frame; how to measure page lag. tags: refining, lag, strips, pacing, headset
+- [render-cost-and-reflections](render-cost-and-reflections.md) — GPU cost per part; faint reflections by Russian roulette; adaptive exports; rejected max mipmap; how to measure. tags: performance, reflection, export, gpu time

@@ -102,6 +102,11 @@ export function traceShaderWithStats(crowns: CrownModel, scope?: TraceScope): st
   return `#define SAMPLE_STATS\n#define VIEW_DISTANCE\n${traceShader(crowns, scope)}`;
 }
 
+/** One of those passes, with the statistics of `traceShaderWithStats` in a second output where it needs one. */
+export function splitTraceShaderWithStats(pass: SplitPass): string {
+  return `#define SAMPLE_STATS\n#define VIEW_DISTANCE\n${splitTraceShader(pass)}`;
+}
+
 /** The camera pass for one face of the panorama that VR shows: one sample and its distance, blended by the GPU. */
 export function panoramaShader(crowns: CrownModel, scope?: TraceScope): string {
   return `#define PANORAMA\n#define VIEW_DISTANCE\n${traceShader(crowns, scope)}`;

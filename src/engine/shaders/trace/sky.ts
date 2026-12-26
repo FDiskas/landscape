@@ -223,9 +223,10 @@ float airSunShare(vec3 ro,vec3 rd,float t){
           vis*=smoothstep(-.05,.12,q.y-baseHeight(q.xz));
         }
       }
-      vis*=farRidgeVisibility(p);
+      if(vis>0.)vis*=farRidgeVisibility(p);
     }
-    lit+=weight*vis*cloudBeam(p);total+=weight;
+    total+=weight;
+    if(vis>0.)lit+=weight*vis*cloudBeam(p);
   }
   return total>1e-5?lit/total:1.;
 }

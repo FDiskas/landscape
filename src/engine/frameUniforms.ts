@@ -100,12 +100,13 @@ export function subpixelOffset(sample: number): readonly [number, number] {
   return [((sample * 0.754877666 + 0.5) % 1) - 0.5, ((sample * 0.56984029 + 0.5) % 1) - 0.5];
 }
 
-/** Low-discrepancy offsets of one sample: sub-pixel position, march jitter and blue-noise shift. */
+/** Low-discrepancy offsets of one sample: sub-pixel position, march jitter, choice of mirrored rays and blue-noise shift. */
 export function sampleSequenceUniforms(sample: number): UniformValues {
   return {
     blueSequence: [(sample * 0.8191725134) % 1, (sample * 0.6710436067) % 1, (sample * 0.5497004779) % 1],
     subpixel: subpixelOffset(sample),
     sequence: (sample * 0.61803398875) % 1,
+    mirrorSequence: (sample * 0.41421356237) % 1,
   };
 }
 

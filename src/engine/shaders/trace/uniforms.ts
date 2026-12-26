@@ -8,7 +8,7 @@ uniform sampler3D noiseTex, treeTex;
 uniform samplerCube starMapTex;
 uniform vec3 treeTileSize;
 uniform vec2 resolution, fullResolution, tileOrigin, subpixel;
-uniform float sequence, blend;
+uniform float sequence, mirrorSequence, blend;
 uniform vec3 blueSequence;
 uniform vec3 eye, camForward, camRight, camUp;
 uniform vec3 earthEast, earthUp, earthNorth;
