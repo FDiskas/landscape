@@ -139,7 +139,9 @@ float shrubDensity(vec2 xz,float ground,float upness,float woods){
   float thicket=smoothstep(.44,.68,detailNoise(xz,.075,.97,0.).b);
   float lowland=lowlandSuitability(ground,upness);
   float uplandScatter=smoothstep(.48,.82,detailNoise(xz,.32,.91,0.).g)*(1.-lowland);
-  return sat(edge*.95*(.32+.68*thicket)+krummholz*uplandScatter*.9+uplandScatter*(.02+.55*thicket*thicket))*level*dry*bare*sat(forest*1.4);
+  // Behind the brink of a coast low scrub stands in thickets, where the salt wind lets no tree grow.
+  float maritime=isOcean*(1.-smoothstep(.045,.11,bank))*smoothstep(.008,.022,bank)*(.10+.75*thicket);
+  return sat(maritime+edge*.95*(.32+.68*thicket)+krummholz*uplandScatter*.9+uplandScatter*(.02+.55*thicket*thicket))*level*dry*bare*sat(forest*1.4);
 }
 
 /** Share of shrubs drawn as a tint of the ground rather than modelled, at a distance from the eye. */

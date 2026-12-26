@@ -9,6 +9,23 @@ struct Wave{
   vec2 slope;
 };
 
+/** Longest delay (s) of the swell in shallow water. It turns the fronts round headlands and into coves. */
+const float SWELL_REFRACTION=3.4;
+/** 1 on a sea below gale force, where gusts and shelter decide how rough the water is. */
+float calmSea(){return isOcean*(1.-smoothstep(16.,24.,windSpeed));}
+/**
+ * Height of the short waves here as a share of their mean: rough under gusts, smooth in the lulls between them and in the
+ * lee of the land. An even field of ripples everywhere would read as corduroy.
+ */
+float seaRoughness(vec2 xz,float openWater,float fp){
+  float calm=calmSea();
+  if(calm<=0.)return 1.;
+  vec2 q=xz+waveOffset-swell.xy*cloudTime*.0012;
+  vec4 gusts=detailNoise(q,1.30,.33,fp),cats=detailNoise(q,.31,.87,fp);
+  float gusty=smoothstep(.36,.62,gusts.g*.45+gusts.b*.25+cats.g*.30);
+  return mix(1.,(.12+1.02*gusty)*mix(.30,1.,smoothstep(30.,520.,openWater)),calm);
+}
+
 // The complex sum gives both the local set envelope and the distance to
 // its crest. Each component disperses at its own deep-water frequency.
 // The two spectra use independent phases, including when headings coincide.
@@ -23,10 +40,12 @@ Wave trainAt(vec4 train,vec3 shape,vec2 m,vec4 coast,vec3 stream,float depth,flo
   // The shallow travel-time solver is coarser than individual waves.
   // Limit its phase lag to prevent a single shore cell from packing
   // dozens of fronts into one wavelength.
-  float delay=2.1*tanh(coast.y*.42)+stream.z*(2.5+.65*opposed);
+  float delay=mix(2.1*tanh(coast.y*.42),SWELL_REFRACTION*tanh(coast.y*.30),calmSea())+stream.z*(2.5+.65*opposed);
   vec2 crosswind=vec2(-train.y,train.x);
   vec2 position=k*vec2(dot(m,train.xy),dot(m,crosswind));
-  float spread=(1.95*shape.y+.12)*(1.+.8*(1.-smoothstep(20.,36.,windSpeed)));
+  // Short seas on an open coast come from several quarters at once.
+  float crossing=band==1?.7*calmSea():0.;
+  float spread=(1.95*shape.y+.12)*(1.+(.8+crossing)*(1.-smoothstep(20.,36.,windSpeed)));
   // A changing current distorts the incident wavefront even beyond the
   // breaker zone. Use the same refraction for the geometry and far slopes.
   // Swell from many quarters of an ocean never arrives in straight fronts either.
@@ -143,7 +162,7 @@ float windSea(vec2 m,float gust){
     float lengthM=exp2(4.14-.217*(float(i)+r.x));
     float k=TAU/lengthM;
     float keep=1.-smoothstep(.16,.44,waveSpacing*1000./lengthM);
-    float a=2.1*(r.y-.5);
+    float a=mix(2.1,3.6,calmSea())*(r.y-.5);
     float phase=k*dot(p,vec2(cos(a),sin(a)))-cloudTime*sqrt(9.81*k)+TAU*r.z+gust*1.6;
     h+=keep*lengthM*.012*(sin(phase)-.19*cos(2.*phase));
   }
@@ -163,12 +182,15 @@ vec4 waveSection(vec2 xz){
   Wave a=trainAt(swell,swellShape,m,coast,flow,depth,cloudTime,0);
   coast.y=textureLod(coastTex,vec3(xz/tileSize,1.),0.).y;
   Wave b=trainAt(chop,chopShape,m,coast,flow,depth,cloudTime,1);
+  float roughness=seaRoughness(xz,coast.x,waveSpacing);
+  b.height*=roughness;
+  b.amplitude*=roughness;
   vec2 q=xz+waveOffset-swell.xy*cloudTime*.004;
   float gust=detailNoise(q,.29,.12,waveSpacing).g-.48;
   float flank=detailNoise(q,.134,.74,waveSpacing).b-.48;
   float torn=detailNoise(q,.044,.31,waveSpacing).a-.48;
   float energy=sat(.33*(a.amplitude+b.amplitude));
-  float shortWaves=energy*windSea(m+waveOffset*1000.,gust);
+  float shortWaves=energy*roughness*windSea(m+waveOffset*1000.,gust);
   // The long wave sets the radius. Cross seas modulate the plunge, but
   // only centimetre-scale disturbances ride on the free end of the sheet.
   float turbulence=energy*(.69*flank+.36*torn+.78*gust);
@@ -178,6 +200,8 @@ vec4 waveSection(vec2 xz){
   float peel=smoothstep(.22,.62,detailNoise(axis*vec2(.24,1.),.156,.39,waveSpacing).b);
   surge*=.61+.39*peel;
   float plunge=a.breaking*surge*(1.-smoothstep(.72,1.55,abs(a.phase)));
+  // Below gale force waves topple only where the bottom slows them.
+  plunge*=1.-calmSea()*smoothstep(3.5,7.,depth);
   float turn=smoothstep(-.8,.78,sin(.7*cloudTime+2.2*gust+.16*b.height));
   float radius=plunge*a.amplitude*(.34+.16*turn+.37*tear+.24*flank);
   float shear=detailNoise(axis*vec2(.26,1.),.084,.07,waveSpacing).b-.48;

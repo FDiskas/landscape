@@ -324,7 +324,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   vec2 xz=p.xz;
   float fp=t*pixelAngle*max(1.,.37/max(.016,-rd.y));
   vec2 bed=plainGroundSample(xz,t);
-  Coast shoreline=Coast(0.,0.,0.,1e4,0.,1e3);
+  Coast shoreline=Coast(0.,0.,0.,1e4,0.,0.,1e3);
   if(isOcean>.5&&t<COAST_RANGE.y){
     shoreline=coastAt(xz,bed,fp);
     bed.x=mix(bed.x,bed.y+shoreline.ground*.001,shoreline.share>0.?coastFade(t):0.);
@@ -367,14 +367,15 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float spacingB=chop.z*sqrt(clamp(TAU*depth/chop.z,.015,1.));
   float resolvedA=1.-smoothstep(.021,.19,fp*1000./spacingA);
   float resolvedB=1.-smoothstep(.021,.19,fp*1000./spacingB);
-  vec2 slope=a.slope*resolvedA+b.slope*resolvedB;
+  float roughness=seaRoughness(xz,coast.x,fp);
+  vec2 slope=a.slope*resolvedA+b.slope*resolvedB*roughness;
   // Lulls and gusts leave smooth water beside rough, in patches of every size.
   vec4 lulls=carriedNoise(xz,swell.xy*.5,1.7,fp,.29);
   slope*=mix(1.,.35+1.3*smoothstep(.34,.62,lulls.g*.5+lulls.b*.3+lulls.a*.2),isOcean);
 
   float fetch=smoothstep(.04,1.3,windSpeed)*(.32+.68*smoothstep(1.,18.,windSpeed));
   float lee=1.-.57*stream.z;
-  float shortWaves=fetch*lee*smoothstep(.02,1.4,depth)*smoothstep(.0,.17,ripples)*(1.-range*isOcean);
+  float shortWaves=fetch*lee*smoothstep(.02,1.4,depth)*smoothstep(.0,.17,ripples)*(1.-range*isOcean)*roughness;
   vec2 shortSlope=vec2(0.);
   if(shortWaves>.001)shortSlope=windSlopes(xz,flow,fp,shortWaves);
   if(range>0.){
@@ -417,7 +418,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float wind=smoothstep(.04,1.3,windSpeed)*(.48+.52*smoothstep(1.,27.,windSpeed));
   float gust=smoothstep(.22,.71,carriedNoise(xz,drift,.061,fp,.27).g);
   float strength=wind*sqrt(ripples)*(1.61-.36*wind)*smoothstep(.06,3.8,windSpeed)*(1.-.52*stream.z);
-  strength=(strength+rapid*.56+.32*riffles)*(.76+.64*gust);
+  strength=(strength*mix(1.,roughness,.7)+rapid*.56+.32*riffles)*(.76+.64*gust);
   float rough=.0014+.013*strength+rapid*.042+.019*riffles;
   float variance=currentVariance;
   if(strength>.001)slope+=windRipples(xz,y,fp,strength,variance);
@@ -465,7 +466,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float crestShade=1.-.83*trough*sat(a.amplitude*.43)*(1.-smoothstep(.12,.7,sunDir.y));
   float cover=cloudShadow(p);
   crestShade*=mix(1.,.09+.91*sunView,range);
-  float visible=sunShadow(textureLod(shadowTex,xz/tileSize,0.).r)*cover*crestShade;
+  float visible=sunShadow(ridgeLight(xz,fp))*cover*crestShade;
   visible*=plantShade;
   vec3 incident=sunColor*visible;
   float diffuse=.57+.43*sat(n.y*.58+.42)+.45*max(dot(n,sunDir),0.);
@@ -503,7 +504,10 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   sky*=1.+.34*sediment;
   medium.scatter=mix(medium.scatter,medium.scatter*vec3(.71,.91,.52),storm);
   float surfLight=isOcean*(1.-stream.z)*(1.-storm)*exp(-max(depth,0.)*.095);
-  medium.scatter+=vec3(.013,.079,.031)*surfLight;
+  medium.scatter+=vec3(.010,.029,.019)*surfLight;
+  // Sand and torn weed cloud the water where the waves reach the bottom: green-grey there, blue only further out.
+  float stirred=shoreline.share*exp(-max(depth,0.)*.16)*(.35+.65*silt.g);
+  medium.scatter=mix(medium.scatter,vec3(dot(medium.scatter,vec3(.25,.55,.20)))*vec3(.90,1.12,1.02),.60*stirred);
   float view=mix(1.,.14+.86*skyView,range)*(1.-storm*(.03+.23*trough));
   vec3 reflected=medium.scatter*sky*1.35*(1.-view);
   ray.weight*=view;
@@ -517,7 +521,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   if(column<18.)bottom=shallowBed(xz,n,rd,column,fp,sky+incident*max(.0,sunDir.y))*(1.-smoothstep(8.,18.,column));
   // Pale sand lies in the coves, dark weed and rock before the headlands.
   float reef=sat(shoreline.hard*.7+1.5*(silt.g-.42));
-  bottom*=mix(vec3(1.),mix(vec3(1.95,1.85,1.6),vec3(.72,.66,.52),reef),shoreline.share);
+  bottom*=mix(vec3(1.),mix(vec3(1.80,1.62,1.32),vec3(.62,.58,.46),reef),shoreline.share);
   if(lip>.01){
     // A curled sheet transmits light over its thickness, not the full water column.
     path=mix(path,max(.06,.32*a.amplitude),lip);
@@ -547,7 +551,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float wash=sat(swell.w*.18)*(1.-stream.z)*(1.-smoothstep(.2,2.6,abs(depth)));
   float returnFlow=cos(a.phase+.6*sin(b.phase)-.57);
   wake+=wash*a.breaking*smoothstep(.34,.96,returnFlow)*sat(a.amplitude*1.7);
-  wake*=mix(.16,1.,smoothstep(16.,33.,windSpeed));
+  wake*=mix(.05,1.,smoothstep(14.,33.,windSpeed));
   // Bursting bubbles gather where the hook turns and where the tip
   // impacts. The intervening sheet still transmits the light behind it.
   float turnover=smoothstep(.45,.98,n.y)+.93*(1.-smoothstep(-.41,.03,n.y));
@@ -634,7 +638,7 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   foam=max(foam,surf.foam);
   medium.bubbles*=mix(1.,SURF_WHITE,sat(surf.foam*3.));
   // Bubbles below the surface scatter light before the water can swallow it.
-  medium.scatter+=vec3(.045,.135,.125)*surf.aerated;
+  medium.scatter+=vec3(.040,.082,.078)*surf.aerated;
   // A footprint can contain several small crests. Tilt their reflection
   // towards the horizon even when the average surface faces the zenith.
   float aerial=smoothstep(.00046,.0017,fp)*(1.-smoothstep(.007,.03,fp));

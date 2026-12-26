@@ -26,6 +26,9 @@ const float FOG_BILLOW_LIFT=.7;
 const float FOG_COVER=.75, FOG_STREAK_STRETCH=.35;
 // Share of the fog over land that a full sun burns off.
 const float FOG_LAND_BURN=.8;
+// Depth of the sea (km) from which its fog thins out and where it is thinnest, and the share of it that is gone there.
+const vec2 FOG_OFFSHORE_KM=vec2(.02,.12);
+const float FOG_OFFSHORE_THIN=.62;
 // Fog drifts with the cloud wind at this share of its speed.
 const float FOG_DRIFT=.3;
 // Steam off the water: height (km) of its wisps, their noise scale (km), how fast they rise (km per radian of

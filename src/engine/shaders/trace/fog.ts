@@ -125,6 +125,9 @@ vec3 fogDensity(vec3 p,float footprint){
     d*=smoothstep(-.13,.37,field-(1.-cover));
     d*=1.-FOG_LAND_BURN*fogWeather.x*c.land;
   }
+  // Out on deep water the bank breaks up, so that the line of the horizon still shows through it.
+  float offshore=isOcean*(1.-c.land)*smoothstep(FOG_OFFSHORE_KM.x,FOG_OFFSHORE_KM.y,waterAt(p.xz)-baseHeight(p.xz));
+  d*=1.-FOG_OFFSHORE_THIN*offshore;
   // Steam: where cold air lies over warmer water, wisps rise off the surface in thin columns.
   if(steaming&&c.land<1.){
     float rise=y-waterAt(p.xz);

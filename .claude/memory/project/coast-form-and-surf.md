@@ -9,18 +9,24 @@ updated: 2026-12-26
 ### Rule / Fact
 - User rule: no trees in water or on cliffs, anywhere. `canRoot` (`bakeTreeGrid.ts`) checks 8 points around each trunk; the flank gate in `forest.ts` stops stands on slopes steeper than about 38°.
 - User rule: no visible patterns (parallel bands, white foam ribbon, regular ripples), and no foam brighter than the sky.
-- The coast has two scales. Bays above 200 m are in the baked terrain (`coastalBends`, `bake.ts`). Cliffs, ledges, stacks and shore rocks are in `trace/coast.ts`, added by `groundSample`, because a 47 m texel cannot hold them.
-- Surf and foam are in `trace/surf.ts` and follow the real shore distance and depth.
+- The coast has two scales. Bays above 200 m are in the baked terrain (`coastalBends`, `bake.ts`); their lift grows with the slope, or steep land hides them. Cliffs, ledges, stacks and shore rocks are in `trace/coast.ts`, added by `groundSample`, because a 47 m texel cannot hold them.
+- `cliffProfile` (`coast.ts`) builds the foot of a cliff: wave-cut platform, talus, fallen blocks, bench, brink. Headlands have no platform.
+- Surf and foam are in `trace/surf.ts` and follow the real shore distance and depth. Thin foam fades as a whole; cut by a threshold it leaves white specks.
+- `seaRoughness` (`waves.ts`) calms the lee of the land, so ripples differ between sheltered and open water.
+- By the sea the shadow march reaches 340 m (`COAST_SHADOW_REACH`), for cliff shadows on the water.
 
 ### Why
 - `SceneGaps.soil` (height above soil) and `SceneGaps.stride` (safe step) are separate. One shared, capped value drew walls in mid-air on hillsides.
-- `rocksWanted` is asked once, at the rock centre. A test per point slices stacks, and 8-bit noise through a steep threshold makes regular teeth.
+- `rocksWanted` is asked once, at the rock centre. A test per point slices stacks.
 - Rays that run out of steps show sky: pale strips on far shores. `marchSteps(fine)` and `hurry` (`march.ts`) prevent this.
 - `struckWater` takes the hit kind from the sample inside the surface. Without it, pale water sheets hang on cliff faces.
-- Rejected: contour-line rock joints (look like scribbles); foam from marbled noise without holes (looks solid).
+- `groundNormal` takes wider taps on a sheer face (`SHEER_FORM_KM`). Ground noise stretches down a face into thin dark columns; they are not shadows.
+- Rejected: outlined rock joints (crackle, masonry); contour-line rock joints (look like scribbles); foam from marbled noise without holes (looks solid).
 
 ### How to apply
-- Cost on an RTX 4080 SUPER, 1600x900, GPU time per finished picture: coast views about 2 to 3 times the plain-shore version (cove 3.7 s to 11.4 s). First compile and refine at 640x360: 9 s to 13 s.
+- Cost on an RTX 4080 SUPER, WebGPU, 1600x900, total GPU time until refined: acceptance coast 10.7 s (refined after 25 s), plain shore 3.6 s (13 s). Compare totals at equal size, not pass medians: strips are paced to a fixed time. WebGL first load at 640x360: 65 s against 40 s.
+- Call `groundHeight` once, in a loop: eight separate calls took the WebGL load to about 200 s.
+- WebGPU accepts GLSL reserved names (`flat`), WebGL does not start with them. `trace.test.ts` checks names; still open `?renderer=webgl` after a shader change.
 - After a change to `coast.ts` or `march.ts`, look at a fjord, a cove from above and a hillside behind the coast; the artifacts showed there, not in the main frame.
 - Stored posters, previews and VR pictures are keyed by `PREVIEW_RENDERER_VERSION` (package.json version). They keep the old coast until the version rises and `bun run previews` and `bun run vr-scenes` run.
 

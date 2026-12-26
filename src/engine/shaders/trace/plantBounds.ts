@@ -4,7 +4,7 @@ export const PLANT_BOUNDS = /* glsl */ `
 const float PLANT_BOUND_MARGIN=.0005;
 const int HIT_BISECTIONS=12;
 /** Height (m) of the ramp behind a cliff from which shrubs grow. */
-const float SHRUBS_BEHIND_BRINK=22.;
+const float SHRUBS_BEHIND_BRINK=11.;
 /** Longest clear way (m) that counts where the coast fades out. */
 const float CLEAR_AT_EDGE=60.;
 /** Shortest stride (km) of a ray low over the shore. */

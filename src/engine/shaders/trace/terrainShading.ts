@@ -134,56 +134,99 @@ CoastCover coastCover(vec2 xz,Coast coast,float upness,float fp,vec4 fine){
   if(coast.share<=0.)return c;
   vec4 tufts=detailNoise(xz,.031,.43,fp);
   vec4 patches=detailNoise(xz,.12,.71,fp);
-  float fray=(patches.g-.48)*22.+(tufts.g-.48)*15.;
-  float turf=smoothstep(2.,17.,coast.inland+fray);
-  float level=smoothstep(.62,.84,upness+(tufts.b-.48)*.30);
+  vec4 clumps=detailNoise(xz,.0088,.27,fp);
+  // Behind the brink the turf first breaks into islands, then into single clumps with bare soil between them.
+  float shelter=smoothstep(4.,34.,coast.inland+(patches.g-.48)*46.+(tufts.g-.48)*17.);
+  float ragged=(tufts.b-.48)*1.25+(clumps.g-.48)*1.15+(clumps.b-.48)*.55;
+  float turf=smoothstep(-.10,.26,shelter*1.25-.42+ragged*(1.-.7*shelter));
+  float level=smoothstep(.60,.90,upness+(tufts.b-.48)*.34+(clumps.b-.48)*.26);
   c.bare=coast.share*(1.-turf*level);
   c.beach=coast.share*(1.-smoothstep(.22,.52,coast.hard+(tufts.g-.48)*.5))*(1.-smoothstep(1.4,3.8,coast.ground+(patches.g-.48)*5.))*smoothstep(.74,.90,upness);
   float reached=mix(.7,3.6,coast.hard)*(.35+1.35*patches.b)+(tufts.b-.48)*2.2+(fine.a-.48)*1.4;
   c.wet=coast.share*(1.-smoothstep(reached*.45,max(reached,.3),coast.ground));
   // On the brink lie thin soil, dead stalks and low mats of plants that stand the salt.
   c.earth=coast.share*level*smoothstep(4.,9.,coast.ground+(tufts.a-.48)*6.)*(1.-c.beach);
-  vec3 soil=mix(vec3(.105,.082,.056),vec3(.19,.158,.112),tufts.g);
+  vec3 soil=mix(vec3(.082,.070,.054),vec3(.150,.134,.108),tufts.g*.5+clumps.b*.5)*(.72+.58*fine.a);
   vec3 mats=mix(vec3(.050,.062,.026),vec3(.105,.066,.036),smoothstep(.40,.62,patches.a));
   c.earthColour=mix(soil,mats*(.65+.7*tufts.b),smoothstep(.40,.56,tufts.b*.5+patches.g*.5));
   return c;
 }
 
-/** Sizes (m) of the blocks into which joints cut the rock by the sea (x), and how far their faces lean (y). */
-const int JOINT_SCALES=3;
-const vec2 JOINTED[3]=vec2[3](vec2(4.6,.85),vec2(1.35,.70),vec2(.37,.60));
-/** How far grit and small chips tilt the surface of that rock. */
-const float ROCK_GRIT=.75;
+/** Spacing (m) of the joints that cross the beds of the rock by the sea, along two headings (radians). */
+const int JOINT_SETS=2;
+const vec2 JOINT_SET[2]=vec2[2](vec2(7.3,.62),vec2(4.1,2.05));
 
-/** Rock cut into blocks along joints: lean of the face of a block (xyz) and its tone, dark in an open joint (w). */
-vec4 jointedRock(vec3 p,float fp){
-  vec4 warp=solidNoise(p,.021,fp);
-  vec4 cut=vec4((solidNoise(p,.0023,fp).gba-.48)*ROCK_GRIT,1.);
-  for(int scale=0;scale<JOINT_SCALES;scale++){
-    float size=JOINTED[scale].x;
+/** How open the joints of one set are at a point (0..1). Each has its own place, runs on through a few beds only, and most are closed. */
+float openJoint(vec3 m,vec2 joints,float bed,float fp){
+  vec2 heading=vec2(cos(joints.y),sin(joints.y));
+  float along=(dot(m.xz,heading)+m.y*.24)/joints.x;
+  float home=floor(along+.5),open=0.;
+  vec3 r=hashCell(ivec3(int(home),int(floor(bed*.37+home*.61)),int(joints.x)),709u);
+  float width=.012+.045*r.z*r.z;
+  float gap=abs(along-home-(r.x-.5)*.7);
+  float seen=1.-smoothstep(.02,.10,fp*1000./joints.x);
+  return seen*(1.-smoothstep(width*.3,width+fp*1000./joints.x,gap))*smoothstep(.58,.95,r.y);
+}
+
+/** Sizes (m) of the pieces into which that rock breaks (x), and how far their faces lean (y). */
+const int BREAK_SCALES=2;
+const vec2 BROKEN[2]=vec2[2](vec2(3.3,.95),vec2(.95,.80));
+
+/**
+ * Lean of the flat faces that broken rock shows. Neighbours differ only in how they catch the light: a line round each
+ * would turn the cliff into crackle. Some stretches are massive and hardly show their pieces.
+ */
+vec3 brokenFaces(vec3 p,vec4 bend,vec4 grit,float fp){
+  vec3 lean=vec3(0);
+  for(int scale=0;scale<BREAK_SCALES;scale++){
+    float size=BROKEN[scale].x;
     float seen=1.-smoothstep(.12,.5,fp*1000./size);
+    seen*=.35+.65*smoothstep(.36,.54,(scale==0?bend.g:bend.a)*.7+grit.b*.3);
     if(seen<=0.)continue;
-    // The beds dip, and blocks are wider than they are high.
-    vec3 m=p*1000.+(warp.gba-.48)*size*vec3(.55,.40,.55);
-    m.y+=.31*m.x-.22*m.z;
-    m/=size*vec3(1.,.50,.83);
-    vec3 home=floor(m);
-    vec2 near=vec2(9.);
-    vec3 seed=vec3(.5);
+    vec3 m=p*1000.+(bend.gba-.48)*size*1.9+(grit.gba-.48)*size*.55;
+    m.y+=(BED_DIP.x*m.x+BED_DIP.y*m.z)*.001;
+    m/=size*vec3(1.,.62,.86);
+    vec3 home=floor(m),seed=vec3(.5);
+    float near=9.;
     for(int k=0;k<27;k++){
       vec3 cell=home+vec3(k%3-1,(k/3)%3-1,k/9-1);
       vec3 r=hashCell(ivec3(cell),709u+uint(scale));
       vec3 d=abs(m-cell-.1-.8*r);
-      // Between round and square, so that the sides of the blocks are flat.
-      float far=mix(length(d),max(d.x,max(d.y,d.z))*1.25,.80);
-      if(far<near.x){near=vec2(far,near.x);seed=r;}
-      else near.y=min(near.y,far);
+      float far=mix(length(d),max(d.x,max(d.y,d.z))*1.25,.55);
+      if(far<near){near=far;seed=r;}
     }
-    float open=smoothstep(.55,.95,fract(seed.x*7.3+seed.z*3.1));
-    float joint=1.-smoothstep(.0,.03+.09*open+fp*700./size,near.y-near.x);
-    cut.xyz+=(fract(seed.yzx*5.7)-.5)*seen*JOINTED[scale].y;
-    cut.w*=mix(1.,(.84+.32*fract(seed.y*9.1))*(1.-(.03+.42*open)*joint),seen);
+    lean+=(fract(seed.yzx*5.7)-.5)*seen*BROKEN[scale].y;
   }
+  return lean;
+}
+
+/** The rock by the sea in its beds: lean of the face (xyz), and tone (w), dark in the seams between beds and in open joints. */
+vec4 beddedRock(vec3 p,vec3 n,float fp){
+  vec2 q=p.xz+waveOffset+COAST_SEAT;
+  vec4 bite=detailNoise(q,.23,.57,fp);
+  vec4 bend=solidNoise(p,.029,fp);
+  vec4 grit=solidNoise(p,.0061,fp);
+  vec4 cut=vec4((solidNoise(p,.0013,fp).gba-.48)*.95+(grit.gba-.48)*.55+brokenFaces(p,bend,grit,fp),1.);
+  float level=bedLevel(q,(p.y-waterLevel)*1000.,bite)+(bend.b-.48)*1.1+(grit.g-.48)*.14;
+  // Only faces show their beds, and nowhere all of them: they fade along the cliff where the rock is massive.
+  float face=smoothstep(.12,.5,1.-n.y);
+  float thickness=BED_METRES.y;
+  for(int i=0;i<3;i++){
+    float seen=1.-smoothstep(.12,.45,fp*1000./thickness);
+    if(seen<=0.)break;
+    float at=level/thickness,bed=floor(at),within=at-bed;
+    vec3 r=hashCell(ivec3(int(bed),i,43),727u);
+    float shown=face*seen*smoothstep(.40,.62,(i==0?bend.g:i==1?bend.a:grit.b)*.7+r.x*.32);
+    float seam=1.-smoothstep(0.,.10+.12*r.y+fp*1000./thickness,within);
+    // A seam opens here and closes further on. Drawn whole, it would run round the cliff like a pencil line.
+    seam*=smoothstep(.44,.66,(i==0?grit.g:bend.g)*.45+bend.a*.55);
+    cut.w*=1.+shown*((r.z-.5)*.30-.26*seam);
+    // The top of a bed catches the sky, and the seam below the next one leans into the shade.
+    cut.y+=shown*(.34*smoothstep(.72,1.,within)-.42*seam);
+    thickness*=.37;
+  }
+  vec3 metres=p*1000.+(bend.gba-.48)*2.6;
+  for(int i=0;i<JOINT_SETS;i++)cut.w*=1.-.46*face*openJoint(metres,JOINT_SET[i],level/BED_METRES.x,fp);
   return cut;
 }
 
@@ -209,7 +252,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float ao=s.z,convex=s.w;
   float fp=footprintDistance*pixelAngle;
   vec2 hf=plainGroundSample(xz,footprintDistance);
-  Coast coast=Coast(0.,0.,0.,-1e4,0.,1e3);
+  Coast coast=Coast(0.,0.,0.,-1e4,0.,0.,1e3);
   if(isOcean>.5&&footprintDistance<COAST_RANGE.y){
     coast=coastAt(xz,hf,fp);
     hf.x=mix(hf.x,hf.y+coast.ground*.001,coastFade(footprintDistance));
@@ -235,6 +278,9 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   Gullies gully=gulliesAt(xz,baked,rel,fp,GULLY_OCTAVES,gulliesLeft(p,baked.y,fp));
   vec2 uphill=sideRise(xz);
   float talus=screeBelowWalls(xz,baked,uphill,ground,(fine.g-.48)*.35)*aboveWater*(1.-duneStrength);
+  // The sea wears its cliffs faster than rain can cut them.
+  gully.slope*=1.-.75*coast.share;
+  gully.carved*=1.-.60*coast.share;
   // Loose stones fill the gullies. Only faint streaks run down an apron.
   gully.slope*=1.-.80*talus;
   gully.carved*=1.-.72*talus;
@@ -313,17 +359,19 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float sandMantle=aridity>.05?sat(smoothstep(.62,.92,nBase.y)*aridity+duneStrength*.95):0.;
   float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand)*(1.-.75*talus),boulder)*(1.-sandMantle*.78);
   vec4 bump=rockiness>.01?rockBump(p,n,fp):vec4(n,0.);
-  n=normalize(mix(n,bump.xyz,rockiness*(1.-.85*snowCover)));
+  // Nothing grows or gathers on the rock by the sea to fill its cracks.
+  float fresh=1.+.8*coast.share;
+  n=normalize(mix(n,bump.xyz,rockiness*fresh*(1.-.85*snowCover)));
   vec4 jointed=vec4(0.,0.,0.,1.);
   if(coast.share>.01&&rockiness>.01){
-    jointed=jointedRock(p,fp);
+    jointed=beddedRock(p,nBase,fp);
     float stony=rockiness*coast.share*smoothstep(.04,.30,1.-nBase.y);
     n=normalize(n+jointed.xyz*stony);
   }
   // Snow evens out the ground under it: its surface follows the slope, with a trace of the gullies.
   n=normalize(mix(n,normalize(vec3(nBase.x-gully.slope.x*.22,nBase.y,nBase.z-gully.slope.y*.22)),.88*snowCover));
   vec2 beds=rockBeds(xz,ground,fp);
-  vec3 rock=rockAlbedo(p,fp,drainage,beds,carved)*rockSeries(p,ground,fp)*clamp(1.+bump.w*.95,.52,1.15);
+  vec3 rock=rockAlbedo(p,fp,drainage,beds,carved)*rockSeries(p,ground,fp)*clamp(1.+bump.w*.95*fresh,.42,1.15);
   // The riser of each bed is shaded by the overhang of the one above.
   rock*=mix(.97,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
@@ -531,7 +579,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   albedo=mix(albedo,snowColour,snowCover*(1.-distantWoods*.7));
 
   float cover=cloudShadow(p);
-  float ridgeShade=textureLod(shadowTex,xz/tileSize,0.).r;
+  float ridgeShade=ridgeLight(xz,fp);
   float sunVis=sunShadow(ridgeShade)*cover;
   // At the edge of a shadow the last light has crossed the most air, so blue fades first.
   vec3 penumbra=pow(vec3(max(ridgeShade,.001)),vec3(0.,.2,.5));

@@ -118,12 +118,16 @@ float duneField3D(ivec3 baseTile,vec3 fracTile){
 
 /** Cells per 48 km tile of the bays along a coast, of the coves in them and of the points between coves. */
 const ivec3 BAY_CELLS=ivec3(19,47,113);
-/** How far (km) the widest bends raise or lower the shore. It rises so gently that this moves its line by some 200 m. */
-const float BAY_LIFT_KM=.021;
-float coastalBends(ivec3 tile,vec3 place){
-  float bends=worldNoise(tile,place,BAY_CELLS.x,811u)+.62*worldNoise(tile,place,BAY_CELLS.y,821u);
-  if(gridHolds(BAY_CELLS.z,3.))bends+=.34*worldNoise(tile,place,BAY_CELLS.z,823u);
-  return -bends*BAY_LIFT_KM;
+/** How far (km) the widest bends raise or lower a gentle shore, and how much more for each unit of slope of the land behind it: a steep one needs more to move its line as far. */
+const float BAY_LIFT_KM=.026,BAY_LIFT_PER_SLOPE=.75;
+/** Slope of the land past which its bays grow no deeper. */
+const float STEEPEST_BAY=.16;
+/** Height (km) above and below the sea from which the bends fade, and where they end. */
+const vec2 BAY_REACH_KM=vec2(.05,.30);
+float coastalBends(ivec3 tile,vec3 place,float slope){
+  float bends=worldNoise(tile,place,BAY_CELLS.x,811u)+.92*worldNoise(tile,place,BAY_CELLS.y,821u);
+  if(gridHolds(BAY_CELLS.z,3.))bends+=.80*worldNoise(tile,place,BAY_CELLS.z,823u);
+  return -bends*(BAY_LIFT_KM+BAY_LIFT_PER_SLOPE*min(slope,STEEPEST_BAY));
 }
 
 float geoLonDelta(float lon,float center){
@@ -399,7 +403,7 @@ void main(){
 
   // The global map knows a coast only as a smooth line. Resistant rock stands out as headlands, and bays lie between.
   float openCoast=coastal*(1.-isArchipelago)*(1.-inFjord)*(1.-lakeMask);
-  if(openCoast>.01)localHeightKm+=coastalBends(baseTile,fracPos)*openCoast*(1.-smoothstep(.02,.15,abs(localHeightKm)));
+  if(openCoast>.01)localHeightKm+=coastalBends(baseTile,fracPos,realSlope)*openCoast*(1.-smoothstep(BAY_REACH_KM.x,BAY_REACH_KM.y,abs(localHeightKm)));
 
   // The patch gets its walls after erosion. The map of the region has no erosion, so it gets them here.
   if(regional>.5&&cliffs>0.){

@@ -79,7 +79,7 @@ const int MODEL_SHADOW_STEPS=28;
 #else
 const int MODEL_SHADOW_STEPS=24;
 #endif
-const float MODEL_SHADOW_REACH=.12, MODEL_SHADOW_SHARPNESS=17.;
+const float MODEL_SHADOW_REACH=.12, COAST_SHADOW_REACH=.34, MODEL_SHADOW_SHARPNESS=17.;
 #ifdef FOLIAGE_VOLUME
 // Foliage of modelled trees is a volume, like cloud. Extinction per metre: spruce, larch, broadleaf.
 const vec3 FOLIAGE_EXTINCTION=vec3(15.,3.5,6.);

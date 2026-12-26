@@ -111,7 +111,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     if(!probing&&s>WAVE_LIMIT_KM&&maxHeight<=waterLevel)return -1.;
     // The baked shadow misses boulders and the ledges between height samples.
     // Check their silhouettes at the same detail level as the visible surface.
-    bool localShadow=shadowStep&&quality!=0&&s>0.&&plants.sunReach<.048;
+    bool localShadow=shadowStep&&quality!=0&&s>0.&&plants.sunReach<(isOcean>.5?COAST_SHADOW_REACH:.048);
     SceneGaps gaps=sceneGaps(pFlat,s,blurAtStart+s*blurGrowth,exactWithin,!probing||probe==0||localShadow);
     if(probing){
       if(localShadow){
@@ -119,7 +119,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
         // unscaled, they printed a wall in raking light with stripes.
         float steepness=1./max(bakedNormal(surfaceAt(p.xz)).y,.12);
         float bias=(.00009+.36*s*pixelAngle)*steepness;
-        float spread=(.00005+plants.sunReach*.011)*steepness;
+        // Near its rock a shadow is sharp. Far out the steps are long, and only a soft edge hides them.
+        float softness=isOcean>.5?mix(.009,.024,smoothstep(.02,.12,plants.sunReach)):.011;
+        float spread=(.00005+plants.sunReach*softness)*steepness;
         plants.shade=min(plants.shade,smoothstep(-spread,spread,gaps.soil+bias));
       }
       if(!addProbeSample(plants,probe,gaps))break;

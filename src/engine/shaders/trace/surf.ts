@@ -7,7 +7,7 @@ struct Surf{
 };
 
 /** Reach (m) of the surf from the edge of the land, off a cliff and off a beach. */
-const vec2 SURF_REACH=vec2(34.,78.);
+const vec2 SURF_REACH=vec2(42.,78.);
 /** How much light the foam by the shore sends back, as a share of that of a fresh breaker at sea. */
 const float SURF_WHITE=.38;
 
@@ -51,22 +51,27 @@ Surf surfAt(vec2 xz,Coast c,Wave wave,Wave cross,float depth,float exposure,floa
   float phase=wave.phase+(sets.b-.48)*7.+(gaps.g-.48)*4.2+.45*sin(cross.phase);
   float age=fract(-phase/TAU);
   float fresh=exp(-age*7.)+exp(-(1.-age)*26.);
-  float strong=smoothstep(.42,.60,gaps.b*.55+sets.a*.45+.10*(beaten-.5));
-  float shoals=(1.-smoothstep(3.4,7.5,depth))*smoothstep(.1,.9,depth);
+  // A breaker is long along its crest and narrow across it.
+  vec2 crest=vec2(dot(xz,swell.xy)*1.7,dot(xz,vec2(-swell.y,swell.x))*.45);
+  vec4 run=detailNoise(crest-vec2(cloudTime*.0009,0.),.13,.39,fp);
+  float strong=smoothstep(.43,.58,run.g*.60+sets.a*.40+.12*(beaten-.5));
+  float shoals=(1.-smoothstep(2.6,5.6,depth))*smoothstep(.1,.9,depth);
   float breaker=fresh*strong*shoals*beaten*(1.-smoothstep(width*.5,width,away));
   // The wash climbs a rock as the wave arrives and drains off again, so the collar breathes along its length.
   float surge=.5+.5*cos(phase+.8);
-  float collarWidth=(.6+4.6*surge*surge)*(.35+1.1*beaten)*(.30+1.2*smoothstep(.34,.62,gaps.a));
+  float collarWidth=(1.+6.2*surge*surge)*(.40+1.1*beaten)*(.25+1.25*smoothstep(.34,.62,gaps.a));
   float collar=1.-smoothstep(collarWidth*.25,collarWidth,max(c.reach,0.));
-  float residue=s.zone*exp(-away/(width*.52))*(.16+.52*exp(-age*2.1))*(.25+.90*beaten);
-  float amount=sat(max(residue,max(breaker*.95,collar*(.45+.55*surge))));
+  float residue=s.zone*exp(-away/(width*.52))*(.24+.56*exp(-age*2.1))*(.25+.95*beaten);
+  float amount=sat(max(residue,max(breaker*.95,collar*(.62+.38*surge))));
   // Eddies gather the foam here and leave the water open there.
   amount*=mix(smoothstep(.36,.56,gaps.b*.55+gaps.a*.45),1.,.35+.5*breaker);
   // Old foam is a film one sees through. Water that breaks now is white all through.
   float dense=sat(max(breaker*1.1,collar*(.05+.70*surge*surge*smoothstep(.40,.60,gaps.g))));
   float lace=foamLace(xz,swell.xy*.8,amount,dense,fp);
-  s.foam=lace*mix(.46,.95,dense)*smoothstep(0.,.12,amount)*exposure;
-  s.aerated=sat(.75*breaker+.55*collar+.5*residue)*exposure;
+  // Foam that runs out fades as a whole. Otherwise its last spots would lie on deep water like scraps of paper.
+  s.foam=lace*mix(.46,.95,dense)*smoothstep(.05,.42,amount+.3*dense)*exposure;
+  // Bubbles hang only where the foam has just been stirred in. A ring of them round every rock would look painted.
+  s.aerated=sat(.70*breaker+(.24*collar+.34*residue)*smoothstep(.12,.75,lace+.5*(gaps.g-.3)))*exposure;
   return s;
 }
 `;
