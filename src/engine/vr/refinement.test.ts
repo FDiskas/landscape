@@ -93,7 +93,7 @@ describe("Refinement", () => {
 
 describe("bakingStages", () => {
   test("can be traced one whole sphere at a time", () => {
-    const refinement = new Refinement(bakingStages("mobile"));
+    const refinement = new Refinement(bakingStages("mobile", 12));
     for (const mostStages of [1, 2, 3]) {
       for (const { forward } of CUBE_FACES) {
         for (let tile = refinement.next(forward, mostStages); tile; tile = refinement.next(forward, mostStages)) refinement.complete(tile);
@@ -103,7 +103,8 @@ describe("bakingStages", () => {
   });
 
   test("begins with the distances and ends with the finest picture", () => {
-    const stages = bakingStages("desktop");
+    const stages = bakingStages("desktop", 12);
+    expect(stages).toHaveLength(13);
     expect(stages[0]).toMatchObject({ faceSize: 256, lod: 3 });
     expect(stages.at(-1)).toMatchObject({ faceSize: 2048, lod: 0, sample: stages.length - 2 });
   });

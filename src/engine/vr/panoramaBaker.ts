@@ -1,17 +1,16 @@
 import type { DeviceClass } from "../capabilities";
 import { createFramebuffer, createTexture2D, deleteRenderTexture, GpuContextLostError, type ShaderProgram } from "../gl";
 import type { GpuFence, GpuFences } from "../landscapeRenderer";
+import { QUICK_DETAIL, type BakeDetail } from "./bakeDetail";
 import { BakePace } from "./bakePace";
 import { compress, packBaked } from "./bakedFile";
 import { CUBE_FACES } from "./cubeFaces";
 import type { Panorama } from "./panorama";
 import type { Stage } from "./refinement";
 
-/** Edge (px) of a stored face, at most: about as fine as a Quest 3 can show, at half the memory of the next useful size. */
-const LARGEST_BAKED_FACE = 1536;
-const SMALL_IMAGE = { type: "image/webp", quality: 0.92 } as const;
+const IMAGE_TYPE = "image/webp";
 /** WebP keeps every pixel at quality 1. */
-const EXACT_IMAGE = { type: "image/webp", quality: 1 } as const;
+const EXACT_QUALITY = 1;
 /** A face of black sky stays below this without any loss, and small stars need that. */
 const MOST_EXACT_BYTES = 512 * 1024;
 /** Few enough that the display of the device stays fluid. */
@@ -48,6 +47,8 @@ export interface BakeOptions {
   readonly onProgress?: (share: number) => void;
   /** A slow GPU averages fewer rays, so that nobody waits much longer than this. */
   readonly timeLimitMs?: number;
+  /** `QUICK_DETAIL` when left out. */
+  readonly detail?: BakeDetail;
 }
 
 /** The panorama to store, and what is needed to trace it. */
@@ -67,8 +68,9 @@ export interface BakeSource {
 export async function bakePanorama(source: BakeSource, options: BakeOptions = {}): Promise<Blob> {
   await traceEverywhere(source, options);
   const { panorama } = source;
+  const { detail = QUICK_DETAIL } = options;
   const distances = Float16Array.from(CUBE_FACES.keys().flatMap((face) => panorama.readDistances(face)));
-  return packBaked({ faces: await encodeFaces(source), distances: await compress(new Blob([distances])) });
+  return packBaked({ faces: await encodeFaces(source, detail), distances: await compress(new Blob([distances])) });
 }
 
 async function traceEverywhere(
@@ -93,8 +95,8 @@ async function traceEverywhere(
   await panorama.settle();
 }
 
-async function encodeFaces({ gl, panorama, faceProgram }: BakeSource): Promise<Blob[]> {
-  const edge = Math.min(LARGEST_BAKED_FACE, panorama.faceSize);
+async function encodeFaces({ gl, panorama, faceProgram }: BakeSource, { largestFace, imageQuality }: BakeDetail): Promise<Blob[]> {
+  const edge = Math.min(largestFace, panorama.faceSize);
   const size = { width: edge, height: edge };
   const texture = createTexture2D(gl, { ...size, internalFormat: gl.RGBA8 });
   const target = { texture, framebuffer: createFramebuffer(gl, texture) };
@@ -111,7 +113,7 @@ async function encodeFaces({ gl, panorama, faceProgram }: BakeSource): Promise<B
       gl.readPixels(0, 0, edge, edge, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(image.data.buffer));
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       context.putImageData(image, 0, 0);
-      images.push(await encode(canvas));
+      images.push(await encode(canvas, imageQuality));
     }
     return images;
   } finally {
@@ -119,7 +121,7 @@ async function encodeFaces({ gl, panorama, faceProgram }: BakeSource): Promise<B
   }
 }
 
-async function encode(canvas: OffscreenCanvas): Promise<Blob> {
-  const exact = await canvas.convertToBlob(EXACT_IMAGE);
-  return exact.size <= MOST_EXACT_BYTES ? exact : canvas.convertToBlob(SMALL_IMAGE);
+async function encode(canvas: OffscreenCanvas, quality: number): Promise<Blob> {
+  const exact = await canvas.convertToBlob({ type: IMAGE_TYPE, quality: EXACT_QUALITY });
+  return exact.size <= MOST_EXACT_BYTES ? exact : canvas.convertToBlob({ type: IMAGE_TYPE, quality });
 }

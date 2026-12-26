@@ -25,21 +25,22 @@ void main(){
 `;
 
 /**
- * Moves a finished tile into the panorama. Its small format keeps 6 bits of red and green and 5 of blue below the
- * leading one, too few for a smooth sky, so noise as large as one step hides the steps.
+ * Moves a finished tile into the panorama. A small format keeps too few bits for a smooth sky, so noise hides the
+ * steps: as large as a step of `noiseBits` below the leading one.
  */
 export const STORE_TILE = /* glsl */ `
 ${COMMON}
 // Light, and in the fourth number the distance (km) that it comes from.
 uniform sampler2D tileTex;
 uniform vec2 tileOrigin;
+uniform vec3 noiseBits;
 layout(location=0) out vec4 frag;
 layout(location=1) out float distanceKm;
 void main(){
   ivec2 texel=ivec2(gl_FragCoord.xy)-ivec2(tileOrigin);
   vec4 traced=texelFetch(tileTex,texel,0);
   vec3 light=max(traced.rgb,0.);
-  vec3 stepSize=exp2(floor(log2(max(light,vec3(1e-4))))-vec3(6,6,5));
+  vec3 stepSize=exp2(floor(log2(max(light,vec3(1e-4))))-noiseBits);
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,7),503u).xyz-.5;
   frag=vec4(max(light+noise*stepSize,0.),1);
   distanceKm=traced.a;

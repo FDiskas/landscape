@@ -6,6 +6,7 @@ import { CUBE_FACES, faceDirection } from "./cubeFaces";
 import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
 import { nearestOf } from "./depthScale";
 import { DepthSurface } from "./depthSurface";
+import type { LightFormat } from "./lightFormat";
 import { Refinement, type RefinementTile, type Stage } from "./refinement";
 import { TileCursor } from "./tileCursor";
 import type { TileTracer, TracedView } from "./tileTracer";
@@ -20,8 +21,8 @@ export interface PanoramaSource {
   readonly view: TracedView;
   /** From coarse to fine. */
   readonly stages: readonly Stage[];
-  /** Format of the light: without alpha and with few bits, because it takes most of the memory. */
-  readonly colorFormat: number;
+  /** What keeps the light. It takes most of the memory. */
+  readonly light: LightFormat;
   readonly programs: PanoramaPrograms;
   readonly tracer: TileTracer;
 }
@@ -71,7 +72,7 @@ export class Panorama {
     const finest = stages.at(-1)!.faceSize;
     this.distanceFaceSize = Math.min(DISTANCE_FACE_SIZE, finest);
     this.color = createCube(gl, {
-      internalFormat: source.colorFormat,
+      internalFormat: source.light.internalFormat,
       faceSize: finest,
       levels: 1 + Math.log2(finest),
       filters: { min: gl.LINEAR_MIPMAP_LINEAR, mag: gl.LINEAR },
@@ -251,7 +252,7 @@ export class Panorama {
     gl.viewport(0, 0, stage.faceSize, stage.faceSize);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(origin[0], origin[1], edge, edge);
-    this.source.programs.store.use({ ...inputs, tileOrigin: origin });
+    this.source.programs.store.use({ ...inputs, tileOrigin: origin, noiseBits: this.source.light.noiseBits });
     if (stage.sample > 0) {
       gl.enable(gl.BLEND);
       gl.blendColor(0, 0, 0, 1 / (stage.sample + 1));

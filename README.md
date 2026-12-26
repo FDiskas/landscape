@@ -47,7 +47,7 @@ It starts without live 3D: a gallery scene shows its finished picture, and **Ent
 
 ### Finished VR pictures
 
-`bun run vr-scenes` traces every gallery scene into `src/assets/vr/` (0.6 to 2.5 MB each, under a minute each on an Apple M4 Pro). `bun run vr-scenes <scene id>` makes one, `--force` makes them in any case. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` makes the stored pictures outdated: run the command again, and it replaces them. Until then VR paints those scenes itself.
+`bun run vr-scenes` traces every gallery scene into `src/assets/vr/` in the best quality (about 2 to 6 MB each, one to two minutes each on an RTX 4080 SUPER). `bun run vr-scenes <scene id>` makes one, `--force` makes them in any case. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` makes the stored pictures outdated: run the command again, and it replaces them. Until then VR paints those scenes itself.
 
 ### Finished opening pictures
 

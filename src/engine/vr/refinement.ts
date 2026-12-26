@@ -32,7 +32,6 @@ const FINEST: Readonly<Record<DeviceClass, { readonly faceSize: number; readonly
   mobile: { faceSize: 1024, samples: 2 },
   desktop: { faceSize: 2048, samples: 4 },
 };
-const BAKED_SAMPLES = 12;
 /** Edge (px) of the largest tile: one mesh patch of the finest panorama. */
 export const LARGEST_TILE = FINEST.desktop.faceSize / PATCHES_PER_SIDE;
 /** Up to this size the whole sphere is traced; beyond it only what is seen, so that the headset can rest. */
@@ -66,12 +65,12 @@ export function stagesFor(deviceClass: DeviceClass, limit = Number.POSITIVE_INFI
   });
 }
 
-/** The stages of a picture that is stored: distances first, then as many rays per pixel as a still deserves. */
-export function bakingStages(deviceClass: DeviceClass): Stage[] {
+/** The stages of a picture that is stored: distances first, then the rays of each pixel. */
+export function bakingStages(deviceClass: DeviceClass, samples: number): Stage[] {
   const { faceSize } = FINEST[deviceClass];
   const detail = { quality: QUALITY.final, waterDetail: 1 };
   const distances: Stage = { faceSize: EVERYWHERE_FACE_SIZE, lod: Math.log2(faceSize / EVERYWHERE_FACE_SIZE), sample: 0, ...detail };
-  return [distances, ...Array.from({ length: BAKED_SAMPLES }, (_, sample): Stage => ({ faceSize, lod: 0, sample, ...detail }))];
+  return [distances, ...Array.from({ length: samples }, (_, sample): Stage => ({ faceSize, lod: 0, sample, ...detail }))];
 }
 
 const angleBetween = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.max(-1, dot(a, b))));

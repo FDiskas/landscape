@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { requestedBackend } from "../engine/rendererChoice";
+import { FINEST_DETAIL } from "../engine/vr/bakeDetail";
 import type { ImageFormat } from "./exportImage";
 import { POSTERS, POSTER_SIZE } from "./posters";
 import { allPreRenderedPreviews } from "./previewKey";
@@ -7,6 +9,9 @@ import { VR_SCENES } from "./vrScenes";
 
 const PREVIEW_FORMAT: ImageFormat = { type: "image/jpeg", quality: 0.86 };
 const POSTER_FORMAT: ImageFormat = { type: "image/webp", quality: 0.84 };
+
+/** The function that the scripts add to the page, to hear how much of a picture is done (0 to 1, as text). */
+export const PROGRESS_BINDING = "__reportPrerenderProgress";
 
 /** What the scripts that make files in advance call on a page opened with `?prerender=1`. All return data URLs. */
 export interface PrerenderHost {
@@ -18,6 +23,7 @@ export interface PrerenderHost {
 declare global {
   interface Window {
     __prerender?: PrerenderHost;
+    [PROGRESS_BINDING]?: (share: string) => void;
   }
 }
 
@@ -56,7 +62,11 @@ async function renderPoster(controller: ViewportController, hash: string): Promi
 async function bakeVrScene(controller: ViewportController, hash: string): Promise<string> {
   const scene = VR_SCENES.find((candidate) => candidate.hash === hash);
   if (!scene) throw new Error(`Unknown VR scene: ${hash}`);
-  return toDataUrl(await controller.bakeVrScene(scene.view));
+  if (requestedBackend(location.search) === "webgpu" && controller.capabilities.backend !== "webgpu") {
+    throw new Error("WebGPU could not start in this Chrome, and WebGL may never finish here.");
+  }
+  const onProgress = (share: number) => window[PROGRESS_BINDING]?.(String(share));
+  return toDataUrl(await controller.bakeVrScene(scene.view, { onProgress, detail: FINEST_DETAIL }));
 }
 
 /** Whether a script opened this page to make pictures with it. */
