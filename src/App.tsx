@@ -324,7 +324,8 @@ export function App() {
     setSettings((current) => ({ ...current, time }));
   }, [controller, playing]);
   const startLive = useCallback(() => setIsLive(true), []);
-  const vr = useVr(controller, { camera, problem: error, pause, startLive });
+  const view = useMemo<ViewState>(() => ({ settings, camera }), [settings, camera]);
+  const vr = useVr(controller, { view, problem: error, pause, startLive, onSceneChosen: applyGalleryItem });
   const selectBackend = useCallback(
     (choice: BackendChoice) => {
       pause();
@@ -526,10 +527,9 @@ export function App() {
   );
 
   // A headset opens finished pictures without the page's renderer, unless that one can draw for it already.
-  const view = useMemo<ViewState>(() => ({ settings, camera }), [settings, camera]);
   const storedVrUrl = useMemo(() => vrSceneUrl(view), [view]);
   const usesStoredVr = vr.available && isHeadsetBrowser() && storedVrUrl !== null && !controller?.canDrawVr;
-  const storedVr = useStoredVr({ urls: usesStoredVr ? [storedVrUrl] : null, view });
+  const storedVr = useStoredVr({ urls: usesStoredVr ? [storedVrUrl] : null, view, onSceneChosen: applyGalleryItem });
   const vrMessage = storedVr.message ?? vr.message;
   const dismissVrMessage = useCallback(() => {
     storedVr.dismissMessage();

@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CameraState } from "../engine/camera";
+import type { ViewState } from "./urlState";
 import type { ViewportController } from "./viewport";
 import { describeCrash, describeVisit, reasonOf } from "./vrMessages";
+import { vrSceneOf } from "./vrScenes";
 import { detectVrSupport, type VrSupport } from "./vrSupport";
 import { visitInVr } from "./vrVisit";
 
 const NO_FLOAT_REASON = "This graphics chip cannot draw this view for a headset.";
 
 export interface VrPage {
-  readonly camera: CameraState;
+  readonly view: ViewState;
   /** Why the page cannot draw live 3D; null when nothing went wrong. */
   readonly problem: string | null;
   readonly pause: () => void;
   /** Starts the page's renderer where it waits to be asked for. */
   readonly startLive: () => void;
+  /** The person left VR in another gallery scene than the page shows. */
+  readonly onSceneChosen: (id: string) => void;
 }
 
 export interface VrControl {
@@ -58,8 +61,10 @@ export function useVr(controller: ViewportController | null, page: VrPage): VrCo
     setMessage(null);
     page.pause();
     page.startLive();
+    const view = controller?.snapshot() ?? page.view;
     visitInVr(xr, {
-      camera: controller?.camera ?? page.camera,
+      camera: view.camera,
+      startSceneId: vrSceneOf(view)?.id ?? null,
       findHost: () => latest.current.controller,
       findProblem: () => latest.current.page.problem,
     })
@@ -68,6 +73,7 @@ export function useVr(controller: ViewportController | null, page: VrPage): VrCo
           const summary = describeVisit(visit);
           console.info(summary);
           setMessage(summary);
+          if (visit.chosenSceneId !== null) latest.current.page.onSceneChosen(visit.chosenSceneId);
         },
         (problem) => {
           console.error("VR stopped.", problem);

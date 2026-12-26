@@ -5,6 +5,7 @@ import { sceneryOfStoredView } from "./storedScene";
 import { StoredVrScene } from "./storedVrScene";
 import type { ViewState } from "./urlState";
 import { describeVisit, reasonOf } from "./vrMessages";
+import { vrSceneOf } from "./vrScenes";
 import { runVrSession } from "./vrSession";
 
 const NO_PICTURE = "This scene has no finished VR picture.";
@@ -14,6 +15,8 @@ export interface StoredVrRequest {
   readonly urls: readonly string[] | null;
   /** What the picture shows. */
   readonly view: ViewState;
+  /** The person left VR in another gallery scene than this one. */
+  readonly onSceneChosen?: (id: string) => void;
 }
 
 export interface StoredVr {
@@ -34,7 +37,7 @@ interface Stage {
 type Loading = "loading" | "ready" | "failed";
 
 /** Loads the finished VR picture of a scene and opens it in the headset, without any 3D on the page. */
-export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
+export function useStoredVr({ urls, view, onSceneChosen }: StoredVrRequest): StoredVr {
   const [loading, setLoading] = useState<Loading>("loading");
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -80,6 +83,7 @@ export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
     runVrSession(xr, {
       gl,
       outlook: outlookFor(view.camera),
+      startSceneId: vrSceneOf(view)?.id ?? null,
       findScenery: () => sceneryOfStoredView(view),
       findPicture: () => {
         if (scene.hasFailed) throw new Error(NO_PICTURE);
@@ -89,7 +93,10 @@ export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
       onProgress: () => undefined,
     })
       .then(
-        (visit) => setMessage(describeVisit(visit)),
+        (visit) => {
+          setMessage(describeVisit(visit));
+          if (visit.chosenSceneId !== null) onSceneChosen?.(visit.chosenSceneId);
+        },
         (problem) => {
           console.error("VR stopped.", problem);
           setMessage(`VR stopped: ${reasonOf(problem)}`);
@@ -98,7 +105,7 @@ export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
       .finally(() => {
         isInVr.current = false;
       });
-  }, [view]);
+  }, [view, onSceneChosen]);
 
   const dismissMessage = useCallback(() => setMessage(null), []);
   return { progress: loading === "loading" ? progress : null, hasFailed: loading === "failed", message, dismissMessage, enter };

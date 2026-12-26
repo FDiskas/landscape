@@ -10,7 +10,7 @@ updated: 2026-12-26
 - VR draws a real depth mesh for each eye. At true scale it still looks flat: measured shift between the eyes is 0 px over most of the gallery views, because the land is hundreds of metres to kilometres away.
 - **Depth** (0 to 1, default 0.7) draws far things closer along the same direction, in the same order (`drawnMetres` in `vr/depthScale.ts`). **Eye distance** (1 to 20 times, default 1) moves the scene against each eye (`RoomAnchor.roomFromSceneFor`), so panels in the room stay in place.
 - Both are only uniforms and matrices: no new rays, and stored pictures work.
-- `VrPointers` reads controllers and hands, `DepthControls` holds the behaviour, `DepthPanel` draws. A press opens the panel, a press outside closes and saves it (localStorage).
+- `VrPointers` reads controllers and hands, `PanelControls` holds the behaviour, `PanelLayout` the places, `ControlPanel` draws. A press opens the panel, a press outside closes and saves it (localStorage). The same panel has the gallery and Exit VR ([[vr-gallery]]).
 
 ### Why
 - A new terrain mesh was rejected: at true scale it looks just as flat, and it loses trees, clouds and water.

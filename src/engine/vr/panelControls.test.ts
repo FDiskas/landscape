@@ -1,19 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import type { Vec3 } from "../catalog";
-import { DepthControls, type RoomPointer } from "./depthControls";
-import { PANEL_HEIGHT, PANEL_WIDTH, RESET_BUTTON, sliderOf, TRACK_LEFT, TRACK_RIGHT, type PanelPixel } from "./depthPanelLayout";
 import { DEFAULT_DEPTH_SETTINGS, MOST_EYE_DISTANCE, type DepthSettings } from "./depthScale";
+import { PanelControls, type RoomPointer } from "./panelControls";
+import { PanelLayout, type PanelBox, type PanelPixel, type SliderId } from "./panelLayout";
 import type { HeadPose } from "./roomAnchor";
 
 const HEAD: HeadPose = { position: { x: 0.1, y: 1.6, z: 0.2 }, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1, 1.6, 0.2, 1] };
 const HAND = {};
 const START: DepthSettings = { depth: 0.5, eyeDistance: 2 };
 const FRAME_S = 1 / 72;
+const LAYOUT = new PanelLayout(7);
 
 /** A person with one controller in front of the controls. */
 class Person {
   readonly saved: DepthSettings[] = [];
-  readonly controls = new DepthControls(START, (settings) => this.saved.push(settings));
+  readonly chosen: number[] = [];
+  exits = 0;
+  readonly controls = new PanelControls(LAYOUT, START, {
+    onClose: (settings) => this.saved.push(settings),
+    onScene: (index) => this.chosen.push(index),
+    onExit: () => this.exits++,
+  });
 
   /** One frame in which the controller points at a place of the panel. */
   point({ x, y }: PanelPixel, action: Partial<RoomPointer> = {}, seconds = FRAME_S): void {
@@ -35,19 +42,20 @@ class Person {
     const origin: Vec3 = [0.4, 1.2, 0.1];
     const { place } = this.controls;
     if (!place) return { origin, direction: [0, 0, -1] };
-    const [across, upward] = [(2 * x) / PANEL_WIDTH - 1, 1 - (2 * y) / PANEL_HEIGHT];
+    const [across, upward] = [(2 * x) / LAYOUT.width - 1, 1 - (2 * y) / LAYOUT.height];
     const along = (axis: 0 | 1 | 2) => place.centre[axis] + place.right[axis] * across + place.up[axis] * upward - origin[axis];
     return { origin, direction: [along(0), along(1), along(2)] };
   }
 }
 
-const onTrack = (id: keyof DepthSettings, share: number): PanelPixel => ({
-  x: TRACK_LEFT + share * (TRACK_RIGHT - TRACK_LEFT),
-  y: sliderOf(id).trackY,
-});
+function onTrack(id: SliderId, share: number): PanelPixel {
+  const { left, right, y } = LAYOUT.tracks[id];
+  return { x: left + share * (right - left), y };
+}
+const middleOf = ({ left, top, width, height }: PanelBox): PanelPixel => ({ x: left + width / 2, y: top + height / 2 });
 const OUTSIDE = { x: -50, y: 100 };
 
-describe("DepthControls", () => {
+describe("PanelControls", () => {
   test("stay closed until something is pressed", () => {
     const person = new Person();
     person.point({ x: 0, y: 0 });
@@ -89,7 +97,7 @@ describe("DepthControls", () => {
   test("follow the hand beyond the end of the track, outside the panel too", () => {
     const person = new Person().open();
     person.press(onTrack("depth", 0.5));
-    person.point({ x: PANEL_WIDTH + 200, y: -100 }, { isHeld: true });
+    person.point({ x: LAYOUT.width + 200, y: -100 }, { isHeld: true });
     expect(person.controls.settings.depth).toBe(1);
   });
 
@@ -123,8 +131,32 @@ describe("DepthControls", () => {
 
   test("go back to the usual values", () => {
     const person = new Person().open();
-    person.press({ x: RESET_BUTTON.left + 10, y: RESET_BUTTON.top + 10 });
+    person.press(middleOf(LAYOUT.resetButton));
     expect(person.controls.settings).toEqual(DEFAULT_DEPTH_SETTINGS);
+  });
+
+  test("choose the scene that is pressed", () => {
+    const person = new Person().open();
+    person.press(middleOf(LAYOUT.tiles[5]!));
+    expect(person.chosen).toEqual([5]);
+  });
+
+  test("stay open after a scene is chosen, for the next one", () => {
+    const person = new Person().open();
+    person.press(middleOf(LAYOUT.tiles[0]!));
+    expect(person.controls.place).not.toBeNull();
+  });
+
+  test("leave by the exit button", () => {
+    const person = new Person().open();
+    person.press(middleOf(LAYOUT.exitButton));
+    expect(person.exits).toBe(1);
+  });
+
+  test("never leave by a press while closed", () => {
+    const person = new Person();
+    person.press(middleOf(LAYOUT.exitButton));
+    expect(person.exits).toBe(0);
   });
 
   test("move the slider under the pointer with the thumbstick", () => {

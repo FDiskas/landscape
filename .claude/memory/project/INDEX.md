@@ -29,6 +29,7 @@
 - [vr-stored-pictures](vr-stored-pictures.md) — finished VR pictures for gallery scenes (`bun run vr-scenes`) and shares sent to a Quest; light headset page; Chrome build for Windows. tags: vr, share, gallery, open_url, vrp, windows
 - [vr-lightning](vr-lightning.md) — live lightning over the still VR picture; picture depth hides the bolt; soft glow, reduced motion; test recipe. tags: vr, lightning, storm, quest
 - [vr-depth-panel](vr-depth-panel.md) — why true scale looks flat; Depth and Eye distance sliders in the headset; shared distance formula. tags: vr, depth, stereo, panel, controller
+- [vr-gallery](vr-gallery.md) — gallery and Exit VR on the headset panel; scene change without leaving VR, preload, switch time, fake-headset test. tags: vr, gallery, scene, exit, panel, preload
 - [vr-live-water-rain-rainbow](vr-live-water-rain-rainbow.md) — ripples, falling rain and the bow live over the still VR picture; effects map, LVR2 files, cost, test. tags: vr, water, rain, rainbow, quest
 - [refinement-pacing](refinement-pacing.md) — lag while the Refining bar shows; one short strip per frame; how to measure page lag. tags: refining, lag, strips, pacing, headset
 - [render-cost-and-reflections](render-cost-and-reflections.md) — GPU cost per part; faint reflections by Russian roulette; adaptive exports; rejected max mipmap; how to measure. tags: performance, reflection, export, gpu time

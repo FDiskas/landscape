@@ -14,6 +14,9 @@ const DISTANCE_UNIT = UNIT.history;
 const EFFECTS_UNIT = UNIT.refinement;
 const FULL_SHARPNESS = [0, 0, 0, 0] as const;
 
+/** Faces that are decoded at the same time: more are ready sooner, but each takes 16 MB until it is on the GPU. */
+const DECODED_AHEAD = 3;
+
 const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** A picture that was traced before: nothing is left to do but to look at it. */
@@ -33,17 +36,19 @@ export class BakedPicture implements VrPicture {
     this.program = createMeshProgram(gl, { vertex: BAKED_MESH_VERTEX, fragment: BAKED_MESH_FRAGMENT }, "VR stored eye");
   }
 
-  /** Unpacks a stored picture into the GPU, one face at a time, so that the page stays usable. */
+  /** Unpacks a stored picture into the GPU, one face in each task, so that the page stays usable. */
   static async open(gl: WebGL2RenderingContext, file: ArrayBuffer): Promise<BakedPicture> {
     const { faces, distances, effects: storedEffects } = unpackBaked(file);
-    const halfFloats = new Uint16Array(await decompress(distances));
-    const shares = storedEffects ? new Uint8Array(await decompress(storedEffects)) : new Uint8Array();
+    const bitmaps = decodeAhead(faces);
+    const [distanceBytes, effectBytes] = await Promise.all([decompress(distances), storedEffects && decompress(storedEffects)]);
+    const halfFloats = new Uint16Array(distanceBytes);
+    const shares = new Uint8Array(effectBytes ?? new ArrayBuffer(0));
     const distance = createDistances(gl, halfFloats);
     const effects = createEffects(gl, shares);
     let color: WebGLTexture | null = null;
     try {
-      for (const [face, image] of faces.entries()) {
-        const bitmap = await createImageBitmap(image, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+      for (const face of faces.keys()) {
+        const bitmap = await bitmaps(face);
         color ??= createCube(gl, {
           internalFormat: gl.RGBA8,
           faceSize: bitmap.width,
@@ -92,6 +97,23 @@ export class BakedPicture implements VrPicture {
     this.surface.dispose();
     this.program.dispose();
   }
+}
+
+/** Decodes the faces beside the page's own work. Ask for them in their order: each one asked for starts a later one. */
+function decodeAhead(faces: readonly Blob[]): (face: number) => Promise<ImageBitmap> {
+  const started: Promise<ImageBitmap>[] = [];
+  const startUpTo = (count: number) => {
+    for (const image of faces.slice(started.length, count)) {
+      const bitmap = createImageBitmap(image, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+      bitmap.catch(() => undefined); // Whoever asks for this face gets the problem.
+      started.push(bitmap);
+    }
+  };
+  startUpTo(DECODED_AHEAD);
+  return (face) => {
+    startUpTo(face + DECODED_AHEAD);
+    return started[face]!;
+  };
 }
 
 /** One empty texel for each face stands for a picture without effects. */

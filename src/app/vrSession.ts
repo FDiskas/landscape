@@ -4,10 +4,11 @@ import { GpuContextLostError } from "../engine/gl";
 import type { LightningFlash } from "../engine/lightning";
 import type { ResolvedScene } from "../engine/settings";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
-import { DepthControls } from "../engine/vr/depthControls";
-import { DepthPanel } from "../engine/vr/depthPanel";
+import { ControlPanel } from "../engine/vr/controlPanel";
+import { PanelControls } from "../engine/vr/panelControls";
+import { PanelLayout } from "../engine/vr/panelLayout";
 import { ProgressSign } from "../engine/vr/progressSign";
-import { multiply, RoomAnchor, type HeadPose, type Outlook } from "../engine/vr/roomAnchor";
+import { multiply, outlookFor, RoomAnchor, type HeadPose, type Outlook } from "../engine/vr/roomAnchor";
 import { PlatePainter, type RoomEye } from "../engine/vr/roomPlate";
 import { motionUniforms } from "../engine/vr/viewMotion";
 import { ViewStorm } from "../engine/vr/viewStorm";
@@ -16,6 +17,9 @@ import type { EyeView, VrPicture } from "../engine/vr/vrPicture";
 import { VrRain } from "../engine/vr/vrRain";
 import { calmMotion } from "./calmMotion";
 import { readDepthPreference, writeDepthPreference } from "./depthPreference";
+import { sceneryOfStoredView } from "./storedScene";
+import { StoredVrScene } from "./storedVrScene";
+import { VrGallery } from "./vrGallery";
 import { VrPointers } from "./vrPointers";
 
 /** The calmest rate a Quest offers. */
@@ -39,6 +43,8 @@ export interface VrStage {
   readonly gl: WebGL2RenderingContext;
   /** What lies straight ahead of the person at the start. */
   readonly outlook: Outlook;
+  /** The gallery scene that VR starts with; null when the view is none of them. */
+  readonly startSceneId: string | null;
   /** Asked in each frame until there is a picture to show or to paint; null until then. */
   readonly findPicture: () => VrPicture | null;
   /** Asked once there is a picture: the light and weather that belong to it. */
@@ -55,6 +61,8 @@ export interface VrReport {
   readonly pictureAfterSeconds: number | null;
   /** How far the sharpness of what the person saw last had come, 0 to 100. */
   readonly sharpnessPercent: number;
+  /** The gallery scene that the person went to and left from; null when that was the view VR started with. */
+  readonly chosenSceneId: string | null;
 }
 
 /** Asks for the target rate where the headset lets a page choose. Never wait for it: some headsets do not answer. */
@@ -76,12 +84,15 @@ const gazeOf = ({ matrix }: HeadPose): Vec3 => [-matrix[8]!, -matrix[9]!, -matri
  */
 class VrSession {
   private anchor: RoomAnchor | null = null;
-  private picture: VrPicture | null = null;
+  /** The picture of the view that VR started with. */
+  private startPicture: VrPicture | null = null;
+  private isLeaving = false;
   private readonly plates: PlatePainter;
   private readonly sign: ProgressSign;
   private readonly pointers: VrPointers;
-  private readonly controls: DepthControls;
-  private readonly panel: DepthPanel;
+  private readonly gallery: VrGallery;
+  private readonly controls: PanelControls;
+  private readonly panel: ControlPanel;
   private readonly lightning: VrLightning;
   private readonly rain: VrRain;
   private weather: { readonly scene: ResolvedScene; readonly storm: ViewStorm } | null = null;
@@ -104,8 +115,16 @@ class VrSession {
     this.plates = new PlatePainter(stage.gl);
     this.sign = new ProgressSign(stage.gl, this.plates);
     this.pointers = new VrPointers(session, stage.space);
-    this.controls = new DepthControls(readDepthPreference(deviceStorage), (settings) => writeDepthPreference(deviceStorage, settings));
-    this.panel = new DepthPanel(stage.gl, this.plates, this.controls);
+    this.gallery = new VrGallery({
+      startId: stage.startSceneId,
+      open: (url) => new StoredVrScene({ gl: stage.gl, urls: [url] }),
+    });
+    this.controls = new PanelControls(new PanelLayout(this.gallery.scenes.length), readDepthPreference(deviceStorage), {
+      onClose: (settings) => writeDepthPreference(deviceStorage, settings),
+      onScene: (index) => this.gallery.choose(index),
+      onExit: () => this.leave(),
+    });
+    this.panel = new ControlPanel(stage.gl, this.plates, { controls: this.controls, choice: this.gallery });
     this.lightning = new VrLightning(stage.gl);
     this.rain = new VrRain(stage.gl);
     // After a recentre, the way the person faces is again the way the scene's camera looks.
@@ -121,7 +140,9 @@ class VrSession {
 
   /** Call it after the session has ended. */
   finish(): VrReport {
+    const chosenSceneId = this.gallery.place?.scene.id ?? null;
     this.controls.close();
+    this.gallery.dispose();
     this.panel.dispose();
     this.sign.dispose();
     this.plates.dispose();
@@ -130,12 +151,27 @@ class VrSession {
     if (this.problem) throw this.problem;
     if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
     const { pictureAfterSeconds, sharpnessPercent } = this;
-    return { pace: this.stage.pacer.report, pictureAfterSeconds, sharpnessPercent };
+    return { pace: this.stage.pacer.report, pictureAfterSeconds, sharpnessPercent, chosenSceneId };
+  }
+
+  private leave(): void {
+    this.isLeaving = true;
+    void this.session.end();
+  }
+
+  private get picture(): VrPicture | null {
+    const { place } = this.gallery;
+    return place ? place.source.picture : this.startPicture;
+  }
+
+  private get outlook(): Outlook {
+    const { place } = this.gallery;
+    return place ? outlookFor(place.scene.view.camera) : this.stage.outlook;
   }
 
   private readonly onFrame = (now: number, xrFrame: XRFrame): void => {
     this.session.requestAnimationFrame(this.onFrame);
-    if (this.problem) return;
+    if (this.problem || this.isLeaving) return;
     try {
       this.drawFrame(now, xrFrame);
     } catch (problem) {
@@ -145,20 +181,22 @@ class VrSession {
   };
 
   private drawFrame(now: number, xrFrame: XRFrame): void {
-    const { gl, layer, space, pacer, outlook } = this.stage;
+    const { gl, layer, space, pacer } = this.stage;
     if (gl.isContextLost()) throw new GpuContextLostError();
     const frameMs = this.lastFrameAt > 0 ? now - this.lastFrameAt : 0;
     this.lastFrameAt = now;
-    if (this.pictureAfterSeconds !== null) pacer.record({ frameMs, isPainting: this.picture?.isPainting ?? false });
+    if (this.pictureAfterSeconds !== null) pacer.record({ frameMs, isPainting: this.isPreparing });
     const pose = xrFrame.getViewerPose(space);
     if (!pose) return;
     this.startedAt ||= now;
-    this.anchor ??= new RoomAnchor(pose.transform, outlook);
-    this.picture ??= this.stage.findPicture();
+    if (this.gallery.advance()) this.enterScene();
+    this.anchor ??= new RoomAnchor(pose.transform, this.outlook);
+    this.startPicture ??= this.stage.findPicture();
     const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
     const seconds = Math.min(LONGEST_STEP_S, frameMs / 1000);
     this.updateSign(pose.transform, gaze, seconds);
     this.updateControls(xrFrame, pose.transform, seconds);
+    if (this.isLeaving) return;
     if (this.picture?.canBeShown) this.weather ??= this.findWeather();
     if (this.weather && !this.isCalm) this.followStorm(this.weather.storm, { seconds: now / 1000, gaze });
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
@@ -166,11 +204,26 @@ class VrSession {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.drawEyes(pose, this.anchor);
     this.picture?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
-    if (this.picture?.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+    if (!this.picture?.canBeShown) return;
+    this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+    this.gallery.preload();
+  }
+
+  /** Work beside the eye pictures makes frames late, which says nothing about how long the eye pictures take. */
+  private get isPreparing(): boolean {
+    return this.gallery.openingId !== null || (this.picture?.isPainting ?? false);
+  }
+
+  /** The way the person faces becomes the way the new scene's camera looks. */
+  private enterScene(): void {
+    this.anchor = null;
+    this.weather = null;
+    this.flash = null;
   }
 
   private findWeather(): VrSession["weather"] {
-    const scenery = this.stage.findScenery();
+    const { place } = this.gallery;
+    const scenery = place ? sceneryOfStoredView(place.scene.view) : this.stage.findScenery();
     return scenery && { scene: scenery.scene, storm: new ViewStorm(scenery.scene, scenery.camera) };
   }
 
@@ -222,7 +275,8 @@ class VrSession {
   }
 
   private drawPlates(eye: RoomEye): void {
-    if (this.isSignShown) this.sign.drawEye(eye);
+    // The ring would lie behind the buttons of the panel.
+    if (this.isSignShown && !this.controls.place) this.sign.drawEye(eye);
     this.panel.drawEye(eye);
   }
 

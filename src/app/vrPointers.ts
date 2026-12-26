@@ -1,4 +1,4 @@
-import type { RoomPointer } from "../engine/vr/depthControls";
+import type { RoomPointer } from "../engine/vr/panelControls";
 
 /** Where the standard layout of controllers has the thumbstick's way to the side. */
 const STICK_AXIS = 2;
