@@ -37,6 +37,13 @@ export function likelyDisplayRate(frameTimes: readonly number[]): number {
   return COMMON_RATES.reduce<number>((best, common) => (Math.abs(common - rate) < Math.abs(best - rate) ? common : best), COMMON_RATES[0]);
 }
 
+export interface PacedFrame {
+  /** Time (ms) since the frame before. */
+  readonly frameMs: number;
+  /** Whether the GPU also painted the surroundings meanwhile. */
+  readonly isPainting: boolean;
+}
+
 export interface PaceReport {
   readonly frames: number;
   readonly lateFrames: number;
@@ -84,8 +91,11 @@ export class ComfortPacer {
     this.displayRate = displayRate;
   }
 
-  /** Takes the time (ms) between two headset frames. */
-  record(frameMs: number): void {
+  /**
+   * Counts a frame. One that the painting made late says nothing about the eye pictures: the painting slows down by
+   * itself, and coarse edges of the view would show against bright clouds.
+   */
+  record({ frameMs, isPainting }: PacedFrame): void {
     if (frameMs <= 0 || frameMs > PAUSE_MS) return;
     if (this.displayRate === null) {
       this.firstFrames.push(frameMs);
@@ -96,6 +106,7 @@ export class ComfortPacer {
     this.frames += 1;
     this.elapsedMs += frameMs;
     if (isLate) this.lateFrames += 1;
+    if (isPainting) return;
     this.recoverWhenCalm(isLate);
     this.stepDownWhenLate(isLate);
   }

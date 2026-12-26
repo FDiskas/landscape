@@ -136,7 +136,7 @@ class VrSession {
     if (gl.isContextLost()) throw new GpuContextLostError();
     const frameMs = this.lastFrameAt > 0 ? now - this.lastFrameAt : 0;
     this.lastFrameAt = now;
-    if (this.pictureAfterSeconds !== null) pacer.record(frameMs);
+    if (this.pictureAfterSeconds !== null) pacer.record({ frameMs, isPainting: this.picture?.isPainting ?? false });
     const pose = xrFrame.getViewerPose(space);
     if (!pose) return;
     this.startedAt ||= now;

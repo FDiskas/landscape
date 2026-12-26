@@ -3,7 +3,7 @@ name: webxr-vr
 description: VR opens on one tap; scenes without a stored picture are painted in the headset, coarse first; frame-time budget, page lag rules, shader-state and depth traps, ngrok, test without a headset
 keywords: [webxr, vr, quest, headset, panorama, cubemap, stereo, progress, budget, late frames, lag, fence, ngrok, oculus]
 source: user decisions in the VR task
-updated: 2026-12-22
+updated: 2026-12-26
 ---
 
 ### Rule / Fact
@@ -27,6 +27,7 @@ updated: 2026-12-22
 ### How to apply
 - In a session the window's `requestAnimationFrame` stops on a Quest. Never wait for it there, nor for `updateTargetFrameRate`.
 - Only late frames may shrink the ray budget. A fence that signals late is normal.
+- Frames with painting must not lower the eye pictures (`ComfortPacer`, `isPainting`): foveation and a smaller viewport follow the head and are not in the picture that the page draws, so a page capture cannot show them. They looked like a pixelated, blinking line below the ring, most of all on white clouds; the user confirmed that this rule removed it (2026-12-26). Log `fixedFoveation` in a fake headset with a cost per ray (0.02 ms makes frames late enough).
 - Keep a budget for each kind of ray: ground costs up to ten times more than sky.
 - On the page never send a moving frame while two still wait.
 - Look the cube up by the interpolated 3D position, and draw the mesh with `LEQUAL`; otherwise outlines bend and far parts get holes.

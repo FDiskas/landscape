@@ -26,6 +26,8 @@ export interface VrPicture {
   readonly finishedStages: number;
   /** Whether there is a picture in every direction. */
   readonly canBeShown: boolean;
+  /** Whether rays for this picture were on the GPU during the last frame. */
+  readonly isPainting: boolean;
   /** True distance (km) of the nearest ground. Ask only when the picture can be shown. */
   readonly nearestKm: number;
   /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */

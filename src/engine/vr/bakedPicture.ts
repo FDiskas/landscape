@@ -18,6 +18,7 @@ const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 export class BakedPicture implements VrPicture {
   readonly finishedStages = 1;
   readonly canBeShown = true;
+  readonly isPainting = false;
   private readonly surface: DepthSurface;
   private readonly program: ShaderProgram;
 

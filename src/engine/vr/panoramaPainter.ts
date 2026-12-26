@@ -37,6 +37,10 @@ export class PanoramaPainter implements VrPicture {
     return this.panorama.canBeShown;
   }
 
+  get isPainting(): boolean {
+    return this.fence !== null;
+  }
+
   get nearestKm(): number {
     return this.panorama.nearestKm;
   }
