@@ -1,5 +1,5 @@
 import { UNIT } from "../bakeLayout";
-import { bindTexture, createMeshProgram, type ShaderProgram } from "../gl";
+import { bindTexture, createMeshProgram, type ShaderProgram, type UniformValues } from "../gl";
 import { BAKED_MESH_FRAGMENT, BAKED_MESH_VERTEX } from "../shaders/vr";
 import { decompress, unpackBaked } from "./bakedFile";
 import { CUBE_FACES } from "./cubeFaces";
@@ -64,12 +64,16 @@ export class BakedPicture implements VrPicture {
 
   drawEye(view: EyeView): void {
     bindTexture(this.gl, COLOR_UNIT, this.gl.TEXTURE_CUBE_MAP, this.textures.color);
-    bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.textures.distance);
     this.surface.draw(view, {
       program: this.program,
-      uniforms: { panoramaTex: COLOR_UNIT, distanceTex: DISTANCE_UNIT, distanceLod: 0 },
+      uniforms: { panoramaTex: COLOR_UNIT, ...this.bindDistances() },
       cornerLods: () => FULL_SHARPNESS,
     });
+  }
+
+  bindDistances(): UniformValues {
+    bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.textures.distance);
+    return { distanceTex: DISTANCE_UNIT, distanceLod: 0 };
   }
 
   dispose(): void {

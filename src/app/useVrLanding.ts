@@ -23,7 +23,7 @@ export function useVrLanding(sharedId: string, onNoHeadset: () => void): VrLandi
     const galleryUrl = vrSceneUrl(view);
     return [...(galleryUrl ? [galleryUrl] : []), sharedVrPictureUrl(sharedId)];
   }, [sharedId, view]);
-  const { progress, hasFailed, message, enter } = useStoredVr({ urls, camera: view.camera });
+  const { progress, hasFailed, message, enter } = useStoredVr({ urls, view });
 
   useEffect(() => {
     void detectVrSupport().then((found) => {

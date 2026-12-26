@@ -45,6 +45,11 @@ void main(){
 }
 `;
 
+/** Depth in VR has a near plane (m) and no far plane: the sky lies thousands of kilometres away. */
+export const NEAR_PLANE = /* glsl */ `
+const float NEAR_PLANE_M=.05;
+`;
+
 /** Places the panorama's points at their real distances, so each eye sees them from where it is. */
 const MESH_PLACEMENT = /* glsl */ `
 precision highp float;
@@ -60,11 +65,11 @@ uniform float distanceLod;
 out vec3 position;
 
 ${FACE_AXES}
+${NEAR_PLANE}
 const float CELLS_PER_HALF_FACE=${(PATCHES_PER_SIDE * PATCH_CELLS) / 2}.;
 const float NEAREST_KM=.0002;
 /** Beyond this both eyes see the same. */
 const float FARTHEST_KM=1000.;
-const float NEAR_PLANE_M=.05;
 
 float distanceAt(vec3 direction){return textureLod(distanceTex,direction,distanceLod).r;}
 
@@ -93,7 +98,6 @@ vec4 placeCorner(){
   vec3 direction=FACE_FORWARD[face]+at.x*FACE_RIGHT[face]+at.y*FACE_UP[face];
   position=normalize(direction)*nearestAround(direction);
   gl_Position=clipFromScene*vec4(position,1.);
-  // No far plane: the sky lies thousands of kilometres away.
   gl_Position.z=gl_Position.w-2.*NEAR_PLANE_M;
   return vec4(direction,lod);
 }

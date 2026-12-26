@@ -1,4 +1,5 @@
 import type { Vec3 } from "../catalog";
+import type { UniformValues } from "../gl";
 import type { GpuFence, GpuFences } from "../landscapeRenderer";
 import type { Panorama, RayKind } from "./panorama";
 import { RayBudget } from "./rayBudget";
@@ -42,6 +43,10 @@ export class PanoramaPainter implements VrPicture {
 
   drawEye(view: EyeView): void {
     this.panorama.drawEye(view);
+  }
+
+  bindDistances(): UniformValues {
+    return this.panorama.bindDistances();
   }
 
   /** Does this frame's share of the work, if there is time and anything to do. */

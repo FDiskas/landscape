@@ -10,7 +10,7 @@ updated: 2026-12-22
 - Cu, Sc, St, Ns and Cb come from one density field, `cloudAt` (`trace/cloudField.ts`). The view march, sun depth, ground shadow, rain map and the orbital view all read it. The user rejected separate models per altitude: never add one.
 - `cloudStack.ts` packs only the layers that are in the sky (4 vec4 each, `CLOUD_FORMS` holds the shape of each genus). Ci, Cc, Cs, Ac and As stay thin shells in `clouds.ts`.
 - `gatherClouds` sorts all layers by distance, for ground and orbit. `cloudFrontAt` (`weatherFronts.ts`) adds planet weather from 22 km up; to 120 km it keeps the cover that the settings give the place below.
-- Lightning (`engine/lightning.ts`, `shaders/lightning.ts`) is drawn in the lens pass, on its own clock, over a paused view too. A strike repeats only that pass. No strikes with `prefers-reduced-motion`, and none in exports.
+- Lightning (`engine/lightning.ts`, `shaders/lightning.ts`) is drawn in the lens pass, on its own clock, over a paused view too. A strike repeats only that pass. No strikes with `prefers-reduced-motion`, and none in exports. VR draws its own: [[vr-lightning]].
 
 ### Why
 - Two models (below and above 12-22 km) made the sky change on the way up.

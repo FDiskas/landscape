@@ -1,9 +1,13 @@
 import type { Vec3 } from "../engine/catalog";
 import { GpuContextLostError } from "../engine/gl";
+import type { LightningFlash } from "../engine/lightning";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
 import { ProgressSign } from "../engine/vr/progressSign";
 import { multiply, RoomAnchor, type HeadPose, type Matrix4, type Outlook } from "../engine/vr/roomAnchor";
-import type { VrPicture } from "../engine/vr/vrPicture";
+import type { ViewStorm } from "../engine/vr/viewStorm";
+import { VrLightning } from "../engine/vr/vrLightning";
+import type { EyeView, VrPicture } from "../engine/vr/vrPicture";
+import { calmMotion } from "./calmMotion";
 
 /** The calmest rate a Quest offers. */
 const TARGET_FRAME_RATE = 72;
@@ -21,6 +25,8 @@ export interface VrStage {
   readonly outlook: Outlook;
   /** Asked in each frame until there is a picture to show or to paint; null until then. */
   readonly findPicture: () => VrPicture | null;
+  /** Asked once there is a picture: the lightning that belongs to it. */
+  readonly findStorm: () => ViewStorm | null;
   /** How far a picture that is still on its way has come, 0 to 1. */
   readonly loadingProgress: () => number;
   /** Told in each frame which step of the picture is being painted (from 1), and how far what is seen has come. */
@@ -56,6 +62,10 @@ class VrSession {
   private anchor: RoomAnchor | null = null;
   private picture: VrPicture | null = null;
   private readonly sign: ProgressSign;
+  private readonly lightning: VrLightning;
+  private storm: ViewStorm | null = null;
+  private flash: LightningFlash | null = null;
+  private readonly isCalm = calmMotion().matches;
   private sharpnessPercent = 0;
   private startedAt = 0;
   private lastFrameAt = 0;
@@ -71,6 +81,7 @@ class VrSession {
     },
   ) {
     this.sign = new ProgressSign(stage.gl);
+    this.lightning = new VrLightning(stage.gl);
     // After a recentre, the way the person faces is again the way the scene's camera looks.
     stage.space.addEventListener("reset", () => {
       this.anchor = null;
@@ -84,6 +95,7 @@ class VrSession {
   /** Call it after the session has ended. */
   finish(): VrReport {
     this.sign.dispose();
+    this.lightning.dispose();
     if (this.problem) throw this.problem;
     if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
     const { pictureAfterSeconds, sharpnessPercent } = this;
@@ -114,12 +126,20 @@ class VrSession {
     this.picture ??= this.stage.findPicture();
     const gaze = this.anchor.sceneDirection(gazeOf(pose.transform));
     this.updateSign(pose.transform, gaze, Math.min(LONGEST_STEP_S, frameMs / 1000));
+    if (this.picture?.canBeShown && !this.isCalm) this.followStorm(now / 1000, gaze);
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.clearColor(...EMPTY_ROOM, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.drawEyes(pose, this.anchor);
     this.picture?.paint({ gaze, frameMs, displayMs: pacer.displayMs });
     if (this.picture?.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
+  }
+
+  private followStorm(seconds: number, gaze: Vec3): void {
+    this.storm ??= this.stage.findStorm();
+    if (!this.storm) return;
+    this.flash = this.storm.flashAt(seconds, gaze);
+    if (this.storm.isBrewing(seconds)) this.lightning.prepare();
   }
 
   private updateSign(head: HeadPose, gaze: Vec3, seconds: number): void {
@@ -149,8 +169,13 @@ class VrSession {
 
   private drawEye(clipFromRoom: Matrix4, clipFromScene: Matrix4, viewport: XRViewport): void {
     const { framebuffer } = this.stage.layer;
-    if (this.picture?.canBeShown) this.picture.drawEye({ framebuffer, viewport, clipFromScene });
+    if (this.picture?.canBeShown) this.drawScene(this.picture, { framebuffer, viewport, clipFromScene });
     if (this.isSignShown) this.sign.drawEye({ framebuffer, viewport, clipFromRoom });
+  }
+
+  private drawScene(picture: VrPicture, eye: EyeView): void {
+    picture.drawEye(eye);
+    if (this.flash) this.lightning.drawEye(eye, picture, this.flash);
   }
 }
 

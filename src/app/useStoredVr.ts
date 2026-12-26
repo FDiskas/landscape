@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CameraState } from "../engine/camera";
 import { outlookFor } from "../engine/vr/roomAnchor";
 import { vrContext } from "../engine/vr/vrContext";
+import { stormOfStoredView } from "./storedStorm";
 import { StoredVrScene } from "./storedVrScene";
+import type { ViewState } from "./urlState";
 import { describeVisit, reasonOf } from "./vrMessages";
 import { runVrSession } from "./vrSession";
 
@@ -11,7 +12,8 @@ const NO_PICTURE = "This scene has no finished VR picture.";
 export interface StoredVrRequest {
   /** Where the finished picture may be; null while the page has no use for one. */
   readonly urls: readonly string[] | null;
-  readonly camera: CameraState;
+  /** What the picture shows. */
+  readonly view: ViewState;
 }
 
 export interface StoredVr {
@@ -32,7 +34,7 @@ interface Stage {
 type Loading = "loading" | "ready" | "failed";
 
 /** Loads the finished VR picture of a scene and opens it in the headset, without any 3D on the page. */
-export function useStoredVr({ urls, camera }: StoredVrRequest): StoredVr {
+export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
   const [loading, setLoading] = useState<Loading>("loading");
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -77,7 +79,8 @@ export function useStoredVr({ urls, camera }: StoredVrRequest): StoredVr {
     setMessage(null);
     runVrSession(xr, {
       gl,
-      outlook: outlookFor(camera),
+      outlook: outlookFor(view.camera),
+      findStorm: () => stormOfStoredView(view),
       findPicture: () => {
         if (scene.hasFailed) throw new Error(NO_PICTURE);
         return scene.picture;
@@ -95,7 +98,7 @@ export function useStoredVr({ urls, camera }: StoredVrRequest): StoredVr {
       .finally(() => {
         isInVr.current = false;
       });
-  }, [camera]);
+  }, [view]);
 
   const dismissMessage = useCallback(() => setMessage(null), []);
   return { progress: loading === "loading" ? progress : null, hasFailed: loading === "failed", message, dismissMessage, enter };

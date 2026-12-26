@@ -1,5 +1,6 @@
 import type { Vec3 } from "../catalog";
 import type { Region } from "../frame";
+import type { UniformValues } from "../gl";
 import type { Matrix4 } from "./roomAnchor";
 
 export interface EyeView {
@@ -26,6 +27,8 @@ export interface VrPicture {
   /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */
   progressAt(gaze: Vec3): number;
   drawEye(view: EyeView): void;
+  /** Binds how far away everything is (km), and returns the shader inputs that read it. */
+  bindDistances(): UniformValues;
   /** Uses what is left of a frame to make the picture sharper. */
   paint(moment: PaintMoment): void;
   dispose(): void;

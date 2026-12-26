@@ -46,8 +46,10 @@ import { LightningStorm, type LightningFlash } from "../engine/lightning";
 import { areSettingsEqual, isGradeOnlyChange, isWeatherChange, resolveScene, type ResolvedScene, type WeatherSites, type SceneSettings } from "../engine/settings";
 import { patchOrigin, placeUnder } from "../engine/patchFrame";
 import { withWeatherFoundHere, withWeatherSetHere, type PlacedSettings } from "../engine/weatherPlaces";
+import { calmMotion } from "./calmMotion";
 import type { ViewState } from "./urlState";
 import { outlookFor } from "../engine/vr/roomAnchor";
+import { ViewStorm } from "../engine/vr/viewStorm";
 import type { VrPicture } from "../engine/vr/vrPicture";
 import type { BakeOptions } from "../engine/vr/panoramaBaker";
 import { StoredVrScene } from "./storedVrScene";
@@ -341,8 +343,7 @@ export class ViewportController {
   private readonly storm = new LightningStorm();
   private flash: LightningFlash | null = null;
   private strikeTimer: ReturnType<typeof setTimeout> | null = null;
-  /** People who ask for less motion get no flashes. */
-  private readonly prefersCalm = matchMedia("(prefers-reduced-motion: reduce)");
+  private readonly prefersCalm = calmMotion();
   private readonly liveResolution: LiveResolution;
   /** Apart from the one above: the simple shader is so fast that the full one would start with far too many rays. */
   private readonly draftResolution: LiveResolution;
@@ -853,6 +854,7 @@ export class ViewportController {
       gl,
       outlook: outlookFor(this.cameraState),
       findPicture: () => this.findVrPicture(rendering),
+      findStorm: () => new ViewStorm(this.scene, this.cameraState),
       loadingProgress: () => this.vrLoadingProgress,
       onProgress: (step, percent) => this.vrSafety.note({ step, percent }),
       end: () => this.endVrVisit(),

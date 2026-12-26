@@ -139,12 +139,17 @@ export class Panorama {
   }
 
   drawEye(view: EyeView): void {
-    bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.distance);
     this.surface.draw(view, {
       program: this.source.programs.mesh,
-      uniforms: { ...this.bindLight(), distanceTex: DISTANCE_UNIT, distanceLod: this.finishedDistanceLod },
+      uniforms: { ...this.bindLight(), ...this.bindDistances() },
       cornerLods: (patch) => this.refinement.cornerLods(patch),
     });
+  }
+
+  /** Binds the finished distances (km), and returns the shader inputs that read them. */
+  bindDistances(): UniformValues {
+    bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.distance);
+    return { distanceTex: DISTANCE_UNIT, distanceLod: this.finishedDistanceLod };
   }
 
   /** Draws a finished face in its final colours, with a program made of `FINISH_FACE`. */

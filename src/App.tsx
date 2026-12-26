@@ -509,9 +509,10 @@ export function App() {
   );
 
   // A headset opens finished pictures without the page's renderer, unless that one can draw for it already.
-  const storedVrUrl = useMemo(() => vrSceneUrl({ settings, camera }), [settings, camera]);
+  const view = useMemo<ViewState>(() => ({ settings, camera }), [settings, camera]);
+  const storedVrUrl = useMemo(() => vrSceneUrl(view), [view]);
   const usesStoredVr = vr.available && isHeadsetBrowser() && storedVrUrl !== null && !controller?.canDrawVr;
-  const storedVr = useStoredVr({ urls: usesStoredVr ? [storedVrUrl] : null, camera });
+  const storedVr = useStoredVr({ urls: usesStoredVr ? [storedVrUrl] : null, view });
   const vrMessage = storedVr.message ?? vr.message;
   const dismissVrMessage = useCallback(() => {
     storedVr.dismissMessage();
@@ -524,7 +525,7 @@ export function App() {
   }, [dismissVrMessage, openVr]);
   const vrButton = useMemo(() => ({ available: vr.available, onPress: enterVr }), [vr.available, enterVr]);
 
-  const currentPosterUrl = useMemo(() => posterUrl({ settings, camera }), [settings, camera]);
+  const currentPosterUrl = useMemo(() => posterUrl(view), [view]);
   const poster = useScenePoster({ url: currentPosterUrl, isRefined: mainRefined, isPlaying: playing, isLive, refinementStore });
   const isStartingUp = isLive && !error && (!controller || startUp !== null);
   const isWaitingForView = isStartingUp && !startUp?.hasDraft;

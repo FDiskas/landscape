@@ -147,3 +147,21 @@ export function lightningUniforms(flash: LightningFlash | undefined, basis: Came
     boltGlow: [top[0], top[1], GLOW_KM * perKm, flash.brightness],
   };
 }
+
+/** A headset fills the whole view, so a strike brightens the picture there by at most this share. */
+const MOST_VR_GLOW = 0.35;
+
+/** What VR draws the strike with. The flash is given in km from the scene's camera; lengths of the channel are angles. */
+export function vrLightningUniforms({ top, foot, brightness, seed }: LightningFlash): UniformValues {
+  const distance = Math.hypot(...top);
+  const length = Math.hypot(foot[0] - top[0], foot[1] - top[1], foot[2] - top[2]);
+  const wholeChannel = 1;
+  return {
+    boltTop: top,
+    boltFoot: foot,
+    boltSpan: length / distance,
+    boltShape: [CHANNEL_KM / distance, seed, wholeChannel, brightness * Math.exp(-distance * DIMMED_PER_KM)],
+    glowKm: GLOW_KM,
+    glowBrightness: brightness * MOST_VR_GLOW,
+  };
+}
