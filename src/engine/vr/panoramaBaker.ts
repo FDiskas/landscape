@@ -6,7 +6,7 @@ import { BakePace } from "./bakePace";
 import { compress, packBaked } from "./bakedFile";
 import { CUBE_FACES } from "./cubeFaces";
 import type { Panorama } from "./panorama";
-import type { Stage } from "./refinement";
+import { FEWEST_BAKING_STAGES, type Stage } from "./refinement";
 
 const IMAGE_TYPE = "image/webp";
 /** WebP keeps every pixel at quality 1. */
@@ -15,8 +15,6 @@ const EXACT_QUALITY = 1;
 const MOST_EXACT_BYTES = 512 * 1024;
 /** Few enough that the display of the device stays fluid. */
 const RAYS_PER_STEP: Readonly<Record<DeviceClass, number>> = { mobile: 16_384, desktop: 65_536 };
-/** The distances and two rays for each pixel. */
-const FEWEST_STAGES = 3;
 /** Keeps the GPU busy while the page waits for its timer. */
 const MOST_STEPS_IN_FLIGHT = 4;
 const FENCE_POLL_MS = 2;
@@ -70,7 +68,12 @@ export async function bakePanorama(source: BakeSource, options: BakeOptions = {}
   const { panorama } = source;
   const { detail = QUICK_DETAIL } = options;
   const distances = Float16Array.from(CUBE_FACES.keys().flatMap((face) => panorama.readDistances(face)));
-  return packBaked({ faces: await encodeFaces(source, detail), distances: await compress(new Blob([distances])) });
+  const effects = new Blob(CUBE_FACES.map((_, face) => panorama.readEffects(face)));
+  return packBaked({
+    faces: await encodeFaces(source, detail),
+    distances: await compress(new Blob([distances])),
+    effects: await compress(effects),
+  });
 }
 
 async function traceEverywhere(
@@ -79,7 +82,7 @@ async function traceEverywhere(
 ): Promise<void> {
   const steps = new StepQueue(fences);
   const stageRays = stages.map(({ faceSize }) => CUBE_FACES.length * faceSize ** 2);
-  const pace = new BakePace({ stageRays, fewestStages: FEWEST_STAGES, timeLimitMs });
+  const pace = new BakePace({ stageRays, fewestStages: FEWEST_BAKING_STAGES, timeLimitMs });
   const start = performance.now();
   const elapsedMs = () => performance.now() - start;
   for (let stage = 0; pace.isWorthwhile(stage, elapsedMs()); stage++) {

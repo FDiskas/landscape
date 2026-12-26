@@ -9,7 +9,7 @@ async function build(): Promise<string> {
   return outputs[0]!.text();
 }
 
-/** GET /shader-worker.js: a worker's address must stay the same, and those of bundled files change with their content. */
+/** GET /shader-worker.js: its address may change only with the version, and those of bundled files change with their content. */
 export async function getShaderWorker(): Promise<Response> {
   script ??= build();
   return new Response(await script, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });

@@ -1,3 +1,5 @@
+import { RAINBOW_ARCS } from "../rainbow";
+
 /** Precipitation uses the same cloud columns for the view, reflections and surface response. */
 export const PRECIPITATION = /* glsl */ `
 /** How far (km) showers are followed, and in how many steps. */
@@ -27,20 +29,21 @@ vec2 rainSlope(vec2 xz,float rain,float fp){
   return .095*slope*(1.-smoothstep(.000003,.000016,fp));
 }
 
-// Scattering peaks on cones about the antisolar direction. The broader
-// secondary has reversed dispersion, with less light between the bows.
+${RAINBOW_ARCS}
+/** Whether VR moves and draws over this picture what does not stand still, so that it must not be painted in. */
+uniform bool stillPicture;
+/** The sky is brighter inside the first bow than between the two. */
 vec3 rainbows(float mu){
-  float angle=acos(clamp(-mu,-1.,1.));
-  vec3 primary=(angle-radians(vec3(42.25,41.55,40.65)))/.010;
-  vec3 secondary=(angle-radians(vec3(50.85,52.,53.3)))/.018;
-  vec3 spectrum=exp(-primary*primary)+.22*exp(-secondary*secondary);
-  float inside=1.-smoothstep(.69,.74,angle);
-  return spectrum*vec3(.86,.95,1.12)+inside*.11;
+  float inside=1.-smoothstep(.69,.74,antisolarAngle(mu));
+  return (stillPicture?vec3(0):rainbowArcs(mu))+inside*.11;
 }
+/** How much sunlight the drops along the last ray scatter towards the eye: a bow is as bright as this. */
+float sunlitRain=0.;
 
 // Integrate wind-sheared showers below their source. A break in the
 // cloud deck illuminates the suspended drops, even over shaded land.
 vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
+  sunlitRain=0.;
   float reach=min(endKm,RAIN_REACH_KM);
   float spindrift=isOcean*smoothstep(18.,39.,windSpeed)*smoothstep(.16,2.,swell.w+chop.w);
   if((max(cloudNs.x,cloudCb.x)<=.004&&spindrift<=.001)||reach<.003)return vec4(0,0,0,1);
@@ -49,7 +52,8 @@ vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
   if(ro.y>base+.4&&rd.y>=0.)return vec4(0,0,0,1);
   if(rd.y>.001)reach=min(reach,(base+.4-ro.y)/rd.y);
   float mu=dot(rd,sunDir);
-  vec3 bow=rainbows(mu)*sunRise()*(1.-stars);
+  float bowShare=sunRise()*(1.-stars);
+  vec3 bow=rainbows(mu)*bowShare;
   vec3 scatter=vec3(0);
   float transmit=1.;
   float strength=smoothstep(.04,.69,max(cloudNs.x,cloudCb.x));
@@ -90,6 +94,7 @@ vec4 rainVolume(vec3 ro,vec3 rd,float endKm,float cone,float jitter){
     vec3 seaHaze=.41*diffuse+.083*horizon+sunColor*(.002+.004*forward)*sunRise();
     vec3 light=(rain*(ambient+beam)+salt*seaHaze)/extinction;
     scatter+=transmit*(1.-dt)*light;
+    sunlitRain+=transmit*(1.-dt)*rain/extinction*sun*bowShare;
     transmit*=dt;
   }
   return vec4(scatter,transmit);

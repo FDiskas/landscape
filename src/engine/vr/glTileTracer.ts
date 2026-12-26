@@ -8,6 +8,11 @@ import { TraceChoice } from "../traceChoice";
 import { LARGEST_TILE, type RefinementTile } from "./refinement";
 import { tileRays, type TileTracer, type TracedView } from "./tileTracer";
 
+/** Light with its distance, and the effects beside them. */
+interface TileTarget extends RenderTexture {
+  readonly effects: WebGLTexture;
+}
+
 /** What the tracer needs from the renderer that owns the terrain, the weather and their textures. */
 export interface GlScene {
   isReady(frame: Frame): boolean;
@@ -23,7 +28,7 @@ export interface GlScene {
  */
 export class GlTileTracer implements TileTracer {
   private readonly traceChoice: TraceChoice<ShaderProgram>;
-  private target: RenderTexture | null = null;
+  private target: TileTarget | null = null;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -68,7 +73,8 @@ export class GlTileTracer implements TileTracer {
   collect(_tile: RefinementTile, store: (inputs: UniformValues) => void): void {
     if (!this.target) throw new Error("No tile was traced");
     bindTexture(this.gl, UNIT.image, this.gl.TEXTURE_2D, this.target.texture);
-    store({ tileTex: UNIT.image });
+    bindTexture(this.gl, UNIT.refinement, this.gl.TEXTURE_2D, this.target.effects);
+    store({ tileTex: UNIT.image, tileEffectsTex: UNIT.refinement });
   }
 
   /** `collect` stores each tile at once. */
@@ -77,14 +83,24 @@ export class GlTileTracer implements TileTracer {
   dispose(): void {
     for (const program of this.traceChoice.programs) program.dispose();
     this.traceChoice.clear();
-    if (this.target) deleteRenderTexture(this.gl, this.target);
+    if (this.target) {
+      deleteRenderTexture(this.gl, this.target);
+      this.gl.deleteTexture(this.target.effects);
+    }
     this.target = null;
   }
 
-  private createTarget(): RenderTexture {
+  private createTarget(): TileTarget {
     const { gl } = this;
     gl.activeTexture(gl.TEXTURE0 + UNIT.image);
-    const texture = createTexture2D(gl, { width: LARGEST_TILE, height: LARGEST_TILE, internalFormat: gl.RGBA16F });
-    return { texture, framebuffer: createFramebuffer(gl, texture) };
+    const size = { width: LARGEST_TILE, height: LARGEST_TILE };
+    const texture = createTexture2D(gl, { ...size, internalFormat: gl.RGBA16F });
+    const effects = createTexture2D(gl, { ...size, internalFormat: gl.RGBA8 });
+    const framebuffer = createFramebuffer(gl, texture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, effects, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { texture, effects, framebuffer };
   }
 }

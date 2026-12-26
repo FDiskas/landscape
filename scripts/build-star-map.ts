@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import sharp from "sharp";
 import { channelPlane, decodeExr, HALF_TO_FLOAT, type ExrImage } from "./star-map/exr";
 
 /**
@@ -9,7 +9,7 @@ import { channelPlane, decodeExr, HALF_TO_FLOAT, type ExrImage } from "./star-ma
  * - 8K for the live view: `src/assets/stars-8k/{px,nx,py,ny,pz,nz}.jpg`, 6 x 2048^2.
  * - 16K for large stills: `src/assets/stars-16k/{px,nx,py,ny,pz,nz}.jpg`, 6 x 4096^2.
  *
- * Run with `bun run stars`; it needs `cjpeg` and about 2 GB of memory. The NASA file (423 MB) is downloaded
+ * Run with `bun run stars`; it needs about 2 GB of memory. The NASA file (423 MB) is downloaded
  * once into `.cache/star-map/`, which git ignores.
  *
  * Each texel stores cube-root perceptual RGB (`pow(linear, 1/3)`), decoded back to linear HDR
@@ -84,44 +84,11 @@ function sha256File(filePath: string): string {
   return hash.digest("hex");
 }
 
-function findCjpeg(): string {
-  for (const candidate of ["cjpeg", "/opt/homebrew/bin/cjpeg", "/usr/local/bin/cjpeg", "/usr/bin/cjpeg"]) {
-    try {
-      execFileSync(candidate, ["-version"], { stdio: "ignore" });
-      return candidate;
-    } catch {
-      // cjpeg prints version to stderr and exits 0; ignore missing binaries.
-    }
-  }
-  throw new Error("cjpeg not found. Install it, for example with: brew install jpeg-turbo");
-}
-
-function encodeFaceImage(rgb: Uint8Array, size: number, cjpeg: string): Uint8Array {
-  const tempBase = join(CACHE_DIR, `tmp-${process.pid}-${size}`);
-  const ppmPath = `${tempBase}.ppm`;
-  const jpgPath = `${tempBase}.jpg`;
-  const header = new TextEncoder().encode(`P6\n${size} ${size}\n255\n`);
-  const ppm = new Uint8Array(header.length + rgb.length);
-  ppm.set(header, 0);
-  ppm.set(rgb, header.length);
-  writeFileSync(ppmPath, ppm);
-  try {
-    execFileSync(cjpeg, [
-      "-quality",
-      String(JPEG_QUALITY),
-      "-sample",
-      "1x1",
-      "-optimize",
-      "-progressive",
-      "-outfile",
-      jpgPath,
-      ppmPath,
-    ]);
-    return new Uint8Array(readFileSync(jpgPath));
-  } finally {
-    if (existsSync(ppmPath)) unlinkSync(ppmPath);
-    if (existsSync(jpgPath)) unlinkSync(jpgPath);
-  }
+/** Keeps full colour resolution (4:4:4), because a star is often a single coloured pixel. */
+function encodeFaceImage(rgb: Uint8Array, size: number): Promise<Uint8Array> {
+  return sharp(rgb, { raw: { width: size, height: size, channels: 3 } })
+    .jpeg({ quality: JPEG_QUALITY, chromaSubsampling: "4:4:4", progressive: true, optimiseCoding: true })
+    .toBuffer();
 }
 
 async function ensureMasterExr(): Promise<string> {
@@ -266,12 +233,12 @@ function planesFromExr(image: ExrImage): LinearRgbPlanes {
   };
 }
 
-function buildStarCube(planes: LinearRgbPlanes, cube: StarCube, cjpeg: string): void {
+async function buildStarCube(planes: LinearRgbPlanes, cube: StarCube): Promise<void> {
   const { dir, faceSize, subSamples } = cube;
   mkdirSync(dir, { recursive: true });
   for (const [faceIndex, name] of FACE_NAMES.entries()) {
     const pixels = projectFace(planes, { faceIndex, size: faceSize, subSamples });
-    const encoded = encodeFaceImage(pixels, faceSize, cjpeg);
+    const encoded = await encodeFaceImage(pixels, faceSize);
     const path = join(dir, `${name}.jpg`);
     writeFileSync(path, encoded);
     console.log(`  ${path}: ${(encoded.length / 1_000_000).toFixed(2)} MB`);
@@ -279,11 +246,10 @@ function buildStarCube(planes: LinearRgbPlanes, cube: StarCube, cjpeg: string): 
 }
 
 async function main(): Promise<void> {
-  const cjpeg = findCjpeg();
   const masterPath = await ensureMasterExr();
   console.log(`Decoding ${masterPath}...`);
   const planes = planesFromExr(decodeExr(new Uint8Array(readFileSync(masterPath))));
-  for (const cube of STAR_CUBES) buildStarCube(planes, cube, cjpeg);
+  for (const cube of STAR_CUBES) await buildStarCube(planes, cube);
 }
 
 if (import.meta.main) {

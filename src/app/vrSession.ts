@@ -1,15 +1,19 @@
+import type { CameraState } from "../engine/camera";
 import type { Vec3 } from "../engine/catalog";
 import { GpuContextLostError } from "../engine/gl";
 import type { LightningFlash } from "../engine/lightning";
+import type { ResolvedScene } from "../engine/settings";
 import { ComfortPacer, type PaceReport } from "../engine/vr/comfortPacer";
 import { DepthControls } from "../engine/vr/depthControls";
 import { DepthPanel } from "../engine/vr/depthPanel";
 import { ProgressSign } from "../engine/vr/progressSign";
 import { multiply, RoomAnchor, type HeadPose, type Outlook } from "../engine/vr/roomAnchor";
 import { PlatePainter, type RoomEye } from "../engine/vr/roomPlate";
-import type { ViewStorm } from "../engine/vr/viewStorm";
+import { motionUniforms } from "../engine/vr/viewMotion";
+import { ViewStorm } from "../engine/vr/viewStorm";
 import { VrLightning } from "../engine/vr/vrLightning";
 import type { EyeView, VrPicture } from "../engine/vr/vrPicture";
+import { VrRain } from "../engine/vr/vrRain";
 import { calmMotion } from "./calmMotion";
 import { readDepthPreference, writeDepthPreference } from "./depthPreference";
 import { VrPointers } from "./vrPointers";
@@ -24,6 +28,12 @@ const MOST_LOADING_PROGRESS = 0.99;
 const LONGEST_STEP_S = 0.1;
 const deviceStorage = () => localStorage;
 
+/** The view that a picture shows, for what VR draws and moves by itself. */
+export interface VrScenery {
+  readonly scene: ResolvedScene;
+  readonly camera: Pick<CameraState, "altitude">;
+}
+
 /** What a stay in the headset shows. */
 export interface VrStage {
   readonly gl: WebGL2RenderingContext;
@@ -31,8 +41,8 @@ export interface VrStage {
   readonly outlook: Outlook;
   /** Asked in each frame until there is a picture to show or to paint; null until then. */
   readonly findPicture: () => VrPicture | null;
-  /** Asked once there is a picture: the lightning that belongs to it. */
-  readonly findStorm: () => ViewStorm | null;
+  /** Asked once there is a picture: the light and weather that belong to it. */
+  readonly findScenery: () => VrScenery | null;
   /** How far a picture that is still on its way has come, 0 to 1. */
   readonly loadingProgress: () => number;
   /** Told in each frame which step of the picture is being painted (from 1), and how far what is seen has come. */
@@ -73,7 +83,8 @@ class VrSession {
   private readonly controls: DepthControls;
   private readonly panel: DepthPanel;
   private readonly lightning: VrLightning;
-  private storm: ViewStorm | null = null;
+  private readonly rain: VrRain;
+  private weather: { readonly scene: ResolvedScene; readonly storm: ViewStorm } | null = null;
   private flash: LightningFlash | null = null;
   private readonly isCalm = calmMotion().matches;
   private sharpnessPercent = 0;
@@ -96,6 +107,7 @@ class VrSession {
     this.controls = new DepthControls(readDepthPreference(deviceStorage), (settings) => writeDepthPreference(deviceStorage, settings));
     this.panel = new DepthPanel(stage.gl, this.plates, this.controls);
     this.lightning = new VrLightning(stage.gl);
+    this.rain = new VrRain(stage.gl);
     // After a recentre, the way the person faces is again the way the scene's camera looks.
     stage.space.addEventListener("reset", () => {
       this.anchor = null;
@@ -114,6 +126,7 @@ class VrSession {
     this.sign.dispose();
     this.plates.dispose();
     this.lightning.dispose();
+    this.rain.dispose();
     if (this.problem) throw this.problem;
     if (this.startedAt === 0) throw new Error("the headset did not show any picture.");
     const { pictureAfterSeconds, sharpnessPercent } = this;
@@ -146,7 +159,8 @@ class VrSession {
     const seconds = Math.min(LONGEST_STEP_S, frameMs / 1000);
     this.updateSign(pose.transform, gaze, seconds);
     this.updateControls(xrFrame, pose.transform, seconds);
-    if (this.picture?.canBeShown && !this.isCalm) this.followStorm(now / 1000, gaze);
+    if (this.picture?.canBeShown) this.weather ??= this.findWeather();
+    if (this.weather && !this.isCalm) this.followStorm(this.weather.storm, { seconds: now / 1000, gaze });
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.clearColor(...EMPTY_ROOM, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -155,18 +169,21 @@ class VrSession {
     if (this.picture?.canBeShown) this.pictureAfterSeconds ??= (now - this.startedAt) / 1000;
   }
 
-  private followStorm(seconds: number, gaze: Vec3): void {
-    this.storm ??= this.stage.findStorm();
-    if (!this.storm) return;
-    this.flash = this.storm.flashAt(seconds, gaze);
-    if (this.storm.isBrewing(seconds)) this.lightning.prepare();
+  private findWeather(): VrSession["weather"] {
+    const scenery = this.stage.findScenery();
+    return scenery && { scene: scenery.scene, storm: new ViewStorm(scenery.scene, scenery.camera) };
+  }
+
+  private followStorm(storm: ViewStorm, { seconds, gaze }: { readonly seconds: number; readonly gaze: Vec3 }): void {
+    this.flash = storm.flashAt(seconds, gaze);
+    if (storm.isBrewing(seconds)) this.lightning.prepare();
   }
 
   /** What was pressed before there is a picture must not open the panel later, so the pointers are read in any case. */
   private updateControls(xrFrame: XRFrame, head: HeadPose, seconds: number): void {
     const pointers = this.pointers.read(xrFrame);
     if (!this.picture?.canBeShown) return;
-    this.controls.nearestKm = this.picture.nearestKm;
+    this.controls.nearestKm = this.picture.surroundings.nearestKm;
     this.controls.update({ head, pointers, seconds });
     this.panel.update(pointers);
   }
@@ -189,14 +206,16 @@ class VrSession {
     if (layer.fixedFoveation !== undefined && layer.fixedFoveation !== null) layer.fixedFoveation = foveation;
     const { depth, eyeDistance } = this.controls.settings;
     const { framebuffer } = layer;
+    const seconds = (this.lastFrameAt - this.startedAt) / 1000;
+    const motion = this.weather && motionUniforms(this.weather.scene, { seconds, isCalm: this.isCalm });
     for (const eye of pose.views) {
       eye.requestViewportScale?.(scale);
       const viewport = layer.getViewport(eye);
       if (!viewport) continue;
       const clipFromRoom = multiply(eye.projectionMatrix, eye.transform.inverse.matrix);
       const roomFromScene = anchor.roomFromSceneFor(eye.transform.position, pose.transform.position, eyeDistance);
-      if (this.picture?.canBeShown) {
-        this.drawScene(this.picture, { framebuffer, viewport, clipFromScene: multiply(clipFromRoom, roomFromScene), depth });
+      if (this.picture?.canBeShown && motion) {
+        this.drawScene(this.picture, { framebuffer, viewport, clipFromScene: multiply(clipFromRoom, roomFromScene), depth, motion });
       }
       this.drawPlates({ framebuffer, viewport, clipFromRoom });
     }
@@ -209,6 +228,7 @@ class VrSession {
 
   private drawScene(picture: VrPicture, eye: EyeView): void {
     picture.drawEye(eye);
+    if (!this.isCalm) this.rain.drawEye(eye, picture.surroundings.rainOverhead);
     if (this.flash) this.lightning.drawEye(eye, picture, this.flash);
   }
 }

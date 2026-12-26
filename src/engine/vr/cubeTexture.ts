@@ -1,7 +1,7 @@
 import { UNIT } from "../bakeLayout";
 import { bindTexture, GpuAllocationError, GpuContextLostError } from "../gl";
 
-/** Distances need no more pixels than the mesh has corners. */
+/** Distances need no more pixels than the mesh has corners. The soft map of water, rain and bow has the same size. */
 export const DISTANCE_FACE_SIZE = 256;
 
 export interface CubeOptions {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { outlookFor } from "../engine/vr/roomAnchor";
 import { vrContext } from "../engine/vr/vrContext";
-import { stormOfStoredView } from "./storedStorm";
+import { sceneryOfStoredView } from "./storedScene";
 import { StoredVrScene } from "./storedVrScene";
 import type { ViewState } from "./urlState";
 import { describeVisit, reasonOf } from "./vrMessages";
@@ -80,7 +80,7 @@ export function useStoredVr({ urls, view }: StoredVrRequest): StoredVr {
     runVrSession(xr, {
       gl,
       outlook: outlookFor(view.camera),
-      findStorm: () => stormOfStoredView(view),
+      findScenery: () => sceneryOfStoredView(view),
       findPicture: () => {
         if (scene.hasFailed) throw new Error(NO_PICTURE);
         return scene.picture;

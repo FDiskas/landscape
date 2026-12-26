@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { cameraBasis, type CameraState } from "../camera";
 import type { Vec3 } from "../catalog";
-import { outlookFor, RoomAnchor, type HeadPose, type Matrix4 } from "./roomAnchor";
+import { eyePlace, multiply, outlookFor, RoomAnchor, type HeadPose, type Matrix4 } from "./roomAnchor";
 
 const EYE_LEVEL = { x: 0.2, y: 1.6, z: -0.3 };
 
@@ -65,6 +65,20 @@ describe("RoomAnchor.roomFromSceneFor", () => {
   test("shows the right eye what an eye farther to the right would see", () => {
     const [x] = transform(anchor.roomFromSceneFor(rightEye, EYE_LEVEL, 3), basis.forward);
     expect(x - rightEye.x).toBeCloseTo(-0.09, 6);
+  });
+});
+
+describe("eyePlace", () => {
+  const PROJECTION: Matrix4 = [1.1, 0, 0, 0, 0, 0.9, 0, 0, 0.1, -0.05, -1, -1, 0, 0, -0.1, 0];
+  const { roomFromScene } = new RoomAnchor(head(0.4), LEVEL);
+  const seenFrom = (x: number, y: number, z: number) => multiply(PROJECTION, multiply([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1], roomFromScene));
+
+  test("is the camera of the scene for an eye where the head was at the start", () => {
+    expectClose(eyePlace(seenFrom(EYE_LEVEL.x, EYE_LEVEL.y, EYE_LEVEL.z)), [0, 0, 0]);
+  });
+
+  test("follows an eye that moves up by a metre", () => {
+    expectClose(eyePlace(seenFrom(EYE_LEVEL.x, EYE_LEVEL.y + 1, EYE_LEVEL.z)), [0, 0.001, 0]);
   });
 });
 

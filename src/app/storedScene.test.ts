@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { ViewStorm } from "../engine/vr/viewStorm";
 import { GALLERY } from "./gallery";
-import { stormOfStoredView } from "./storedStorm";
+import { sceneryOfStoredView } from "./storedScene";
 import { readViewState, writeViewState } from "./urlState";
 
 function isStormy(id: string): boolean {
   const { view } = GALLERY.find((item) => item.id === id)!;
-  const storm = stormOfStoredView(readViewState(writeViewState(view)));
+  const { scene, camera } = sceneryOfStoredView(readViewState(writeViewState(view)));
+  const storm = new ViewStorm(scene, camera);
   storm.flashAt(0, [0, 0, 1]);
   return storm.isBrewing(0);
 }
 
-describe("stormOfStoredView", () => {
+describe("sceneryOfStoredView", () => {
   test.each(["storm-fjord", "storm-sea"])("gives the link to %s lightning", (id) => {
     expect(isStormy(id)).toBe(true);
   });

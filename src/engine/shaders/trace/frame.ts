@@ -24,6 +24,8 @@ const float REFLECTED_CLOUD_STRIDE=2.2;
 #ifdef VIEW_DISTANCE
 /** Distance (km) of what the camera ray shows. */
 float viewDistance=0.;
+/** Shares (0 to 1) of water, of rain and of sunlit drops in what the camera ray shows: VR moves them and draws the bow. */
+vec3 viewEffects=vec3(0);
 const float ORBITAL_SKY_KM=4000.;
 float planetDistance(vec3 ro,vec3 rd){
   vec2 sea=sphereHit(ro,rd,EARTH_CENTER,EARTH_RADIUS);
@@ -130,6 +132,9 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
         vec3 waterPos=ro+rd*tWater;
         float waterRadius=length(waterPos.xz);
         color=shadeWater(waterPos,rd,tWater,plants.shade,ray);
+#ifdef VIEW_DISTANCE
+        if(!secondary)viewEffects.x=1.;
+#endif
         float edgeBlend=smoothstep(LOCAL_PATCH_BLEND_KM,LOCAL_PATCH_LIMIT_KM,waterRadius);
         if(edgeBlend>.01){
           vec3 uWater=normalize(waterPos-vec3(0.,-EARTH_RADIUS,0.));
@@ -157,6 +162,9 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
         AirLayer path=airBetween(ro,rd,tEnd,air);
         color=color*path.transmit+path.glow;
         ray.weight*=path.transmit;
+#ifdef VIEW_DISTANCE
+        if(!secondary)viewEffects.x*=path.transmit.g;
+#endif
       }
     }
   }
@@ -168,15 +176,22 @@ ${SUN_GLARE}  vec4 rain=rainVolume(ro,rd,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDista
   color=color*rain.a+rain.rgb;
   ray.weight*=rain.a;
   open*=rain.a;
+#ifdef VIEW_DISTANCE
+  if(!secondary)viewEffects=vec3(viewEffects.x*cloud.a*rain.a,1.-rain.a,sunlitRain);
+#endif
   if(spray>.001){
 ${SPRAY_LIGHT}    color=mix(color,lit,opacity);
     ray.weight*=1.-opacity;
+#ifdef VIEW_DISTANCE
+    if(!secondary)viewEffects*=1.-opacity;
+#endif
   }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
 #ifdef VIEW_DISTANCE
   if(!secondary)viewDistance=cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd;
 #ifdef FOLIAGE_VOLUME
   if(!secondary&&leaves.transmittance<.5)viewDistance=min(tEnd,foliageDistance(leaves));
+  if(!secondary)viewEffects*=leaves.transmittance;
 #endif
 #endif
   float fogDepthKm;
@@ -190,6 +205,9 @@ ${SPRAY_LIGHT}    color=mix(color,lit,opacity);
   vec4 mist=traceFog(ro,rd,fogEnd,air,fogDepthKm);
   color=color*mist.a+hazedVolume(mist,ro,rd,fogDepthKm,air);
   ray.weight*=mist.a;
+#ifdef VIEW_DISTANCE
+  if(!secondary)viewEffects*=mist.a;
+#endif
   return vec4(color,open*cloudSunSeen*mist.a);
 }
 
@@ -219,6 +237,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 ${REFLECTION_SPREAD}  }
 #ifdef VIEW_DISTANCE
   if(globeBlend>=1.)viewDistance=planetDistance(ro,rd);
+  viewEffects*=1.-globeBlend;
 #endif
   if(globeBlend<=0.)return local;
   return mix(local,renderOrbitalView(ro,rd,jitter),globeBlend);
@@ -228,8 +247,12 @@ ${REFLECTION_SPREAD}  }
 
 ${PIXEL_NOISE}
 uniform bool adaptive;
+#ifdef PANORAMA
+layout(location=1) out vec4 effects;
+#endif
 #ifdef SAMPLE_STATS
 // Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
+// A still picture for VR has single samples, and keeps its effects (x, y and w) in their place.
 uniform sampler2D statsTex;
 layout(location=1) out vec4 stats;
 const float ADAPTIVE_SAMPLES=12.;
@@ -274,6 +297,7 @@ ${PIXEL_RAY}  vec4 result=renderView(eye,rd,jitter);
 #ifdef PANORAMA
   // How far (km) the light comes from, so that each eye can see it from its own place.
   frag=vec4(result.rgb,viewDistance);
+  effects=vec4(viewEffects,1.);
 #else
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
@@ -283,7 +307,7 @@ ${PIXEL_RAY}  vec4 result=renderView(eye,rd,jitter);
   vec4 deviation=(result-previous)/(vec4(.08,.08,.08,1.)+average);
   float surprise=max(max(abs(deviation.r),abs(deviation.g)),max(abs(deviation.b),abs(deviation.a)));
   float spread=(known.x+surprise*surprise/(count+1.))*count/(count+1.);
-  stats=vec4(spread,count+1.,viewDistance,0.);
+  stats=stillPicture?vec4(viewEffects.xy,viewDistance,viewEffects.z):vec4(spread,count+1.,viewDistance,0.);
 #else
   vec4 average=mix(result,previous,blend);
 #endif

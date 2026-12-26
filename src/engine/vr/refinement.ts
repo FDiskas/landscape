@@ -65,12 +65,18 @@ export function stagesFor(deviceClass: DeviceClass, limit = Number.POSITIVE_INFI
   });
 }
 
-/** The stages of a picture that is stored: distances first, then the rays of each pixel. */
+/** Rays for each pixel of the map of water, rain and bow, whose clouds of drops are grainy. They cost less than one fine stage. */
+const EFFECT_SAMPLES = 16;
+/** Stages that a stored picture needs: distances and effects, and two rays for each pixel. */
+export const FEWEST_BAKING_STAGES = EFFECT_SAMPLES + 2;
+
+/** The stages of a picture that is stored: distances and effects first, then the rays of each pixel. */
 export function bakingStages(deviceClass: DeviceClass, samples: number): Stage[] {
   const { faceSize } = FINEST[deviceClass];
   const detail = { quality: QUALITY.final, waterDetail: 1 };
-  const distances: Stage = { faceSize: EVERYWHERE_FACE_SIZE, lod: Math.log2(faceSize / EVERYWHERE_FACE_SIZE), sample: 0, ...detail };
-  return [distances, ...Array.from({ length: samples }, (_, sample): Stage => ({ faceSize, lod: 0, sample, ...detail }))];
+  const passes = (edge: number, count: number) =>
+    Array.from({ length: count }, (_, sample): Stage => ({ faceSize: edge, lod: Math.log2(faceSize / edge), sample, ...detail }));
+  return [...passes(EVERYWHERE_FACE_SIZE, EFFECT_SAMPLES), ...passes(faceSize, samples)];
 }
 
 const angleBetween = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.max(-1, dot(a, b))));

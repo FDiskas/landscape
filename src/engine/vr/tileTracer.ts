@@ -49,6 +49,7 @@ export function tileRays({ frame, eye }: TracedView, { stage, face, origin }: Re
       ...sampleSequenceUniforms(sample * CUBE_FACES.length + face),
       // Every face shifts by the same share of a pixel, so that they still meet.
       subpixel: subpixelOffset(sample),
+      stillPicture: 1,
     },
   };
 }

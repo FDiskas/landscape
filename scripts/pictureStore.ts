@@ -1,8 +1,12 @@
 /** Keeps the committed pictures of one folder together with the record of the views that they show. */
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PICTURE_RECORD_FILE, type PictureRecord } from "../src/server/storedPictures";
+
+/** Windows refuses to replace or delete a file while another program, such as an editor or a virus scanner, reads it. */
+const LOCKED_FILE_RETRIES = 10;
+const LOCKED_FILE_RETRY_MS = 100;
 
 export interface Picture {
   /** Relative to the folder of the store. */
@@ -10,11 +14,23 @@ export interface Picture {
   readonly hash: string;
 }
 
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let retriesLeft = LOCKED_FILE_RETRIES; ; retriesLeft--) {
+    try {
+      return await rename(from, to);
+    } catch (problem) {
+      const isLocked = ["EPERM", "EACCES", "EBUSY"].includes((problem as NodeJS.ErrnoException).code ?? "");
+      if (!isLocked || retriesLeft === 0) throw problem;
+      await Bun.sleep(LOCKED_FILE_RETRY_MS);
+    }
+  }
+}
+
 /** An interrupted run must not leave half a file that looks finished. */
 async function writeWhole(path: string, content: Uint8Array | string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(`${path}.part`, content);
-  await rename(`${path}.part`, path);
+  await replaceFile(`${path}.part`, path);
 }
 
 export class PictureStore {
@@ -25,24 +41,20 @@ export class PictureStore {
     this.record = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as PictureRecord) : {};
   }
 
-  /** True when the stored file shows this very view, drawn by this renderer version. */
-  isCurrent({ file, hash }: Picture): boolean {
-    return this.record[file] === hash && existsSync(join(this.dir, file));
-  }
-
   async save({ file, hash }: Picture, content: Uint8Array): Promise<void> {
     await writeWhole(join(this.dir, file), content);
     await this.writeRecord({ ...this.record, [file]: hash });
   }
 
-  /** Deletes the recorded pictures of scenes that no longer exist and returns their files. */
-  async removeAllExcept(wanted: readonly Picture[]): Promise<readonly string[]> {
-    const kept = new Set(wanted.map(({ file }) => file));
-    const removed = Object.keys(this.record).filter((file) => !kept.has(file));
-    if (removed.length === 0) return removed;
-    await this.writeRecord(Object.fromEntries(Object.entries(this.record).filter(([file]) => kept.has(file))));
-    await Promise.all(removed.map((file) => rm(join(this.dir, file), { force: true })));
-    return removed;
+  /** Deletes every file of the folder. An empty record stays, because the server imports it and does not start without it. */
+  async clear(): Promise<void> {
+    await this.writeRecord({});
+    const recordPath = join(this.dir, PICTURE_RECORD_FILE);
+    const entries = await readdir(this.dir, { recursive: true, withFileTypes: true });
+    const paths = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+    await Promise.all(
+      paths.filter((path) => path !== recordPath).map((path) => rm(path, { force: true, maxRetries: LOCKED_FILE_RETRIES, retryDelay: LOCKED_FILE_RETRY_MS })),
+    );
   }
 
   private async writeRecord(record: PictureRecord): Promise<void> {

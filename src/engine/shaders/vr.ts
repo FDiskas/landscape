@@ -3,6 +3,7 @@ import { PATCH_CELLS, PATCHES_PER_SIDE } from "../vr/depthMesh";
 import { LEAST_POWER, TRUE_SCALE_M } from "../vr/depthScale";
 import { COMMON } from "./common";
 import { GRADE } from "./finish";
+import { VR_EFFECTS } from "./vrEffects";
 
 const glslVectors = (axis: "forward" | "right" | "up") =>
   CUBE_FACES.map((face) => `vec3(${face[axis].map((value) => value.toFixed(1)).join(",")})`).join(",");
@@ -13,14 +14,17 @@ const vec3 FACE_RIGHT[6]=vec3[6](${glslVectors("right")});
 const vec3 FACE_UP[6]=vec3[6](${glslVectors("up")});
 `;
 
-/** Light and distance (km) of a tile that the page's camera shader traced, as `STORE_TILE` reads them. */
+/** Light, distance (km) and effects of a tile that the page's camera shader traced, as `STORE_TILE` reads them. */
 export const PACK_TILE = /* glsl */ `
 ${COMMON}
 uniform sampler2D lightTex, tileStatsTex;
-out vec4 frag;
+layout(location=0) out vec4 frag;
+layout(location=1) out vec4 effects;
 void main(){
   ivec2 texel=ivec2(gl_FragCoord.xy);
-  frag=vec4(texelFetch(lightTex,texel,0).rgb,texelFetch(tileStatsTex,texel,0).z);
+  vec4 stats=texelFetch(tileStatsTex,texel,0);
+  frag=vec4(texelFetch(lightTex,texel,0).rgb,stats.z);
+  effects=vec4(stats.xyw,1.);
 }
 `;
 
@@ -31,11 +35,12 @@ void main(){
 export const STORE_TILE = /* glsl */ `
 ${COMMON}
 // Light, and in the fourth number the distance (km) that it comes from.
-uniform sampler2D tileTex;
+uniform sampler2D tileTex, tileEffectsTex;
 uniform vec2 tileOrigin;
 uniform vec3 noiseBits;
 layout(location=0) out vec4 frag;
 layout(location=1) out float distanceKm;
+layout(location=2) out vec4 effects;
 void main(){
   ivec2 texel=ivec2(gl_FragCoord.xy)-ivec2(tileOrigin);
   vec4 traced=texelFetch(tileTex,texel,0);
@@ -44,6 +49,7 @@ void main(){
   vec3 noise=hashCell(ivec3(gl_FragCoord.xy,7),503u).xyz-.5;
   frag=vec4(max(light+noise*stepSize,0.),1);
   distanceKm=traced.a;
+  effects=texelFetch(tileEffectsTex,texel,0);
 }
 `;
 
@@ -146,14 +152,39 @@ ${MESH_PLACEMENT}
 void main(){placeCorner();}
 `;
 
-/** A stored picture has its final colours already. */
+/** A stored picture has its final colours already, so only its rainbow must be brought to them. */
 export const BAKED_MESH_FRAGMENT = /* glsl */ `
-precision highp float;
-precision highp samplerCube;
+${COMMON}
+${GRADE}
+${VR_EFFECTS}
 uniform samplerCube panoramaTex;
 in vec3 position;
 out vec4 frag;
-void main(){frag=vec4(textureLod(panoramaTex,position,0.).rgb,1);}
+/** About the light that gave a final colour of this brightness: the grade backwards, without its finer steps. */
+float lightBehind(float shown){
+  float y=pow(shown,2.2);
+  float a=1.-.983729*y,b=.0245786-.432951*y,c=-.238081*y-.000090537;
+  float toned=(-b+sqrt(max(b*b-4.*a*c,0.)))/(2.*a);
+  float slope=6.*toned-1.38;
+  float exposed=(slope+sqrt(slope*slope+17.52*toned))/8.76;
+  return exposed/(exp2(exposure)*1.81);
+}
+vec3 withLight(vec3 shown,vec3 added){
+  vec3 before=vec3(lightBehind(dot(shown,vec3(.2126,.7152,.0722))));
+  return shown+graded(before+added)-graded(before);
+}
+void main(){
+  vec3 ray=normalize(position);
+  vec3 effects=textureLod(effectsTex,ray,distanceLod).rgb;
+  float threads=threadsAt(ray,effects);
+  Motion motion=motionAt(ray,effects,threads);
+  vec3 color=textureLod(panoramaTex,ray+motion.shift,0.).rgb*motion.light;
+  if(effects.b>LEAST_EFFECT){
+    vec3 bow=bowLight(position,effects.b,threads);
+    if(bow.g+bow.r+bow.b>LEAST_EFFECT)color=withLight(color,bow);
+  }
+  frag=vec4(color,1);
+}
 `;
 
 /** Light to final colours: the same grade as the lens pass, without what belongs to a flat screen. */
@@ -173,7 +204,7 @@ vec3 finished(vec3 hdr,vec3 nearGlow,vec3 midGlow,vec3 wideGlow){
  */
 export const LIVE_MESH_FRAGMENT = /* glsl */ `
 ${COMMON}
-precision highp samplerCube;
+${VR_EFFECTS}
 uniform samplerCube panoramaTex;
 uniform float glowLod;
 in vec3 position;
@@ -182,7 +213,12 @@ in float sharpestLod;
 out vec4 frag;
 ${FINISH_LIGHT}
 void main(){
-  vec3 hdr=textureLod(panoramaTex,position,sharpestLod).rgb;
+  vec3 ray=normalize(position);
+  vec3 effects=textureLod(effectsTex,ray,distanceLod).rgb;
+  float threads=threadsAt(ray,effects);
+  Motion motion=motionAt(ray,effects,threads);
+  vec3 hdr=textureLod(panoramaTex,ray+motion.shift,sharpestLod).rgb*motion.light;
+  if(effects.b>LEAST_EFFECT)hdr+=bowLight(position,effects.b,threads);
   vec3 nearGlow=textureLod(panoramaTex,position,max(sharpestLod,glowLod)).rgb;
   frag=vec4(finished(hdr,nearGlow,midGlow,wideGlow),1);
 }

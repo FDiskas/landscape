@@ -39,7 +39,7 @@ export async function visitInVr(xr: XRSystem, { camera, findHost, findProblem }:
       gl,
       outlook: visit?.outlook ?? outlookFor(camera),
       findPicture,
-      findStorm: () => visit?.findStorm() ?? null,
+      findScenery: () => visit?.findScenery() ?? null,
       loadingProgress: () => visit?.loadingProgress() ?? 0,
       onProgress: (step, percent) => visit?.onProgress(step, percent),
     });

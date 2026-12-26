@@ -29,11 +29,13 @@ The work is cut into pieces that fit beside each frame, so a slow headset sharpe
 
 In a headset's browser the page itself stays at a light quality. If the page crashes in VR, it says where on the next start, and stops at a softer picture for a day.
 
-You stand where the page's camera stands, facing the same way, and can look around. The horizon is level; only in space, where it lies far below, the middle of the page's view is straight ahead. The scene stands still in VR. Leave with the headset's own menu; the page then says which frame rate it held.
+You stand where the page's camera stands, facing the same way, and can look around. The horizon is level; only in space, where it lies far below, the middle of the page's view is straight ahead. The land and the clouds stand still in VR. Leave with the headset's own menu; the page then says which frame rate it held.
 
 WebXR needs an `https://` address. To reach your computer through [ngrok](https://ngrok.com), run `bun start` and then `ngrok http 3000`. The development server (`bun dev`) refuses unknown host names; with it, use `ngrok http 3000 --host-header=rewrite`.
 
 VR works with either renderer. WebXR draws through WebGL, so a page that runs on WebGPU traces the surroundings with WebGPU and hands them to a small WebGL context, which only shows them.
+
+Water, rain and the rainbow are drawn live over that still picture: ripples run over the water, far rain falls in threads, drops fall around you where it rains overhead, and the rainbow is light that is added for each eye. A small map in the picture says where water, rain and sunlit drops are, so this costs one more texture read for each pixel. With reduced motion switched on, only the rainbow is drawn. Pictures made before this map existed still open, with their rainbow painted in.
 
 ### Sending a scene to a Quest
 
@@ -47,25 +49,29 @@ It starts without live 3D: a gallery scene shows its finished picture, and **Ent
 
 ### Finished VR pictures
 
-`bun run vr-scenes` traces every gallery scene into `src/assets/vr/` in the best quality (about 2 to 6 MB each, one to two minutes each on an RTX 4080 SUPER). `bun run vr-scenes <scene id>` makes one, `--force` makes them in any case. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `PREVIEW_RENDERER_VERSION` makes the stored pictures outdated: run the command again, and it replaces them. Until then VR paints those scenes itself.
+`bun run vr-scenes` deletes the pictures in `src/assets/vr/` and traces every gallery scene again in the best quality (about 2 to 6 MB each, one to two minutes each on an RTX 4080 SUPER). `bun run vr-scenes <scene id>` replaces only that one. It needs a GPU, so run it on your computer and commit the files; the Docker build cannot make them. A changed gallery view or a new `version` in `package.json` makes the stored pictures outdated: run the command again. Until then VR paints those scenes itself.
 
 ### Finished opening pictures
 
-A gallery scene, the opening one included, shows a finished picture (`src/assets/posters/<scene id>.webp`, 3440×1440, 0.15 to 0.6 MB) until the live view under it is just as good. `index.html` asks for the opening one before any code has loaded. The first change of the view removes the picture. `bun run previews` makes the pictures together with the small previews; without one, the page shows the live view while it refines.
+A gallery scene, the opening one included, shows a finished picture (`src/assets/posters/<scene id>.webp`, 3440×1440, 0.15 to 0.6 MB) until the live view under it is just as good. `index.html` asks for the opening one before any code has loaded. The first change of the view removes the picture. `bun run previews` deletes the pictures and the small previews and makes all of them again. Without a picture, the page shows the live view while it refines.
 
 ## Deploy
 
 A push to `main` makes Dokploy build the `Dockerfile` and start it. The server does more than serve files, so the site needs it: it stores shared scenes with their link previews, the VR pictures of shares, and previews that browsers upload. All of these lie in `/data`. Mount a persistent volume there, or a new deployment deletes them.
 
+Raise `version` in `package.json` before a deployment that changes the shared worker (`shaderWorker.ts` and the code it imports). The version is part of the worker's address, so new pages then start the new worker, even while an old tab keeps the old one alive. The site has no service worker.
+
 The server bundles the page itself when it starts. `bun run build` is not part of the deployment; it writes a static copy of the page to `dist/`, without sharing, stored previews and 16K stars.
 
-Everything that needs a GPU or much memory is made on your computer and committed:
+Everything that needs a GPU or much memory is made on your computer (Windows, macOS or Linux) and committed:
 
 | Files | Made by | When |
 | --- | --- | --- |
-| `src/assets/previews/`, `src/assets/posters/` | `bun run previews` | after a new `PREVIEW_RENDERER_VERSION`, or a changed preset or gallery view |
+| `src/assets/previews/`, `src/assets/posters/` | `bun run previews` | after a new `version` in `package.json`, or a changed preset or gallery view |
 | `src/assets/vr/` | `bun run vr-scenes` | the same |
 | `src/assets/stars-8k/`, `src/assets/stars-16k/` | `bun run stars` | only after a change of `scripts/build-star-map.ts` |
+
+The renderer version is the `version` in `package.json`. Raise it when shaders, colours or lighting change. Each new version makes all previews, opening pictures and VR pictures outdated.
 
 File names stay the same. `pictures.json` in the first two folders records which view and renderer version each picture shows; the server does not serve an outdated one, and the browser draws the picture itself until you make it again.
 
@@ -89,8 +95,8 @@ The cloud settings are for the place in view. Fly on and change them there: the 
 
 - `src/engine/` — renderer. `rendererChoice.ts` picks the graphics interface behind `landscapeRenderer.ts`. `webglRenderer.ts` runs the progressive accumulation on WebGL 2, with `glTerrain.ts` and `heightfieldBake.ts` (terrain bake and erosion), `noiseTextures.ts` and `accumulationTarget.ts` beside it. `webgpu/` holds the same for WebGPU: `webgpuRenderer.ts`, its bakes, `liveView.ts` (rebuilds moving views from few rays) and `glsl/`, which translates the shared GLSL to WGSL at start-up; `shaderWorker.ts` compiles the camera shaders in a shared worker, so that a reload of the page does not freeze it. `terrainBake.ts`, `sceneRenderer.ts` and `frameUniforms.ts` serve both; `shaders/bake.ts` (terrain, stream-power erosion, surface, shadow, noise volume), `shaders/trace.ts` joins the camera pass from the chunks in `shaders/trace/` (terrain, trees, water, clouds, sky), `shaders/finish.ts` (tone map and lens). `cloudLayers.ts` decides which clouds are in the sky, `cloudStack.ts` packs them for the shader, and `lightning.ts` decides when and where a storm strikes. `catalog.ts` holds the landscape recipes and lighting rigs.
 - `scripts/generate-blue-noise.ts` — writes the blue-noise sampling table `src/engine/shaders/blueNoiseTable.ts` (run with `bun`).
-- `scripts/build-star-map.ts` — `bun run stars`: downloads the pinned 16K NASA Deep Star Maps 2020 EXR once (verified by SHA-256, cached in `.cache/star-map/`, never committed) and writes the 8K and 16K cube faces `src/assets/stars-8k/` and `src/assets/stars-16k/`. Needs `cjpeg` (`brew install jpeg-turbo`).
-- `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `glTileTracer.ts` and `webgpu/gpuTileTracer.ts` trace it, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `panoramaBaker.ts` stores a finished picture, `bakedPicture.ts` shows it. `src/app/vrVisit.ts` opens a view in the headset, `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes. `bakePace.ts` decides how many rays a bake can afford. `src/app/useQuestShare.ts` sends a shared scene to a Quest, `src/app/useVrLanding.ts` opens it there.
+- `scripts/build-star-map.ts` — `bun run stars`: downloads the pinned 16K NASA Deep Star Maps 2020 EXR once (verified by SHA-256, cached in `.cache/star-map/`, never committed) and writes the 8K and 16K cube faces `src/assets/stars-8k/` and `src/assets/stars-16k/`.
+- `src/engine/vr/` — VR. `refinement.ts` decides which part gets sharper next, `rayBudget.ts` and `panoramaPainter.ts` fit the work beside the frames, `glTileTracer.ts` and `webgpu/gpuTileTracer.ts` trace it, `panorama.ts` keeps the light and distance of everything around the viewer and draws it for each eye, `progressSign.ts` draws the ring, `comfortPacer.ts` protects the frame rate. `surroundings.ts` reads from the maps where water and rain are, `viewMotion.ts` and `vrRain.ts` move them. `panoramaBaker.ts` stores a finished picture, `bakedPicture.ts` shows it. `src/app/vrVisit.ts` opens a view in the headset, `src/app/vrSession.ts` runs the WebXR session, `src/app/vrSafety.ts` remembers crashes. `bakePace.ts` decides how many rays a bake can afford. `src/app/useQuestShare.ts` sends a shared scene to a Quest, `src/app/useVrLanding.ts` opens it there.
 - `scripts/prerender-previews.ts`, `scripts/prerender-vr-scenes.ts` — make the preview images and the finished VR pictures with the page itself, in a headless Chrome (`scripts/prerenderPage.ts`). `scripts/pictureStore.ts` keeps the files and their record together.
 - `src/app/` — viewport controller (input, progressive refinement, tiled still export), URL state, JPEG export.
 - `src/ui/` — React UI.

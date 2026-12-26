@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Vec3 } from "../catalog";
 import { CUBE_FACES } from "./cubeFaces";
 import { MESH_PATCHES } from "./depthMesh";
-import { bakingStages, LARGEST_TILE, Refinement, stagesFor, type RefinementTile } from "./refinement";
+import { bakingStages, FEWEST_BAKING_STAGES, LARGEST_TILE, Refinement, stagesFor, type RefinementTile } from "./refinement";
 
 const AHEAD: Vec3 = [0, 0, 1];
 const LONG_ENOUGH_S = 60;
@@ -104,9 +104,18 @@ describe("bakingStages", () => {
 
   test("begins with the distances and ends with the finest picture", () => {
     const stages = bakingStages("desktop", 12);
-    expect(stages).toHaveLength(13);
-    expect(stages[0]).toMatchObject({ faceSize: 256, lod: 3 });
-    expect(stages.at(-1)).toMatchObject({ faceSize: 2048, lod: 0, sample: stages.length - 2 });
+    expect(stages[0]).toMatchObject({ faceSize: 256, lod: 3, sample: 0 });
+    expect(stages.at(-1)).toMatchObject({ faceSize: 2048, lod: 0, sample: 11 });
+  });
+
+  test("needs the whole map of effects and two rays for each pixel of the picture", () => {
+    const needed = bakingStages("desktop", 12).slice(0, FEWEST_BAKING_STAGES);
+    expect(needed.filter(({ faceSize }) => faceSize === 2048)).toHaveLength(2);
+  });
+
+  test("traces the map of effects with less work than one ray for each pixel of the picture", () => {
+    const rays = (edge: number) => bakingStages("desktop", 1).filter(({ faceSize }) => faceSize === edge).reduce((sum, { faceSize }) => sum + faceSize ** 2, 0);
+    expect(rays(256)).toBeLessThan(rays(2048));
   });
 });
 

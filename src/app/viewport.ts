@@ -49,7 +49,6 @@ import { withWeatherFoundHere, withWeatherSetHere, type PlacedSettings } from ".
 import { calmMotion } from "./calmMotion";
 import type { ViewState } from "./urlState";
 import { outlookFor } from "../engine/vr/roomAnchor";
-import { ViewStorm } from "../engine/vr/viewStorm";
 import type { VrPicture } from "../engine/vr/vrPicture";
 import type { BakeOptions } from "../engine/vr/panoramaBaker";
 import { StoredVrScene } from "./storedVrScene";
@@ -854,7 +853,7 @@ export class ViewportController {
       gl,
       outlook: outlookFor(this.cameraState),
       findPicture: () => this.findVrPicture(rendering),
-      findStorm: () => new ViewStorm(this.scene, this.cameraState),
+      findScenery: () => ({ scene: this.scene, camera: this.cameraState }),
       loadingProgress: () => this.vrLoadingProgress,
       onProgress: (step, percent) => this.vrSafety.note({ step, percent }),
       end: () => this.endVrVisit(),

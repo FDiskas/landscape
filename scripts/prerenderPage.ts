@@ -13,7 +13,13 @@ const POLL_MS = 150;
 const INTERRUPTED_EXIT_CODE = 130;
 /** The headless shell for Windows comes without the shader compiler that WebGPU needs. */
 const TEST_BUILD = process.platform === "win32" ? { browser: "chrome", executable: "chrome.exe" } : { browser: "chrome-headless-shell", executable: "chrome-headless-shell" };
-const SYSTEM_CHROMES = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"];
+const SYSTEM_CHROMES = [
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+];
+const PUPPETEER_CACHE = join(homedir(), ".cache", "puppeteer");
 
 export interface PrerenderPage {
   /** Calls a function of the page's prerender hook and returns the file that it made. Some tell how much is done, 0 to 1. */
@@ -23,11 +29,11 @@ export interface PrerenderPage {
 /** Test builds first: an installed Chrome may quit by itself during long headless work. */
 function findChrome(): string {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const cache = join(homedir(), ".cache", "puppeteer", TEST_BUILD.browser);
+  const cache = join(PUPPETEER_CACHE, TEST_BUILD.browser);
   const testBuilds = existsSync(cache) ? [...new Bun.Glob(`*/*/${TEST_BUILD.executable}`).scanSync({ cwd: cache, absolute: true })] : [];
   const newest = testBuilds.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1);
   const found = newest ?? SYSTEM_CHROMES.find((path) => existsSync(path));
-  if (!found) throw new Error(`No Chrome found. Set CHROME_PATH, or run: bunx @puppeteer/browsers install ${TEST_BUILD.browser}@stable --path ~/.cache/puppeteer`);
+  if (!found) throw new Error(`No Chrome found. Set CHROME_PATH, or run: bunx @puppeteer/browsers install ${TEST_BUILD.browser}@stable --path "${PUPPETEER_CACHE}"`);
   return found;
 }
 

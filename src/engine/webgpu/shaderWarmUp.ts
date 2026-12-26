@@ -1,7 +1,13 @@
+import { version } from "../../../package.json";
 import type { PipelineSource } from "./fullscreenPipeline";
 
-/** Fixed, because a page finds the worker of the page before it by this address. `src/server/shaderWorker.ts` serves it. */
-export const SHADER_WORKER_URL = "/shader-worker.js";
+/** `src/server/shaderWorker.ts` serves it. */
+export const SHADER_WORKER_PATH = "/shader-worker.js";
+/**
+ * A page finds the worker of the page before it by this address, so it stays the same across reloads. A new version
+ * changes it: otherwise a new page would get the old worker for as long as an old tab keeps that one alive.
+ */
+const SHADER_WORKER_URL = `${SHADER_WORKER_PATH}?v=${encodeURIComponent(version)}`;
 export type ShaderWorkerReply = "compiling" | "finished";
 /** How often the worker tells that it still compiles. */
 export const SIGN_OF_LIFE_MS = 2_000;

@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import { landscapeCamera, type CameraState } from "../engine/camera";
 import { LANDSCAPES, LANDSCAPE_IDS, LIGHTING, LIGHTING_IDS, type LandscapeId, type LightingId } from "../engine/catalog";
 import { solarAnglesForLocation } from "../engine/earthBiome";
@@ -6,8 +7,11 @@ import { seasonDeclination } from "../engine/waterModel";
 import { GALLERY } from "./gallery";
 import { describeViewState, readViewState, writeViewState, type ViewState } from "./urlState";
 
-/** Bump whenever shaders, palette, or lighting change so older cached previews are never served. */
-export const PREVIEW_RENDERER_VERSION = "r20261223v1";
+/**
+ * Raise `version` in package.json whenever shaders, palette, or lighting change so older cached previews are never
+ * served. Every new version makes all committed pictures outdated.
+ */
+export const PREVIEW_RENDERER_VERSION = version;
 
 export const PRESET_THUMB_SIZE = { width: 192, height: 108, samples: 6 } as const;
 export const GALLERY_THUMB_SIZE = { width: 320, height: 180, samples: 8 } as const;

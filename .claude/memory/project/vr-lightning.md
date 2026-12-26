@@ -8,7 +8,7 @@ updated: 2026-12-26
 
 ### Rule / Fact
 - VR draws lightning live over the picture, never into it. `.vrp` files hold none, so old shared links flash too.
-- `ViewStorm` decides when and where, `VrLightning` draws, `VrSession` runs both. `stormOfStoredView` finds the storm for a stored picture from the settings in the link.
+- `ViewStorm` decides when and where, `VrLightning` draws, `VrSession` runs both. `sceneryOfStoredView` (`src/app/storedScene.ts`) finds the storm for a stored picture from the settings in the link.
 - No terrain is needed: the bolt reaches too far into cloud and ground on purpose, and the depth of the picture hides the surplus.
 - The page and VR share the bolt's shape (`BOLT` in `shaders/lightning.ts`).
 - The glow brightens the view by at most 35 % (`MOST_VR_GLOW`). With `prefers-reduced-motion` there is no lightning (`calmMotion`).
@@ -24,4 +24,4 @@ updated: 2026-12-26
 - Test without a headset: fake `navigator.xr` and `XRWebGLLayer`, step the frames by hand, fix `Math.random`, and jump 14 s ahead to land on a strike. Storm fjord and Storm sea have storms, Moraine lake has none.
 - Checked with stored gallery pictures and a fake headset only. Not checked: a scene painted in the headset, and comfort and speed on a real Quest.
 
-Related: [[vr-stored-pictures]], [[webxr-vr]], [[cloud-model-and-costs]]
+Related: [[vr-live-water-rain-rainbow]], [[vr-stored-pictures]], [[webxr-vr]], [[cloud-model-and-costs]]

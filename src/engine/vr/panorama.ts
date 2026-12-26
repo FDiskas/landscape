@@ -4,10 +4,10 @@ import type { Quality } from "../frame";
 import { bindTexture, drawFullscreenTriangle, type ShaderProgram, type UniformValues } from "../gl";
 import { CUBE_FACES, faceDirection } from "./cubeFaces";
 import { createCube, DISTANCE_FACE_SIZE } from "./cubeTexture";
-import { nearestOf } from "./depthScale";
 import { DepthSurface } from "./depthSurface";
 import type { LightFormat } from "./lightFormat";
 import { Refinement, type RefinementTile, type Stage } from "./refinement";
+import { EFFECT_CHANNELS, surveyPicture, type Surroundings } from "./surroundings";
 import { TileCursor } from "./tileCursor";
 import type { TileTracer, TracedView } from "./tileTracer";
 import type { EyeView } from "./vrPicture";
@@ -32,11 +32,21 @@ export type RayKind = `${"sky" | "ground"} ${Quality}`;
 
 const COLOR_UNIT = UNIT.image;
 const DISTANCE_UNIT = UNIT.history;
+const EFFECTS_UNIT = UNIT.refinement;
 /** Angle (degrees) of the tightest blur in the lens pass, which the glow here repeats. */
 const NEAREST_GLOW_DEG = 0.2;
 const FACE_DEG = 90;
+/** WebGL reads float colours only with all four channels. */
+const CHANNELS_READ = 4;
 /** Above this (as a sine) a tile usually shows only sky. */
 const SKY_HEIGHT = 0.3;
+
+/** A mipmap level of one face of a map, and its edge in texels. */
+interface MapFace {
+  readonly face: number;
+  readonly lod: number;
+  readonly size: number;
+}
 
 function tileDirection({ stage, face, edge, origin }: RefinementTile): Vec3 {
   const middle = (corner: number) => (2 * corner + edge) / stage.faceSize - 1;
@@ -55,12 +65,14 @@ function kindOf(tile: RefinementTile): RayKind {
 export class Panorama {
   private readonly color: WebGLTexture;
   private readonly distance: WebGLTexture;
+  /** Shares of water, rain and sunlit drops; as large as the distances, and as many levels. */
+  private readonly effects: WebGLTexture;
   private readonly distanceFaceSize: number;
   private readonly refinement: Refinement;
   private current: { readonly tile: RefinementTile; readonly cursor: TileCursor } | null = null;
   private readonly framebuffer: WebGLFramebuffer | null;
   private readonly surface: DepthSurface;
-  private measuredNearestKm: number | null = null;
+  private surveyed: Surroundings | null = null;
   private isDisposed = false;
 
   constructor(
@@ -77,10 +89,11 @@ export class Panorama {
       levels: 1 + Math.log2(finest),
       filters: { min: gl.LINEAR_MIPMAP_LINEAR, mag: gl.LINEAR },
     });
+    const map = { faceSize: this.distanceFaceSize, levels: 1 + Math.log2(this.distanceFaceSize / stages[0]!.faceSize) };
+    this.effects = createCube(gl, { ...map, internalFormat: gl.RGBA8, filters: { min: gl.LINEAR_MIPMAP_NEAREST, mag: gl.LINEAR } });
     this.distance = createCube(gl, {
+      ...map,
       internalFormat: gl.R16F,
-      faceSize: this.distanceFaceSize,
-      levels: 1 + Math.log2(this.distanceFaceSize / stages[0]!.faceSize),
       // Coarse distances are smoothed, or the ground would lie in steps; the finest keep their outlines.
       filters: { min: gl.LINEAR_MIPMAP_NEAREST, mag: gl.NEAREST },
     });
@@ -144,7 +157,7 @@ export class Panorama {
   drawEye(view: EyeView): void {
     this.surface.draw(view, {
       program: this.source.programs.mesh,
-      uniforms: { ...this.bindLight(), ...this.bindDistances() },
+      uniforms: { ...this.bindLight(), ...this.bindDistances(), ...this.bindEffects(), waterDropKm: this.surroundings.waterDropKm },
       cornerLods: (patch) => this.refinement.cornerLods(patch),
     });
   }
@@ -153,6 +166,11 @@ export class Panorama {
   bindDistances(): UniformValues {
     bindTexture(this.gl, DISTANCE_UNIT, this.gl.TEXTURE_CUBE_MAP, this.distance);
     return { distanceTex: DISTANCE_UNIT, distanceLod: this.finishedDistanceLod };
+  }
+
+  private bindEffects(): UniformValues {
+    bindTexture(this.gl, EFFECTS_UNIT, this.gl.TEXTURE_CUBE_MAP, this.effects);
+    return { effectsTex: EFFECTS_UNIT };
   }
 
   /** Draws a finished face in its final colours, with a program made of `FINISH_FACE`. */
@@ -166,25 +184,43 @@ export class Panorama {
   }
 
   /**
-   * Distance (km) of the nearest ground, from the first stage: those distances are few and never change. Reading them
-   * waits for the GPU, so it happens only once.
+   * What the first stage tells about the place: its maps are small and never change. Reading them waits for the GPU, so
+   * it happens only once.
    */
-  get nearestKm(): number {
-    this.measuredNearestKm ??= nearestOf(CUBE_FACES.flatMap((_, face) => this.readDistances(face, this.coarsestDistanceLod)));
-    return this.measuredNearestKm;
+  get surroundings(): Surroundings {
+    const lod = this.coarsestDistanceLod;
+    this.surveyed ??= surveyPicture({
+      faceSize: this.distanceFaceSize / 2 ** lod,
+      distances: CUBE_FACES.flatMap((_, face) => this.readDistances(face, lod)),
+      effects: CUBE_FACES.flatMap((_, face) => Array.from(this.readEffects(face, lod))),
+    });
+    return this.surveyed;
   }
 
   /** The distances (km) of a face, row by row; the finest ones unless another mipmap level is asked for. */
   readDistances(face: number, lod = 0): number[] {
-    const gl = this.gl;
     const size = this.distanceFaceSize / 2 ** lod;
-    const pixels = new Float32Array(size * size * 4);
+    const pixels = new Float32Array(size * size * CHANNELS_READ);
+    this.readFace(this.distance, { face, lod, size }, pixels);
+    return Array.from({ length: size * size }, (_, pixel) => pixels[pixel * CHANNELS_READ]!);
+  }
+
+  /** The effects of a face as RGBA bytes, row by row; the finest ones unless another mipmap level is asked for. */
+  readEffects(face: number, lod = 0): Uint8Array<ArrayBuffer> {
+    const size = this.distanceFaceSize / 2 ** lod;
+    const bytes = new Uint8Array(size * size * EFFECT_CHANNELS);
+    this.readFace(this.effects, { face, lod, size }, bytes);
+    return bytes;
+  }
+
+  private readFace(map: WebGLTexture, { face, lod, size }: MapFace, pixels: Float32Array | Uint8Array): void {
+    const gl = this.gl;
+    const target = gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, null, 0);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, this.distance, lod);
-    gl.readPixels(0, 0, size, size, gl.RGBA, gl.FLOAT, pixels);
+    for (const unused of [gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]) gl.framebufferTexture2D(gl.FRAMEBUFFER, unused, target, null, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, map, lod);
+    gl.readPixels(0, 0, size, size, gl.RGBA, pixels instanceof Float32Array ? gl.FLOAT : gl.UNSIGNED_BYTE, pixels);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return Array.from({ length: size * size }, (_, pixel) => pixels[pixel * 4]!);
   }
 
   dispose(): void {
@@ -192,6 +228,7 @@ export class Panorama {
     this.isDisposed = true;
     gl.deleteTexture(this.color);
     gl.deleteTexture(this.distance);
+    gl.deleteTexture(this.effects);
     gl.deleteFramebuffer(this.framebuffer);
     this.surface.dispose();
   }
@@ -239,16 +276,22 @@ export class Panorama {
     if (this.finishedStages > finishedBefore) this.blurFrom(tile.stage.lod);
   }
 
-  /** Copies a finished tile into its level: sample n counts for 1/(n+1) of the average. */
+  /**
+   * Copies a finished tile into its level: sample n counts for 1/(n+1) of the average. Only the first sample gives
+   * distances, because the average of a near and a far one is no place at all.
+   */
   private store({ stage, face, edge, origin }: RefinementTile, inputs: UniformValues): void {
     const gl = this.gl;
     const distanceLod = this.distanceLodOf(stage.faceSize);
-    const withDistance = distanceLod >= 0 && stage.sample === 0;
+    const withEffects = distanceLod >= 0;
+    const withDistance = withEffects && stage.sample === 0;
+    const mapLod = Math.max(0, distanceLod);
     const target = gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, this.color, stage.lod);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, target, withDistance ? this.distance : null, Math.max(0, distanceLod));
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, withDistance ? gl.COLOR_ATTACHMENT1 : gl.NONE]);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, target, withDistance ? this.distance : null, mapLod);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, target, withEffects ? this.effects : null, mapLod);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, withDistance ? gl.COLOR_ATTACHMENT1 : gl.NONE, withEffects ? gl.COLOR_ATTACHMENT2 : gl.NONE]);
     gl.viewport(0, 0, stage.faceSize, stage.faceSize);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(origin[0], origin[1], edge, edge);

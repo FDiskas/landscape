@@ -18,6 +18,21 @@ export function multiply(a: Matrix4, b: Matrix4): number[] {
   return product;
 }
 
+/** The place (km from the scene's camera) from which a view looks: the only point that has no place on its picture. */
+export function eyePlace(clipFromScene: Matrix4): Vec3 {
+  const row = (index: number) => [0, 4, 8, 12].map((column) => clipFromScene[column + index]!) as [number, number, number, number];
+  const [x, y, w] = [row(0), row(1), row(3)];
+  const cross = (a: readonly number[], b: readonly number[]): Vec3 => [
+    a[1]! * b[2]! - a[2]! * b[1]!,
+    a[2]! * b[0]! - a[0]! * b[2]!,
+    a[0]! * b[1]! - a[1]! * b[0]!,
+  ];
+  const [yw, wx, xy] = [cross(y, w), cross(w, x), cross(x, y)];
+  const volume = x[0] * yw[0] + x[1] * yw[1] + x[2] * yw[2];
+  const along = (axis: 0 | 1 | 2) => -(x[3] * yw[axis] + y[3] * wx[axis] + w[3] * xy[axis]) / volume;
+  return [along(0), along(1), along(2)];
+}
+
 /** Metres in the headset's space: x right, y up, z towards the viewer. */
 export interface RoomPoint {
   readonly x: number;

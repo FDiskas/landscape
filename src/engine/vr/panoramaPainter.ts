@@ -3,6 +3,7 @@ import type { UniformValues } from "../gl";
 import type { GpuFence, GpuFences } from "../landscapeRenderer";
 import type { Panorama, RayKind } from "./panorama";
 import { RayBudget } from "./rayBudget";
+import type { Surroundings } from "./surroundings";
 import { FEWEST_RAYS } from "./tileCursor";
 import type { EyeView, PaintMoment, VrPicture } from "./vrPicture";
 
@@ -41,8 +42,8 @@ export class PanoramaPainter implements VrPicture {
     return this.fence !== null;
   }
 
-  get nearestKm(): number {
-    return this.panorama.nearestKm;
+  get surroundings(): Surroundings {
+    return this.panorama.surroundings;
   }
 
   progressAt(gaze: Vec3): number {

@@ -2,7 +2,7 @@
 name: stability-tiers-and-previews
 description: Incremental WebGL startup/bakes, Auto/Low/Medium/High quality governor, bounded-memory 2-pass tiled export, server-cached previews, and mobile fixed-sheet layout
 keywords: [stability, adreno, context-lost, quality-tier, auto, governor, incremental-bake, tiled-export, previews, server-cache, mobile-ui]
-updated: 2026-12-23
+updated: 2026-12-26
 ---
 
 ### Rule / Fact
@@ -18,7 +18,7 @@ updated: 2026-12-23
 Synchronous constructor volume bakes, 600-pass synchronous erosion, unstripped wave/cloud-shadow bakes, leaked WebGL resources, and 373 MB 5K full-frame still allocations caused Chrome GPU watchdog crashes (`GL_CONTEXT_LOST_KHR`, `exit_on_context_lost`) on mobile Adreno 840 and main-thread stalls on desktop.
 
 ### How to apply
-- Bump `PREVIEW_RENDERER_VERSION` in `src/app/previewKey.ts` and re-run `bun run previews` and `bun run vr-scenes` whenever shader appearance or preset defaults change.
+- `PREVIEW_RENDERER_VERSION` is the `version` of `package.json` (user decision, 2026-12-26). Raise it there and re-run `bun run previews` and `bun run vr-scenes` whenever shader appearance or preset defaults change. A version raised for any other reason makes every stored picture outdated too.
 - Never overload `.gallery-toggle` on non-gallery buttons; `.quality-toggle` is distinct.
 - macOS headless Chrome 159 (`--headless=new`) auto-exits with code 0 at ~30.3s even on `about:blank`; keep headless CDP verification phases under ~25s per Chrome instance or use a full browser session for multi-minute 5K exports.
 

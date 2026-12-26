@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { version } from "../../../package.json";
 import type { PipelineSource } from "./fullscreenPipeline";
-import { warmUpShader, type ShaderWorkerReply } from "./shaderWarmUp";
+import { SHADER_WORKER_PATH, warmUpShader, type ShaderWorkerReply } from "./shaderWarmUp";
 
 const SOURCE: PipelineSource = { label: "Test", shader: { code: "", uniforms: [], uniformByteLength: 0, textures: [], outputCount: 1 }, formats: [] };
 const SHORT_SILENCE_MS = 20;
@@ -19,7 +20,7 @@ class FakeWorker {
     close() {},
   };
 
-  constructor(_url: string, options: { readonly extendedLifetime: boolean }) {
+  constructor(readonly url: string, options: { readonly extendedLifetime: boolean }) {
     if (isKnownOption) void options.extendedLifetime;
   }
 
@@ -54,6 +55,16 @@ describe("warmUpShader", () => {
     worker!.reply("finished");
     await warmUp;
     expect(isDone).toBe(true);
+  });
+
+  test("asks for the worker of its own version, not for one that an older page left running", async () => {
+    let address = "";
+    answer = (worker) => {
+      address = worker.url;
+      worker.reply("finished");
+    };
+    await warmUpShader(SOURCE, LONG_SILENCE_MS);
+    expect(address).toBe(`${SHADER_WORKER_PATH}?v=${version}`);
   });
 
   test("goes on without a worker that fails to load", async () => {

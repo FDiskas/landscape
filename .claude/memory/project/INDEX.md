@@ -28,3 +28,4 @@
 - [vr-stored-pictures](vr-stored-pictures.md) — finished VR pictures for gallery scenes (`bun run vr-scenes`) and shares sent to a Quest; light headset page; Chrome build for Windows. tags: vr, share, gallery, open_url, vrp, windows
 - [vr-lightning](vr-lightning.md) — live lightning over the still VR picture; picture depth hides the bolt; soft glow, reduced motion; test recipe. tags: vr, lightning, storm, quest
 - [vr-depth-panel](vr-depth-panel.md) — why true scale looks flat; Depth and Eye distance sliders in the headset; shared distance formula. tags: vr, depth, stereo, panel, controller
+- [vr-live-water-rain-rainbow](vr-live-water-rain-rainbow.md) — ripples, falling rain and the bow live over the still VR picture; effects map, LVR2 files, cost, test. tags: vr, water, rain, rainbow, quest

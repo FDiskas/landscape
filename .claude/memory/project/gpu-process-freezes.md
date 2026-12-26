@@ -9,7 +9,7 @@ updated: 2026-12-26
 - To destroy a WebGPU device, or delete a WebGL program, while it compiles stops Chrome's GPU process until the shader is done. The page then freezes at its next call that waits for that process (`getContext("webgl2")`, end of a document).
 - `GpuDevice.dispose` destroys the device only after its pipelines have settled. `dispose` of a WebGL program (`gl.ts`) deletes it only after its link.
 - A reload destroys the old page's device inside Chrome, so page code cannot delay that. The camera shaders therefore compile first in a shared worker with `extendedLifetime` (`shaderWarmUp.ts`, `shaderWorker.ts`), which survives the reload. The page then gets them from the shader cache in about 20 ms.
-- The worker needs the fixed address `/shader-worker.js` (`src/server/shaderWorker.ts`); a new page finds the old worker only by it. Without the worker (older browser, static build, silence for 8 s) the page compiles by itself.
+- The worker's address `/shader-worker.js?v=<version of package.json>` must stay the same across reloads; a new page finds the old worker only by it. It must change with a new version, or an open old tab keeps the old worker alive for new pages. The site has no service worker. Without the worker (older browser, static build, silence for 8 s) the page compiles by itself.
 - Only desktops use the worker (`compilesAhead`).
 
 ### Why

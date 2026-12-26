@@ -2,6 +2,7 @@ import type { Vec3 } from "../catalog";
 import type { Region } from "../frame";
 import type { UniformValues } from "../gl";
 import type { Matrix4 } from "./roomAnchor";
+import type { Surroundings } from "./surroundings";
 
 export interface EyeView {
   readonly framebuffer: WebGLFramebuffer | null;
@@ -9,6 +10,8 @@ export interface EyeView {
   readonly clipFromScene: Matrix4;
   /** How far the picture is pulled closer, as in `DepthSettings`. */
   readonly depth: number;
+  /** Made by `motionUniforms`. */
+  readonly motion: UniformValues;
 }
 
 export interface PaintMoment {
@@ -28,8 +31,8 @@ export interface VrPicture {
   readonly canBeShown: boolean;
   /** Whether rays for this picture were on the GPU during the last frame. */
   readonly isPainting: boolean;
-  /** True distance (km) of the nearest ground. Ask only when the picture can be shown. */
-  readonly nearestKm: number;
+  /** Ask only when the picture can be shown. */
+  readonly surroundings: Surroundings;
   /** How far the sharpness of what is seen has come, 0 to 1; until the first picture, how far that is. */
   progressAt(gaze: Vec3): number;
   drawEye(view: EyeView): void;

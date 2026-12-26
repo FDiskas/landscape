@@ -126,6 +126,7 @@ export function imageUniforms(target: ImageTarget, options: AccumulateOptions): 
     resolution: [target.width, target.height],
     fullResolution: options.fullResolution ?? [target.width, target.height],
     tileOrigin: options.tileOrigin ?? [0, 0],
+    stillPicture: 0,
   };
 }
 
