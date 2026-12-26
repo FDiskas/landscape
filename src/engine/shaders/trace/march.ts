@@ -40,6 +40,14 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
  * sampled at one place only: the same loop marches, bisects a bracketed hit,
  * then probes the plants.
  */
+/** Most steps of any march, before the bisection and the plant probes. */
+const int MARCH_LIMIT=1100;
+/** Steps that a march may take. By the sea a ray passes sheer faces in short strides, so a finished picture allows it more. */
+int marchSteps(bool fine){
+  int steps=quality==0?200:quality==1?260:quality==2?380:fine?560:360;
+  return isOcean>.5&&quality>=2?min(steps*2,MARCH_LIMIT):steps;
+}
+
 float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
   bool secondary=cone>0.;
   // A ray off wet rock starts among the relief that it would lose, so only water blurs what it mirrors.
@@ -59,9 +67,11 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
   float lastGap=1e9;
   float lo=0.,hi=0.;
   int bisections=0;
+  // Whether water lies at hi. Beside a sheer face the last sample may hang in the air, nearer to the sea than to the rock below.
+  bool struckWater=false;
   // Probe step after the hit at hi; -1 while marching.
   int probe=-1;
-  for(int i=0;i<720+HIT_BISECTIONS+PLANT_PROBES;i++){
+  for(int i=0;i<MARCH_LIMIT+HIT_BISECTIONS+PLANT_PROBES;i++){
     bool probing=probe>=0;
     if(!probing&&bisections==0){
 #ifndef FOLIAGE_VOLUME
@@ -137,7 +147,8 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     wet=surface<gap;
     gap=min(surface,gap);
     if(bisections>0){
-      if(gap<0.)hi=s;else lo=s;
+      if(gap<0.){hi=s;struckWater=wet;}else lo=s;
+      wet=struckWater;
       if(--bisections>0)continue;
       if(wet){
         // Banks and trees cast across the channel. Skip plant normal taps.
@@ -158,7 +169,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
       continue;
     }
     if(gap<(wet?.000012+.00002*t:.00022*t+.00003)){
-      lo=previous;hi=t;
+      lo=previous;hi=t;struckWater=wet;
       // A bracket already one pixel wide needs only two more halvings on a plant.
       bool narrow=hi-lo<.00008+2.*t*pixelAngle;
       // Halve until the hit is well within a pixel. A coarser one lies inside a cliff, which then shades itself in stripes.
@@ -170,6 +181,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     float soilRate=gaps.soil>.012&&gaps.soil>=lastGap*.78?.78:.42;
     previous=t;
     lastGap=gap;
+    // Careful strides past sheer faces must not use up the march, or the sky shows where a far hill should stand.
+    float hurry=1.+30.*smoothstep(.5,.95,float(i)/float(maxSteps));
+    gaps.soil=min(gaps.soil,gaps.stride*hurry/soilRate);
     // The heightfield and the plant bounds allow long strides; inside the bounds,
 #ifndef FOLIAGE_VOLUME
     // plants are true distances, crossed in safe steps down to a pixel.
@@ -178,6 +192,11 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     // and crowns are crossed in pixel steps that gather their foliage.
 #endif
     float stride=.0004+t*.0016;
+    // Beside a sheer face steps are short, and differ between samples: equal ones miss a thin edge along whole rows.
+    if(gaps.stride<stride){
+      stride=max(gaps.stride,.0002+t*.0005)*hurry*mix(.6,1.,jitterGlobal);
+      gaps.soil=min(gaps.soil,stride/soilRate);
+    }
     if(wet){
       // Long unobstructed reaches over open water need no bed sampling
       // between the last resolved crest and the analytic horizon.

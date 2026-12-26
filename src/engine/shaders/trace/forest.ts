@@ -13,12 +13,27 @@ vec3 standTint(vec2 xz){
   return tint*mix(vec3(1.),vec3(.88,.94,.96),cool*.55)*mix(1.,.94,warm);
 }
 
+/** Height (m) of the ramp behind the shore from which the first trees find a hold, and from which they stand as close as inland. */
+const vec2 TREES_BEHIND_SHORE=vec2(12.,21.);
+/** Rise of the land (km) above the sea that the salt wind does not pass. */
+const float SEA_WIND_REACH=.075;
+/** Share of its height that a tree in the full salt wind reaches. */
+const float WIND_STUNT=.42;
+/** How much of its trees a place by the sea keeps: none by the brink of a cliff, where salt wind and falling rock kill them. */
+float seaWindShelter(vec2 xz){
+  float rise=baseHeight(xz)-waterAt(xz);
+  if(isOcean<.5||rise>SEA_WIND_REACH||abs(waterAt(xz)-waterLevel)>.0006)return 1.;
+  float inland=rise*1000.+coastPoints(coastForm(xz,0.))+(detailNoise(xz,.33,.21,0.).g-.48)*26.;
+  return smoothstep(TREES_BEHIND_SHORE.x,TREES_BEHIND_SHORE.y,inland);
+}
+
 /** Stand cover at a tree root or at a shaded ground point. */
 float forestDensity(vec2 xz,float ground,float upness){
   if(forest<=0.)return 0.;
   float bank=ground-waterAt(xz);
-  float above=smoothstep(.00038,.0028,bank);
+  float above=smoothstep(.0008,.003,bank);
   float under=1.-smoothstep(treeLine-.14,treeLine,ground);
+  above*=seaWindShelter(xz);
   if(above*under<=0.)return 0.;
   float level=smoothstep(.78,.92,upness);
   // Multi-scale rotated & warped woodland blocks with natural bays, peninsulas and internal glades.
@@ -32,14 +47,14 @@ float forestDensity(vec2 xz,float ground,float upness){
   float threshold=.80-min(forest,1.45)*(.20+.18*foothill);
   // Coherent irregular woodland blocks with feathered ecotone edges and clearings (never dark strips or lone lollipops).
   float broad=smoothstep(threshold-.042,threshold+.084,woodsField)*level;
-  // The flanks of a valley or fjord carry woods on slopes of 25 to 50 degrees, in stands a few hundred metres across,
+  // The flanks of a valley or fjord carry woods on slopes of 18 to 38 degrees, in stands a few hundred metres across,
   // however the broad patches fall; only the lowest few hundred metres above the water, where soil and moisture
   // gather. Higher up the face is rock and scree.
-  float flank=smoothstep(.68,.76,upness)*(1.-smoothstep(.88,.95,upness))*(1.-smoothstep(.12,.34,ground-waterLevel));
+  float flank=smoothstep(.78,.84,upness)*(1.-smoothstep(.88,.95,upness))*(1.-smoothstep(.12,.34,ground-waterLevel));
   if(flank>0.){
     float stands=detailNoise(w,.9,.35,0.).g*.65+detailNoise(w,.3,.52,0.).b*.35;
-    // The steeper the face, the sparser the stand: on 40 degrees and more only a few trees hold on.
-    float standEdge=.64-forest*(.2+.11*foothill)+FLANK_SPARSE*(1.-smoothstep(.72,.84,upness));
+    // The steeper the face, the sparser the stand. None holds on a cliff.
+    float standEdge=.64-forest*(.2+.11*foothill)+FLANK_SPARSE*(1.-smoothstep(.80,.90,upness));
     broad=max(broad,flank*smoothstep(standEdge-.07,standEdge+.09,stands));
   }
   // Lowland hedgerows, roadside avenues, and riparian tree lines reuse macroW/midW with zero extra noise fetches.

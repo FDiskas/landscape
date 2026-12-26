@@ -87,7 +87,7 @@ float riverWake(vec2 xz,vec2 flow,vec2 bed,float fp,float distanceKm){
     float speed=length(velocity);
     if(speed<.16)break;
     q-=velocity*seconds*.001;
-    vec2 h=groundSample(q,distanceKm);
+    vec2 h=plainGroundSample(q,distanceKm);
     float depth=(h.y-h.x)*1000.;
     if(depth<.05)break;
     float stepHeight=cascadeHeight(q,h.y,cascadeStrength(h,speed));
@@ -158,8 +158,8 @@ vec3 shallowBed(vec2 xz,vec3 n,vec3 rd,float depth,float fp,vec3 light){
   vec4 gravel=detailNoise(q,.029,.23,fp);
   vec3 stone=mix(vec3(.065,.057,.044),vec3(.25,.207,.156),smoothstep(.23,.71,gravel.g));
   stone*=.43+.64*pebbles.b+.36*smoothstep(.31,.58,pebbles.a)+.43*shoal.r;
-  if(depth<3.&&fp<.0007){
-    float rock=boulderHeight(q,groundSample(q,0.).x,bakedNormal(surfaceAt(q)).y,fp);
+  if(depth<3.&&fp<.0007&&isOcean<.5){
+    float rock=boulderHeight(q,plainGroundSample(q,0.).x,bakedNormal(surfaceAt(q)).y,fp);
     stone=mix(stone,vec3(.105,.096,.073)*(.44+gravel.g),smoothstep(.00002,.0004,rock));
   }
   if(waterDetail>.7&&fp<.0015){
@@ -273,25 +273,36 @@ float suspendedSediment(vec2 xz,vec2 flow,float fp,inout float fresh){
 // travel across the mixing layer and into the channel. Both contribute
 // to the same distribution of reflecting facets.
 vec2 windSlopes(vec2 xz,vec2 flow,float fp,float strength){
-  vec2 side=vec2(-swell.y,swell.x);
-  mat2 basis=mat2(swell.xy,side);
-  vec2 p=xz*basis;
-  vec2 drift=flow*basis+vec2(.14*windSpeed,0.);
-  vec4 gust=carriedNoise(p,drift,.55,fp,.45);
-  vec4 crossSea=carriedNoise(p*vec2(1.37,.68),drift*.7,.091,fp,.91);
-  vec2 q=p+.033*(gust.ba-.48)+.013*(crossSea.bg-.48);
-  // Along-wind derivatives of the band-limited wave field retain short
-  // glints without coherent interference patterns between wave trains.
-  vec2 scale=vec2(1.47,.62);
-  vec2 uv=q*scale;
-  vec2 stepKm=vec2(max(.0013,fp),0.);
-  vec4 swellField=carriedNoise(uv,drift*scale,.132,fp,.23);
-  float near=carriedNoise(uv-stepKm,drift*scale,.132,fp,.23).b;
-  float far=carriedNoise(uv+stepKm,drift*scale,.132,fp,.23).b;
-  float across=carriedNoise(uv+stepKm.yx,drift*scale,.132,fp,.23).b;
-  vec2 slope=vec2(far-near,across-swellField.b)*.89;
-  slope+=.5*(crossSea.gb-.48)+.22*(swellField.ga-.48);
-  return basis*slope*strength*(.26+.78*gust.g);
+  // Gusts veer. Over a few hundred metres the short waves run one way and then another, and cross in between, so the
+  // sea shows no even field of parallel ripples.
+  vec4 veer=carriedNoise(xz,swell.xy*.6,.74,fp,.37);
+  float turned=smoothstep(.36,.60,veer.g*.6+veer.b*.4);
+  vec2 total=vec2(0.);
+  for(int i=0;i<2;i++){
+    float share=i==0?1.-turned:turned;
+    if(share<.04)continue;
+    float turn=isOcean*(i==0?-.52:.71);
+    vec2 heading=mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*swell.xy;
+    mat2 basis=mat2(heading,vec2(-heading.y,heading.x));
+    vec2 p=xz*basis;
+    vec2 drift=flow*basis+vec2(.14*windSpeed,0.);
+    vec4 gust=carriedNoise(p,drift,.55,fp,.45);
+    vec4 crossSea=carriedNoise(p*vec2(1.37,.68),drift*.7,.091,fp,.91);
+    vec2 q=p+.033*(gust.ba-.48)+.013*(crossSea.bg-.48);
+    // Along-wind derivatives of the band-limited wave field retain short
+    // glints without coherent interference patterns between wave trains.
+    vec2 scale=mix(vec2(1.47,.62),vec2(1.24,.84),isOcean);
+    vec2 uv=q*scale;
+    vec2 stepKm=vec2(max(.0013,fp),0.);
+    vec4 swellField=carriedNoise(uv,drift*scale,.132,fp,.23);
+    float near=carriedNoise(uv-stepKm,drift*scale,.132,fp,.23).b;
+    float far=carriedNoise(uv+stepKm,drift*scale,.132,fp,.23).b;
+    float across=carriedNoise(uv+stepKm.yx,drift*scale,.132,fp,.23).b;
+    vec2 slope=vec2(far-near,across-swellField.b)*.89;
+    slope+=.5*(crossSea.gb-.48)+.22*(swellField.ga-.48);
+    total+=basis*slope*(sqrt(share)*(.26+.78*gust.g));
+  }
+  return total*strength*mix(1.,.55+.95*veer.a,isOcean);
 }
 
 // Bend the surface coordinates across the current. In the slow shear
@@ -311,10 +322,15 @@ vec2 riverSlopes(vec2 xz,vec2 flow,vec2 d,float fp,float shear,float shoal,out f
 
 vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   vec2 xz=p.xz;
-  vec2 bed=groundSample(xz,t);
+  float fp=t*pixelAngle*max(1.,.37/max(.016,-rd.y));
+  vec2 bed=plainGroundSample(xz,t);
+  Coast shoreline=Coast(0.,0.,0.,1e4,0.,1e3);
+  if(isOcean>.5&&t<COAST_RANGE.y){
+    shoreline=coastAt(xz,bed,fp);
+    bed.x=mix(bed.x,bed.y+shoreline.ground*.001,shoreline.share>0.?coastFade(t):0.);
+  }
   float y=(p.y+earthDrop(length(xz))-bed.y)*1000.;
   float depth=(bed.y-bed.x)*1000.;
-  float fp=t*pixelAngle*max(1.,.37/max(.016,-rd.y));
   vec4 transport=fp<.045?cubicSample(flowTex,xz/tileSize):textureLod(flowTex,xz/tileSize,max(0.,log2(fp*10.67)));
   vec3 stream=transport.xyz;
   vec4 coast=textureLod(coastTex,vec3(xz/tileSize,0.),0.);
@@ -352,6 +368,9 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float resolvedA=1.-smoothstep(.021,.19,fp*1000./spacingA);
   float resolvedB=1.-smoothstep(.021,.19,fp*1000./spacingB);
   vec2 slope=a.slope*resolvedA+b.slope*resolvedB;
+  // Lulls and gusts leave smooth water beside rough, in patches of every size.
+  vec4 lulls=carriedNoise(xz,swell.xy*.5,1.7,fp,.29);
+  slope*=mix(1.,.35+1.3*smoothstep(.34,.62,lulls.g*.5+lulls.b*.3+lulls.a*.2),isOcean);
 
   float fetch=smoothstep(.04,1.3,windSpeed)*(.32+.68*smoothstep(1.,18.,windSpeed));
   float lee=1.-.57*stream.z;
@@ -496,6 +515,9 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   float path=column*(1.+1./max(.45,-refract(rd,n,.75).y));
   vec3 bottom=vec3(0);
   if(column<18.)bottom=shallowBed(xz,n,rd,column,fp,sky+incident*max(.0,sunDir.y))*(1.-smoothstep(8.,18.,column));
+  // Pale sand lies in the coves, dark weed and rock before the headlands.
+  float reef=sat(shoreline.hard*.7+1.5*(silt.g-.42));
+  bottom*=mix(vec3(1.),mix(vec3(1.95,1.85,1.6),vec3(.72,.66,.52),reef),shoreline.share);
   if(lip>.01){
     // A curled sheet transmits light over its thickness, not the full water column.
     path=mix(path,max(.06,.32*a.amplitude),lip);
@@ -518,23 +540,10 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
   reflected=mix(reflected,sky*medium.scatter*1.44,.63*turbulence);
   ray.weight*=1.-.63*turbulence;
   sky*=1.-.34*turbulence;
+  float exposure=isOcean*smoothstep(0.,.45,shoreline.share)*(1.-smoothstep(.015,.23,stream.z))*smoothstep(.31,2.1,swell.w)*(1.-storm);
   // Depth-limited waves collapse in short groups where the wind has
   // clear fetch. Outflow shelters the inside of the estuary.
-  float shore=0.;
-  float surfZone=isOcean*(1.-smoothstep(.015,.23,stream.z))*smoothstep(.31,2.1,swell.w)
-    *(1.-smoothstep(.2,3.8,depth))*(1.-smoothstep(48.,185.,coast.x));
-  if(surfZone>.001){
-    vec2 e=vec2(.014,0.);
-    vec2 shoreSlope=vec2(groundHeight(xz+e,t)-groundHeight(xz-e,t),
-                         groundHeight(xz+e.yx,t)-groundHeight(xz-e.yx,t))/(2.*e.x);
-    float beach=max(0.,depth)/max(.018,length(shoreSlope));
-    float foamPatch=carriedNoise(xz,swell.xy*1.6,.083,fp,.15).b;
-    float runup=smoothstep(.23,.66,.48*silt.b+.32*foamPatch+.2*eddies.a);
-    float approach=beach+cloudTime*3.1+(silt.g-.47)*12.+2.8*sin(b.phase);
-    float spill=.5+.5*cos(approach*TAU/max(17.,.49*swell.z));
-    float breaker=smoothstep(.12,.78,a.breaking+.5*b.breaking+.53*foamPatch);
-    shore=surfZone*runup*(.09+.83*breaker)*(.24+.87*pow(spill,5.))*exp(-beach*.086);
-  }
+  Surf surf=surfAt(xz,shoreline,a,b,depth,exposure,fp);
   float wash=sat(swell.w*.18)*(1.-stream.z)*(1.-smoothstep(.2,2.6,abs(depth)));
   float returnFlow=cos(a.phase+.6*sin(b.phase)-.57);
   wake+=wash*a.breaking*smoothstep(.34,.96,returnFlow)*sat(a.amplitude*1.7);
@@ -618,9 +627,14 @@ vec3 shadeWater(vec3 p,vec3 rd,float t,float plantShade,out Reflection ray){
     float convergence=smoothstep(.5,.71,silt.b*.42+eddies.a*.18+.4*flotsam);
     wrack=convergence*(.3+.7*shear)*jet*(1.-fresh);
   }
-  foam=max(foam,sat(shore+wrack*.105));
+  // By the shore the surf stands for the crests of the wave trains, which know nothing of its rocks.
+  foam=max(foam*(1.-.85*surf.zone),sat(wrack*.105));
   float unresolved=1.-resolvedA;
-  foam=mix(foam,.043*storm,unresolved*(1.-stream.z)*(1.-surfZone));
+  foam=mix(foam,.043*storm,unresolved*(1.-stream.z)*(1.-surf.zone));
+  foam=max(foam,surf.foam);
+  medium.bubbles*=mix(1.,SURF_WHITE,sat(surf.foam*3.));
+  // Bubbles below the surface scatter light before the water can swallow it.
+  medium.scatter+=vec3(.045,.135,.125)*surf.aerated;
   // A footprint can contain several small crests. Tilt their reflection
   // towards the horizon even when the average surface faces the zenith.
   float aerial=smoothstep(.00046,.0017,fp)*(1.-smoothstep(.007,.03,fp));

@@ -3,6 +3,12 @@ export const PLANT_BOUNDS = /* glsl */ `
 /** Plants closer than this (km) to their bounds are measured exactly. */
 const float PLANT_BOUND_MARGIN=.0005;
 const int HIT_BISECTIONS=12;
+/** Height (m) of the ramp behind a cliff from which shrubs grow. */
+const float SHRUBS_BEHIND_BRINK=22.;
+/** Longest clear way (m) that counts where the coast fades out. */
+const float CLEAR_AT_EDGE=60.;
+/** Shortest stride (km) of a ray low over the shore. */
+const float COAST_LEAST_STRIDE_KM=.0005;
 
 /** A margin (km) wider than any bound: the plants are always measured exactly. */
 const float ALWAYS_EXACT=1e3;
@@ -11,21 +17,41 @@ const float ALWAYS_EXACT=1e3;
 bool amongPlantModels(float t){return forest>0.&&t<CANOPY_RANGE.y;}
 
 #ifndef FOLIAGE_VOLUME
-struct SceneGaps{float soil;float level;vec4 plant;};
+/** Heights (km) above the soil and of the water, the longest stride that cannot jump a sheer face, and the plants. */
+struct SceneGaps{float soil;float level;float stride;vec4 plant;};
 #else
-struct SceneGaps{float soil;float level;PlantSample plants;};
+/** Heights (km) above the soil and of the water, the longest stride that cannot jump a sheer face, and the plants. */
+struct SceneGaps{float soil;float level;float stride;PlantSample plants;};
 #endif
 
 /** What a ray measures at a point t (km) along it. "blurred" is the distance at which the camera would see the ground as unsharp. */
 SceneGaps sceneGaps(vec3 p,float t,float blurred,float exactWithin,bool needSoil){
   vec2 bed=textureLod(heightTex,p.xz/tileSize,0.).rg;
   // A distant bound needs one sample. Refine near a possible contact.
-  if(needSoil&&t<CUBIC_RANGE.y&&p.y-max(bed.x,bed.y)<.085)bed=groundSample(p.xz,t);
+  float stride=1e3,lift=0.;
+  bool brink=false;
+  if(needSoil&&p.y-max(bed.x,bed.y)<.085){
+    if(t<CUBIC_RANGE.y)bed=plainGroundSample(p.xz,t);
+    float beyond=abs(bed.x-bed.y)*1000.-COAST_BAND;
+    // Outside the coast a stride may lead up to its edge, but not over it: a stack can stand close behind.
+    if(isOcean>.5&&t<COAST_RANGE.y)stride=COAST_LEAST_STRIDE_KM+.0012*t+.001*LEAST_RUN*max(beyond,0.);
+    if(isOcean>.5&&t<COAST_RANGE.y&&beyond<0.){
+      Coast coast=coastAt(p.xz,bed,t*pixelAngle);
+      lift=(bed.y+coast.ground*.001-bed.x)*coastFade(t);
+      bed.x+=lift;
+      // Shrubs stand on the plain ground raised by the lift, so they cannot stand where the lift changes from step to step.
+      brink=coast.share>.02&&coast.inland<SHRUBS_BEHIND_BRINK;
+      // A face stands beside the ray, not below it. A stride as long as the gap straight down would step through it.
+      stride+=.0009*min(coast.clear,CLEAR_AT_EDGE);
+    }
+    // Nothing stands higher than this, so a ray above it may stride on. Short steps there would use up the march.
+    stride+=4.*max(0.,p.y-max(bed.x-lift,bed.y)-HIGHEST_COAST_FORM_KM);
+  }
   float ground=bed.x;
 #ifndef FOLIAGE_VOLUME
-  SceneGaps gaps=SceneGaps(p.y-ground,bed.y,vec4(1e3,0,0,0));
+  SceneGaps gaps=SceneGaps(p.y-ground,bed.y,stride,vec4(1e3,0,0,0));
 #else
-  SceneGaps gaps=SceneGaps(p.y-ground,bed.y,noPlantSample(1e3));
+  SceneGaps gaps=SceneGaps(p.y-ground,bed.y,stride,noPlantSample(1e3));
 #endif
   if(detailFade(t)<=0.||bed.y-ground>.006)return gaps;
   // High above the terrain neither outcrops nor crowns can reach this sample.
@@ -54,8 +80,8 @@ SceneGaps sceneGaps(vec3 p,float t,float blurred,float exactWithin,bool needSoil
     if(textureLod(treeGridTex,gridUV,1.).w==0.)return gaps;
   }
   float cover=shrubs?forestDensity(p.xz,ground,normal.y):0.;
-  shrubs=shrubs&&(cover>0.||lowlandSuitability(ground,normal.y)<.98);
-  Plot plot=Plot(ground,normal,shrubs,cover);
+  shrubs=shrubs&&!brink&&(cover>0.||lowlandSuitability(ground,normal.y)<.98);
+  Plot plot=Plot(ground,normal,shrubs,cover,lift);
 #ifndef FOLIAGE_VOLUME
   gaps.plant=clearance>.003?vec4(clearance,0,0,0):vegetation(p,plot,exactWithin);
 #else

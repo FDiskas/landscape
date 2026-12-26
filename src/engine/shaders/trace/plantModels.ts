@@ -4,9 +4,10 @@ export const PLANT_MODELS = /* glsl */ `
 /** A tree or shrub in its own frame: metres from its foot, its height (m), randoms, and the world point (km). */
 struct Plant{vec3 local;float height;vec3 seed;vec3 world;};
 
-struct Plot{float ground;vec3 normal;bool shrubs;float cover;};
+/** The ground that plants stand on. "lift" is how far (km) the coast raises it above the heightfield. */
+struct Plot{float ground;vec3 normal;bool shrubs;float cover;float lift;};
 
-Plot plotAt(vec2 xz,float t){return Plot(groundHeight(xz,t),bakedNormal(surfaceAt(xz)),false,0.);}
+Plot plotAt(vec2 xz,float t){return Plot(plainGroundSample(xz,t).x,bakedNormal(surfaceAt(xz)),false,0.,0.);}
 /** Ground height (km) at a plant's foot, set a little into the soil so it never floats on the smoother rendered ground. */
 float rootHeight(vec2 at){return baseHeight(at)-.0005;}
 float footprintAt(vec3 p){return distance(p,eye)*pixelAngle;}

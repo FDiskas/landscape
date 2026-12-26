@@ -7,6 +7,23 @@ float treeTile(vec3 traits,float broad,float larch){
   return traits.y<.62?TREE_TILE_SPRUCE_A:TREE_TILE_SPRUCE_B;
 }
 
+/** Distance (km) round a trunk within which the ground must be firm, and the steepest rise per km there. */
+const float ROOT_SPREAD=.005;
+const float STEEPEST_ROOTS=.80;
+/** Least height (km) of that ground above the water. */
+const float DRY_ROOTS=.0005;
+
+/** Whether a tree can stand here: no water at its roots, no cliff under, above or right beside it. */
+bool canRoot(vec2 trunk,float ground){
+  for(int i=0;i<8;i++){
+    float turn=float(i)*TAU/8.;
+    vec2 at=trunk+ROOT_SPREAD*vec2(cos(turn),sin(turn));
+    float level=groundHeight(at,0.);
+    if(level-waterAt(at)<DRY_ROOTS||abs(level-ground)>ROOT_SPREAD*STEEPEST_ROOTS)return false;
+  }
+  return ground-waterAt(trunk)>=DRY_ROOTS;
+}
+
 void main(){
   frag=vec4(0.);
   ivec2 cell=ivec2(treeOrigin)+ivec2(gl_FragCoord.xy);
@@ -15,7 +32,7 @@ void main(){
   float ground=groundHeight(trunk,0.);
   vec4 surface=surfaceAt(trunk);
   float cover=forestDensity(trunk,ground,bakedNormal(surface).y);
-  if(jitter.z>=cover)return;
+  if(jitter.z>=cover||!canRoot(trunk,ground))return;
 
   // A shared stand age and species mix, with independent variation within each grove.
   vec4 grove=detailNoise(trunk,GROVE_KM,.33,0.);
@@ -33,6 +50,7 @@ void main(){
   float vigour=mix(hashCell(ivec3(cell,9),197u).x,maturity,.44);
   float height=mix(.39*TREE_HEIGHT,TALLEST_TREE,vigour)*age*mix(.68,1.,smoothstep(.04,.77,cover))*mix(1.,TREELINE_STUNT,high);
   if(speciesOfTile(tile)==BROADLEAF)height*=.78;
+  height*=mix(WIND_STUNT,1.,seaWindShelter(trunk));
   // Integral part selects the atlas tile, fractional part stores height. Zero marks an empty cell.
   frag=vec4(trunk.x,ground-.00055,trunk.y,tile+height/TREE_HEIGHT_SCALE);
 }

@@ -119,6 +119,85 @@ float snowAt(vec2 xz,float ground,vec3 baked,float upness,float gully,float holl
   return smoothstep(.30,.62,lies*smoothstep(.53,.70,holds))*snow;
 }
 
+/** What covers the ground by the sea. */
+struct CoastCover{float bare;float beach;float wet;float earth;vec3 earthColour;};
+
+/** How much of their colour rock and sand keep while they are soaked. */
+const vec3 SOAKED_ROCK=vec3(.40,.38,.37);
+
+/**
+ * Turf thins out toward the brink, where wind, salt and falls keep the ground open, and holds nowhere on a face. The
+ * rock stays wet as high as the waves and their spray reach, higher on the points than in the coves.
+ */
+CoastCover coastCover(vec2 xz,Coast coast,float upness,float fp,vec4 fine){
+  CoastCover c=CoastCover(0.,0.,0.,0.,vec3(0));
+  if(coast.share<=0.)return c;
+  vec4 tufts=detailNoise(xz,.031,.43,fp);
+  vec4 patches=detailNoise(xz,.12,.71,fp);
+  float fray=(patches.g-.48)*22.+(tufts.g-.48)*15.;
+  float turf=smoothstep(2.,17.,coast.inland+fray);
+  float level=smoothstep(.62,.84,upness+(tufts.b-.48)*.30);
+  c.bare=coast.share*(1.-turf*level);
+  c.beach=coast.share*(1.-smoothstep(.22,.52,coast.hard+(tufts.g-.48)*.5))*(1.-smoothstep(1.4,3.8,coast.ground+(patches.g-.48)*5.))*smoothstep(.74,.90,upness);
+  float reached=mix(.7,3.6,coast.hard)*(.35+1.35*patches.b)+(tufts.b-.48)*2.2+(fine.a-.48)*1.4;
+  c.wet=coast.share*(1.-smoothstep(reached*.45,max(reached,.3),coast.ground));
+  // On the brink lie thin soil, dead stalks and low mats of plants that stand the salt.
+  c.earth=coast.share*level*smoothstep(4.,9.,coast.ground+(tufts.a-.48)*6.)*(1.-c.beach);
+  vec3 soil=mix(vec3(.105,.082,.056),vec3(.19,.158,.112),tufts.g);
+  vec3 mats=mix(vec3(.050,.062,.026),vec3(.105,.066,.036),smoothstep(.40,.62,patches.a));
+  c.earthColour=mix(soil,mats*(.65+.7*tufts.b),smoothstep(.40,.56,tufts.b*.5+patches.g*.5));
+  return c;
+}
+
+/** Sizes (m) of the blocks into which joints cut the rock by the sea (x), and how far their faces lean (y). */
+const int JOINT_SCALES=3;
+const vec2 JOINTED[3]=vec2[3](vec2(4.6,.85),vec2(1.35,.70),vec2(.37,.60));
+/** How far grit and small chips tilt the surface of that rock. */
+const float ROCK_GRIT=.75;
+
+/** Rock cut into blocks along joints: lean of the face of a block (xyz) and its tone, dark in an open joint (w). */
+vec4 jointedRock(vec3 p,float fp){
+  vec4 warp=solidNoise(p,.021,fp);
+  vec4 cut=vec4((solidNoise(p,.0023,fp).gba-.48)*ROCK_GRIT,1.);
+  for(int scale=0;scale<JOINT_SCALES;scale++){
+    float size=JOINTED[scale].x;
+    float seen=1.-smoothstep(.12,.5,fp*1000./size);
+    if(seen<=0.)continue;
+    // The beds dip, and blocks are wider than they are high.
+    vec3 m=p*1000.+(warp.gba-.48)*size*vec3(.55,.40,.55);
+    m.y+=.31*m.x-.22*m.z;
+    m/=size*vec3(1.,.50,.83);
+    vec3 home=floor(m);
+    vec2 near=vec2(9.);
+    vec3 seed=vec3(.5);
+    for(int k=0;k<27;k++){
+      vec3 cell=home+vec3(k%3-1,(k/3)%3-1,k/9-1);
+      vec3 r=hashCell(ivec3(cell),709u+uint(scale));
+      vec3 d=abs(m-cell-.1-.8*r);
+      // Between round and square, so that the sides of the blocks are flat.
+      float far=mix(length(d),max(d.x,max(d.y,d.z))*1.25,.80);
+      if(far<near.x){near=vec2(far,near.x);seed=r;}
+      else near.y=min(near.y,far);
+    }
+    float open=smoothstep(.55,.95,fract(seed.x*7.3+seed.z*3.1));
+    float joint=1.-smoothstep(.0,.03+.09*open+fp*700./size,near.y-near.x);
+    cut.xyz+=(fract(seed.yzx*5.7)-.5)*seen*JOINTED[scale].y;
+    cut.w*=mix(1.,(.84+.32*fract(seed.y*9.1))*(1.-(.03+.42*open)*joint),seen);
+  }
+  return cut;
+}
+
+/** Rock by the sea: washed pale above the spray, dark with weed and mussels where every tide covers it. */
+vec3 coastRock(vec3 rock,vec3 p,Coast coast,float tone,float fp){
+  vec4 stains=solidNoise(p,.019,fp);
+  vec4 grain=solidNoise(p,.0046,fp);
+  vec4 breaks=solidNoise(p,.047,fp);
+  vec3 washed=mix(vec3(dot(rock,vec3(.33))),rock,.50)*vec3(1.10,1.09,1.05)*(.34+.80*stains.g+.55*(breaks.a-.2)+.40*(grain.b-.48));
+  washed*=tone;
+  float weed=1.-smoothstep(.5,1.9,coast.ground+(stains.b-.48)*3.);
+  return mix(washed,vec3(.040,.036,.026)*(.6+.9*grain.g),weed*.8);
+}
+
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
 vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants,out Reflection ray){
   ray=noReflection();
@@ -129,7 +208,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 baked=bakedNormal(s);
   float ao=s.z,convex=s.w;
   float fp=footprintDistance*pixelAngle;
-  vec2 hf=groundSample(xz,footprintDistance);
+  vec2 hf=plainGroundSample(xz,footprintDistance);
+  Coast coast=Coast(0.,0.,0.,-1e4,0.,1e3);
+  if(isOcean>.5&&footprintDistance<COAST_RANGE.y){
+    coast=coastAt(xz,hf,fp);
+    hf.x=mix(hf.x,hf.y+coast.ground*.001,coastFade(footprintDistance));
+    coast.share*=coastFade(footprintDistance);
+  }
   float ground=hf.x,drainage=drainageAt(xz);
   vec3 nBase=groundNormal(xz,footprintDistance,fp,baked);
   float fade=detailed?detailFade(footprintDistance):0.;
@@ -192,7 +277,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Exposed bars have a low bank angle. On steeper cut banks the
   // vegetation and dark soil run right down to the moving channel.
   float scarp=smoothstep(.024,.135,bankRise);
-  float exposed=mix(1.-.91*scarp,.8,isOcean);
+  float exposed=mix(1.-.91*scarp,.8,isOcean)*(1.-coast.share);
   float beachEdge=.00019+exposed*((.003+.005*gravelBar)*strand*strand+.001*gravelBar);
   beachEdge*=1.+.66*smoothstep(.48,.69,broad.g);
   beachEdge*=1.-.55*smoothstep(.12,.28,bankRise);
@@ -203,10 +288,13 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float inset=rel+shoreWide*.0021+shoreFine*.0012+(fine.b-.47)*.009;
   bar*=smoothstep(.26,.64,fine.g*.65+broad.g*.35);
   sand=max(sand,bar*(1.-smoothstep(.0008,.0043,inset)));
-  float shoreWet=1.-smoothstep(.00005,.00027+strand*.00081,shoreRel);
+  float shoreWet=(1.-smoothstep(.00005,.00027+strand*.00081,shoreRel))*(1.-coast.share);
   float verge=smoothstep(.0003,.0021,rel+shoreWide*.0023+shoreFine*.0012);
   float vegetation=smoothstep(-.003,.003,rel+(fine.g-.47)*.018+shoreWide*.005);
   grassCover=max(grassCover,max(alluvium*verge,vegetation*scarp*(1.-smoothstep(.0,.004,rel)))*(1.-sand)*sat(humid+wetland*.75));
+  CoastCover shore=coastCover(xz,coast,nBase.y,fp,fine);
+  grassCover*=1.-shore.bare;
+  sand=max(sand*(1.-coast.share),shore.beach);
   float snowCover=snowAt(xz,ground,baked,mix(baked.y,n.y,.22),carved,clamp(drainage*.8-convex*.7,-1.,1.),detailNoise(xz,5.3,.19,fp).g);
 
   float frozen=frozenBanks*snow*(1.-smoothstep(.015,.09,rel))*smoothstep(.58,.88,nBase.y);
@@ -226,6 +314,12 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float rockiness=max((1.-grassCover*.8)*(1.-snowCover*.6)*(1.-sand)*(1.-.75*talus),boulder)*(1.-sandMantle*.78);
   vec4 bump=rockiness>.01?rockBump(p,n,fp):vec4(n,0.);
   n=normalize(mix(n,bump.xyz,rockiness*(1.-.85*snowCover)));
+  vec4 jointed=vec4(0.,0.,0.,1.);
+  if(coast.share>.01&&rockiness>.01){
+    jointed=jointedRock(p,fp);
+    float stony=rockiness*coast.share*smoothstep(.04,.30,1.-nBase.y);
+    n=normalize(n+jointed.xyz*stony);
+  }
   // Snow evens out the ground under it: its surface follows the slope, with a trace of the gullies.
   n=normalize(mix(n,normalize(vec3(nBase.x-gully.slope.x*.22,nBase.y,nBase.z-gully.slope.y*.22)),.88*snowCover));
   vec2 beds=rockBeds(xz,ground,fp);
@@ -233,7 +327,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // The riser of each bed is shaded by the overhang of the one above.
   rock*=mix(.97,1.,smoothstep(0.,.25,beds.x));
   rock=mix(rock,rock*(.75+.5*stone.y),boulder);
-  if(detailed)rock=weatheredRock(rock,p,n,drainage);
+  // Spray and sand scour the rock by the sea, so it carries no crusts.
+  if(detailed)rock=mix(weatheredRock(rock,p,n,drainage),rock,coast.share);
   // Arid deserts warm exposed strata and mantle gentle slopes with wind-rippled desert sand.
   if(aridity>.05){
     float ripple=detailNoise(xz*vec2(1.,3.5),.018,.53,fp).g;
@@ -243,6 +338,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     vec3 canyonRock=mix(rock,desertSand*bandTone*.92,aridity*.72);
     rock=mix(canyonRock,duneCol,sandMantle);
   }
+  rock=mix(rock,coastRock(rock,p,coast,jointed.w,fp),coast.share);
   vec3 gravel=SCREE*rockTint*(.8+.4*fine.g)*(.75+.5*solidNoise(p,.003,fp).g);
   // Talus under a face is weathered and lichened, darker than fresh gravel.
   gravel*=mix(1.,.5,apron*(1.-talus));
@@ -251,7 +347,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   vec3 stones=ROCK_LIGHT*mix(rockTint,vec3(dot(rockTint,vec3(.3333))),SCREE_GREY);
   gravel=mix(gravel,stones*SCREE_PALE*streaks,talus);
 
-  vec3 albedo=mix(rock,gravel,scree);
+  vec3 albedo=mix(rock,gravel,scree*(1.-coast.share));
+  albedo=mix(albedo,shore.earthColour,shore.earth*(1.-grassCover));
   // Contact shadow: the ground a plant stands on is dark right under it, the soft hit of its sun shadow aside.
   if(isPlantSurface(plants.hit))ao*=1.-.6*(1.-smoothstep(0.,.0035,plants.hit.x));
   float understorey=sat(woods*1.6);
@@ -263,7 +360,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     FieldParcel parcel=sampleFieldParcel(xz,ground,nBase.y,drainage,fp);
     vec4 landSurf=lowlandLandCover(parcel,sward,xz,fp,ground,drainage,convex,woods,alpine,broad,fine);
     vec3 grass=landSurf.rgb;
-    float floodplain=isOcean*(1.-smoothstep(.008,.045,rel))*humid;
+    float floodplain=isOcean*(1.-smoothstep(.008,.045,rel))*humid*(1.-coast.share);
     if(floodplain>.01){
       vec4 marsh=detailNoise(xz+.031*(fine.bg-.49),.17,.23,fp);
       float tussock=smoothstep(.31,.67,marsh.g*.55+fine.g*.29+broad.a*.16);
@@ -361,6 +458,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float lapped=p.y-hf.y;
   float splash=1.-smoothstep(.0,.0013,lapped+.0032*shoreWide+.0018*shoreFine);
   albedo*=mix(1.,.79,splash*(1.-sand)*(1.-grassCover));
+  albedo*=mix(vec3(1.),SOAKED_ROCK,shore.wet*(1.-.45*shore.beach));
   float bankIce=frozenBanks*(1.-smoothstep(.0005,.006,lapped+.002*shoreFine));
   snowCover=max(snowCover,bankIce);
   albedo*=mix(1.,swardShade,grassCover);
@@ -481,10 +579,11 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Bare rock and sand darken as pores fill. Smooth films in hollows
   // also carry a reflected view of the opposite shore and the sky.
   float rain=rainAt(xz)*smoothstep(.18,.67,fine.g+.32*(fine.a-.48));
-  float wet=max(rain,max(splash*.82,shoreWet))*sat(1.-grassCover*.89)*(1.-snowCover)*(1.-woods);
+  float wet=max(rain,max(shore.wet*.85,max(splash*.82,shoreWet)))*sat(1.-grassCover*.89)*(1.-snowCover)*(1.-woods);
   if(wet>.01){
     float facing=sat(dot(n,-rd));
-    float specular=wet*(.024+.83*pow(1.-facing,5.));
+    // Broken rock is too rough to mirror the sky at a glancing angle, as a smooth film does.
+    float specular=wet*(.024+.83*mix(1.,.16,coast.share)*pow(1.-facing,5.));
     float rough=mix(.19,.035,wet*smoothstep(.71,.99,n.y));
     float gloss=2./(rough*rough);
     float flash=pow(sat(dot(n,hv)),gloss)*(gloss+2.)*.022;

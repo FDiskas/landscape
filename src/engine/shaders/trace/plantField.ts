@@ -141,7 +141,7 @@ vec4 nearestShrub(vec3 p,Plot plot,vec4 best){
     vec2 centre=(cell+.15+.7*r.xy)*SHRUB_CELL;
     if(distance(p.xz,centre)-shrubSize(r.x)*SHRUB_SPAN>=best.x)continue;
     if(fract(r.z*31.7)<shrubsAsTint(distance(centre,eye.xz)))continue;
-    float foot=rootHeight(centre);
+    float foot=rootHeight(centre)+plot.lift;
     if(r.z>=shrubDensity(centre,foot,plot.normal.y,plot.cover))continue;
     vec3 seed=hashCell(ivec3(ivec2(cell)+ivec2(1<<20),13),263u);
     Plant bush=Plant((p-vec3(centre.x,foot,centre.y))*1000.,shrubSize(r.x)*1000.,seed,p);

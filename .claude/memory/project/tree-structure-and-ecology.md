@@ -3,7 +3,7 @@ name: tree-structure-and-ecology
 description: How conifer, broadleaf and trunk geometry, shore and flank gates and the forest floor work in trace.ts after the Dec 2026 realism pass, and what failed
 keywords: [conifer, whorl, branches, sky holes, trunk flare, broadleaf limbs, shoreline, slope gate, forest floor, trees]
 source: user vegetation task Dec 2026 (realistic, not fake trees)
-updated: 2026-12-18
+updated: 2026-12-26
 ---
 
 ### Rule / Fact
@@ -11,7 +11,7 @@ updated: 2026-12-18
 - Conifer (`whorl`, `conifer`): a whorl is a star of 5 to 7 branches (`BRANCH_SHARPNESS`, `BRANCH_GAP`); branches leave level and bend down (`whorlCoordinate`); tiers thin toward the tips; `SKY_HOLE_LEVEL`/`SKY_HOLE_DEPTH` punch sky holes in thin tips; the leader is a spike and the trunk tapers (`CONIFER_TRUNK_TOP`). Volume spruce extinction is 15, because the thinner branches need it.
 - Broadleaf: fuller side (`BROADLEAF_LOPSIDE`), three limbs (`broadleafLimbs`), more underside holes.
 - Trunk flare: `TRUNK_FLARE_DEPTH` 2.5 m in `trunkBase`, so the ground meets the trunk where it narrows.
-- `forestCover`: `SHORE_DENSITY` .45 up to full at `SHORE_WOODS_KM`; flank stands start at the .68 upness gate and thin out from .84 (`FLANK_SPARSE`).
+- `forestCover`: `SHORE_DENSITY` .45 up to full at `SHORE_WOODS_KM`; flank stands start at the .78 to .84 upness gate and are sparse up to .90 (`FLANK_SPARSE`). `canRoot` keeps trunks out of water and off cliffs ([[coast-form-and-surf]]).
 - `forestFloor()` colours the floor under woods; grass blades are skipped there (`FLOOR_BLADE_LOSS`); `FLOOR_SHADE` .82 and a cooler sky tint pool the shade.
 
 ### Why

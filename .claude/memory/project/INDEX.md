@@ -1,4 +1,5 @@
 - [shader-source-layout](shader-source-layout.md) — trace.ts joins GLSL chunks in shaders/trace/ (order = declaration order); renderer module split; how to verify a refactor. tags: trace, glsl, layout, renderer, refactor
+- [coast-form-and-surf](coast-form-and-surf.md) — cliffs, stacks, surf; no trees in water or on cliffs; march artifact causes; cost. tags: coast, surf, foam, cliff, trees, march
 - [webgpu-renderer](webgpu-renderer.md) — WebGPU first, WebGL 2 fallback; GLSL to WGSL translator; live-view reconstruction; pacing; rejected march hints; how to test both. tags: webgpu, wgsl, fallback, temporal, taau, pacing
 - [shader-compile-time](shader-compile-time.md) — Trace shader compile: about 55 s on a first WebGPU visit on Windows, cost per part; D3D inlines each call site; one call per heavy function; background link; NaN normal gotcha; how to measure. tags: compile, angle, d3d, trees, performance
 - [gpu-process-freezes](gpu-process-freezes.md) — page frozen up to a minute when a device or program is destroyed while it compiles; reload, renderer switch, lasting shared worker; how to trace. tags: freeze, unresponsive, reload, webgpu, webgl, compile, worker

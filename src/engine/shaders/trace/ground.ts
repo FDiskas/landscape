@@ -12,24 +12,38 @@ float canopyFade(float t){
   return (1.-aerial)*(1.-smoothstep(CANOPY_RANGE.x,CANOPY_RANGE.y,t));
 }
 
-/** Bed (x) and surface elevation (y): cubic near the camera, where bilinear texels show as facets. */
-vec2 groundSample(vec2 xz,float t){
+/** Bed (x) and surface elevation (y) of the heightfield alone: cubic near the camera, where bilinear texels show as facets. */
+vec2 plainGroundSample(vec2 xz,float t){
   vec2 uv=xz/tileSize;
   if(t>=CUBIC_RANGE.y)return textureLod(heightTex,uv,0.).rg;
   vec2 filtered=cubicSample(heightTex,uv).rg;
   if(t<=CUBIC_RANGE.x)return filtered;
   return mix(filtered,textureLod(heightTex,uv,0.).rg,smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t));
 }
+/** How much of the coast's own form is drawn at this distance (km). */
+float coastFade(float t){return 1.-smoothstep(COAST_RANGE.x,COAST_RANGE.y,t);}
+/** Bed (x) and surface elevation (y), with cliffs, shore rocks and the shelf where the land meets the sea. */
+vec2 groundSample(vec2 xz,float t){
+  vec2 bed=plainGroundSample(xz,t);
+  if(isOcean<.5||t>=COAST_RANGE.y||abs(bed.x-bed.y)*1000.>COAST_BAND)return bed;
+  bed.x=mix(bed.x,bed.y+coastAt(xz,bed,t*pixelAngle).ground*.001,coastFade(t));
+  return bed;
+}
 float groundHeight(vec2 xz,float t){return groundSample(xz,t).x;}
 
 /** Normal of the filtered ground at the scale of the pixel footprint. */
 vec3 groundNormal(vec2 xz,float t,float fp,vec3 baked){
-  if(t>=CUBIC_RANGE.y)return baked;
+  bool coastal=isOcean>.5&&t<COAST_RANGE.y&&abs(baseHeight(xz)-waterAt(xz))*1000.<COAST_BAND;
+  if(t>=CUBIC_RANGE.y&&!coastal)return baked;
   float texel=tileSize/float(textureSize(heightTex,0).x);
-  float e=max(texel*.5,fp);
-  float dx=groundHeight(xz+vec2(e,0),t)-groundHeight(xz-vec2(e,0),t);
-  float dz=groundHeight(xz+vec2(0,e),t)-groundHeight(xz-vec2(0,e),t);
-  vec3 filtered=normalize(vec3(-dx,2.*e,-dz));
-  return normalize(mix(filtered,baked,smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t)));
+  float e=coastal?max(LEAST_COAST_FORM_KM,fp*.8):max(texel*.5,fp);
+  vec2 rise=vec2(0);
+  for(int i=0;i<4;i++){
+    vec2 way=i<2?vec2(1,0):vec2(0,1);
+    if((i&1)==1)way=-way;
+    rise+=way*groundHeight(xz+way*e,t);
+  }
+  vec3 filtered=normalize(vec3(-rise.x,2.*e,-rise.y));
+  return normalize(mix(filtered,baked,coastal?0.:smoothstep(CUBIC_RANGE.x,CUBIC_RANGE.y,t)));
 }
 `;

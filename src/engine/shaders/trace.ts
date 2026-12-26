@@ -8,6 +8,7 @@ import { AIR_CONSTANTS } from "./trace/airConstants";
 import { FOG_CONSTANTS } from "./trace/fogConstants";
 import { CLOUD_CONSTANTS } from "./trace/cloudConstants";
 import { NOISE } from "./trace/noise";
+import { COAST } from "./trace/coast";
 import { GROUND } from "./trace/ground";
 import { LAND_COVER } from "./trace/landCover";
 import { BAKE_TREE_GRID } from "./bakeTreeGrid";
@@ -30,6 +31,7 @@ import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
 import { WAVES, WATER_GEOMETRY, BAKE_WAVES } from "./trace/waves";
+import { SURF } from "./trace/surf";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
@@ -37,7 +39,7 @@ import { splitFrame, type SplitPass } from "./trace/splitFrame";
 
 const SHARED = [
   COMMON, ACCUMULATION_CODEC, CUBIC_SAMPLE, UNIFORMS, LAND_CONSTANTS,
-  AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, GROUND,
+  AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, COAST, GROUND,
 ].join("");
 export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
 export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + BAKE_TREE_GRID;
@@ -74,6 +76,7 @@ const SCENE = [
   SURFACE_SHADING,
   MEADOW,
   TERRAIN_SHADING,
+  SURF,
   WATER,
   GLOBE,
 ].join("");

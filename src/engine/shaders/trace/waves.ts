@@ -29,7 +29,8 @@ Wave trainAt(vec4 train,vec3 shape,vec2 m,vec4 coast,vec3 stream,float depth,flo
   float spread=(1.95*shape.y+.12)*(1.+.8*(1.-smoothstep(20.,36.,windSpeed)));
   // A changing current distorts the incident wavefront even beyond the
   // breaker zone. Use the same refraction for the geometry and far slopes.
-  float bend=shallow*(.4+.6*length(coast.zw))+stream.z*1.2;
+  // Swell from many quarters of an ocean never arrives in straight fronts either.
+  float bend=shallow*(.4+.6*length(coast.zw))+stream.z*1.2+.95*isOcean*(1.-shallow);
   if(bend>.01){
     vec2 q=(m-train.xy*seconds*1.45)*.001;
     position+=bend*(detailNoise(q,train.z*.009,.41,.0001).gb-.48)*2.8;
@@ -90,7 +91,7 @@ vec4 carriedNoise(vec2 xz,vec2 velocity,float tile,float fp,float layer){
 
 float obstruction(vec2 xz,vec2 d,float fp){
   vec2 q=xz-d*.0022;
-  float bed=groundSample(q,0.).x;
+  float bed=plainGroundSample(q,0.).x;
   float rock=boulderHeight(q,bed,bakedNormal(surfaceAt(q)).y,fp);
   return sat(rock*1450.)*smoothstep(-.0012,.0002,bed+rock-waterAt(q));
 }

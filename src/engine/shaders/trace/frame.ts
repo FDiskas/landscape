@@ -96,7 +96,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       float tExit=localCylinderExit(ro,rd,LOCAL_PATCH_LIMIT_KM);
       float tLocalMax=min(MAX_DIST,tExit>0.?tExit+.05:MAX_DIST);
       tLocalMax=min(tLocalMax,max(WAVE_LIMIT_KM,tWater+.002));
-      int steps=quality==0?200:quality==1?260:quality==2?380:fine?560:360;
+      int steps=marchSteps(fine);
       PlantProbe plants;
       bool wet;
 

@@ -116,6 +116,16 @@ float duneField3D(ivec3 baseTile,vec3 fracTile){
   return sat(ridgeShape*.88+crossRipple);
 }
 
+/** Cells per 48 km tile of the bays along a coast, of the coves in them and of the points between coves. */
+const ivec3 BAY_CELLS=ivec3(19,47,113);
+/** How far (km) the widest bends raise or lower the shore. It rises so gently that this moves its line by some 200 m. */
+const float BAY_LIFT_KM=.021;
+float coastalBends(ivec3 tile,vec3 place){
+  float bends=worldNoise(tile,place,BAY_CELLS.x,811u)+.62*worldNoise(tile,place,BAY_CELLS.y,821u);
+  if(gridHolds(BAY_CELLS.z,3.))bends+=.34*worldNoise(tile,place,BAY_CELLS.z,823u);
+  return -bends*BAY_LIFT_KM;
+}
+
 float geoLonDelta(float lon,float center){
   return mod(lon-center+540.,360.)-180.;
 }
@@ -386,6 +396,10 @@ void main(){
   float lakeBedKm=waterBaseKm-lakeDepthKm;
   float localHeightKm=mix(landHeightKm,lakeBedKm,smoothstep(.02,.85,lakeMask));
   if(coastal>.5&&realElevKm>.02&&lakeMask<.1&&texelFjord<.1&&isArchipelago<.5)localHeightKm=max(localHeightKm,.004);
+
+  // The global map knows a coast only as a smooth line. Resistant rock stands out as headlands, and bays lie between.
+  float openCoast=coastal*(1.-isArchipelago)*(1.-inFjord)*(1.-lakeMask);
+  if(openCoast>.01)localHeightKm+=coastalBends(baseTile,fracPos)*openCoast*(1.-smoothstep(.02,.15,abs(localHeightKm)));
 
   // The patch gets its walls after erosion. The map of the region has no erosion, so it gets them here.
   if(regional>.5&&cliffs>0.){

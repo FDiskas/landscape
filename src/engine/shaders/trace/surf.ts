@@ -1,0 +1,72 @@
+/** Foam where the swell meets the land. Distances in metres, `Coast` from coast.ts. */
+export const SURF = /* glsl */ `
+struct Surf{
+  float foam;     // cover of the water with foam
+  float aerated;  // bubbles under the surface, which make it pale and green
+  float zone;     // how far this place belongs to the surf, 0 on the open sea
+};
+
+/** Reach (m) of the surf from the edge of the land, off a cliff and off a beach. */
+const vec2 SURF_REACH=vec2(34.,78.);
+/** How much light the foam by the shore sends back, as a share of that of a fresh breaker at sea. */
+const float SURF_WHITE=.38;
+
+/**
+ * Foam as the sea leaves it: a net of thin threads round holes of every size, that tears as it thins out. "amount" is
+ * how much of the water it covers; the holes grow as that falls. Only "fresh" foam closes over them.
+ */
+float foamLace(vec2 xz,vec2 drift,float amount,float fresh,float fp){
+  if(amount<.01)return 0.;
+  vec4 broad=carriedNoise(xz,drift,.062,fp,.41);
+  vec2 torn=xz+(broad.ba-.48)*.0030;
+  vec4 net=carriedNoise(torn,drift,.0185,fp,.77);
+  vec4 threads=carriedNoise(torn+(net.ba-.48)*.0009,drift,.0052,fp,.19);
+  // The noise is high in the middle of its cells, so the threads of the net are where it is low.
+  float bubbles=1.-smoothstep(.0001,.0011,fp);
+  float specks=bubbles>0.?carriedNoise(torn+(threads.ba-.48)*.0005,drift,.0017,fp,.53).g:.48;
+  float holes=.34*net.g+.18*broad.b+.28*threads.g+.20*mix(.48,specks,bubbles);
+  float edge=mix(.32,.485,amount)+.075*fresh;
+  float soft=.045+.07*smoothstep(.0002,.0035,fp);
+  float cover=1.-smoothstep(edge-soft,edge+soft,holes);
+  float grain=.42+.75*threads.b+.55*(specks-.2);
+  return sat(cover*grain);
+}
+
+/**
+ * The surf at a place. Swell that has just broken is white, and only there. What it leaves drifts and drains as lace.
+ * A collar of wash climbs and falls round every rock. "wave" and "cross" are the two wave trains here.
+ */
+Surf surfAt(vec2 xz,Coast c,Wave wave,Wave cross,float depth,float exposure,float fp){
+  Surf s=Surf(0.,0.,0.);
+  if(exposure<=.01)return s;
+  float width=mix(SURF_REACH.y,SURF_REACH.x,c.hard);
+  vec4 sets=carriedNoise(xz,swell.xy*.9,.41,fp,.23);
+  vec4 gaps=carriedNoise(xz,swell.xy*1.4,.105,fp,.67);
+  // Some stretches are beaten hard and others lie in the lee, and the edge of the surf wanders with them.
+  float beaten=smoothstep(.34,.60,sets.g*.62+gaps.g*.38);
+  width*=.35+1.05*beaten;
+  float away=max(c.reach+(gaps.b-.48)*17.+(gaps.a-.48)*8.,0.);
+  s.zone=exposure*(1.-smoothstep(width*.45,width*1.25,away));
+  // Where in the passing wave this place is. Reefs and points hold parts of the front back, so it arrives in pieces.
+  float phase=wave.phase+(sets.b-.48)*7.+(gaps.g-.48)*4.2+.45*sin(cross.phase);
+  float age=fract(-phase/TAU);
+  float fresh=exp(-age*7.)+exp(-(1.-age)*26.);
+  float strong=smoothstep(.42,.60,gaps.b*.55+sets.a*.45+.10*(beaten-.5));
+  float shoals=(1.-smoothstep(3.4,7.5,depth))*smoothstep(.1,.9,depth);
+  float breaker=fresh*strong*shoals*beaten*(1.-smoothstep(width*.5,width,away));
+  // The wash climbs a rock as the wave arrives and drains off again, so the collar breathes along its length.
+  float surge=.5+.5*cos(phase+.8);
+  float collarWidth=(.6+4.6*surge*surge)*(.35+1.1*beaten)*(.30+1.2*smoothstep(.34,.62,gaps.a));
+  float collar=1.-smoothstep(collarWidth*.25,collarWidth,max(c.reach,0.));
+  float residue=s.zone*exp(-away/(width*.52))*(.16+.52*exp(-age*2.1))*(.25+.90*beaten);
+  float amount=sat(max(residue,max(breaker*.95,collar*(.45+.55*surge))));
+  // Eddies gather the foam here and leave the water open there.
+  amount*=mix(smoothstep(.36,.56,gaps.b*.55+gaps.a*.45),1.,.35+.5*breaker);
+  // Old foam is a film one sees through. Water that breaks now is white all through.
+  float dense=sat(max(breaker*1.1,collar*(.05+.70*surge*surge*smoothstep(.40,.60,gaps.g))));
+  float lace=foamLace(xz,swell.xy*.8,amount,dense,fp);
+  s.foam=lace*mix(.46,.95,dense)*smoothstep(0.,.12,amount)*exposure;
+  s.aerated=sat(.75*breaker+.55*collar+.5*residue)*exposure;
+  return s;
+}
+`;
