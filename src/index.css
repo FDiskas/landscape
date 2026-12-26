@@ -1557,6 +1557,22 @@ button {
   transition: transform 0.2s linear;
 }
 
+/* Work of unknown length: the bar shows that it goes on, not how far it is. */
+.progress.unmeasured div {
+  width: 35%;
+  animation: progress-sweep 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes progress-sweep {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(186%);
+  }
+}
+
 .export-meta {
   display: flex;
   align-items: center;

@@ -19,6 +19,8 @@ export interface SharedScene {
 
 export type QuestShareState =
   | { readonly status: "idle" }
+  /** Nobody can tell how long this takes: a moment, or longer where shaders still compile. */
+  | { readonly status: "preparing" }
   | { readonly status: "baking"; readonly progress: number }
   | { readonly status: "uploading" }
   | { readonly status: "ready"; readonly launchUrl: string }
@@ -66,10 +68,10 @@ export function useQuestShare(controller: ViewportController | null, shared: Sha
     const { signal } = cancellation;
     abort.current = cancellation;
 
+    setState({ status: "preparing" });
     const prepare = async () => {
       const galleryUrl = vrSceneUrl(view);
       if (!hasVrPicture && !(galleryUrl && (await isStored(galleryUrl)))) {
-        setState({ status: "baking", progress: 0 });
         const onProgress = (progress: number) => setState({ status: "baking", progress });
         const picture = await controller.bakeVrScene(view, { signal, onProgress, timeLimitMs: BAKE_TIME_LIMIT_MS });
         setState({ status: "uploading" });

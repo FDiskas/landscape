@@ -1,6 +1,7 @@
 import type { DeviceClass } from "../capabilities";
 import type { Frame } from "../frame";
 import type { GpuFences, VrRendering } from "../landscapeRenderer";
+import type { BakeOptions } from "../vr/panoramaBaker";
 import { PanoramaRenderer } from "../vr/panoramaRenderer";
 import { vrContext } from "../vr/vrContext";
 import type { VrPicture } from "../vr/vrPicture";
@@ -30,6 +31,10 @@ export class GpuVrRendering implements VrRendering {
 
   paint(frame: Frame, mostStages: number): VrPicture {
     return this.renderer.paint(frame, mostStages);
+  }
+
+  bake(frame: Frame, options?: BakeOptions): Promise<Blob> {
+    return this.renderer.bake(frame, options);
   }
 
   dispose(): void {

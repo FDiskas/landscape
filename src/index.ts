@@ -1,4 +1,5 @@
 import { serve } from "bun";
+import { SHADER_WORKER_URL } from "./engine/webgpu/shaderWarmUp";
 import index from "./index.html";
 import { getOpeningPoster, getPoster } from "./server/posters";
 import { getPreviewImage, putPreviewImage } from "./server/previews";
@@ -12,6 +13,7 @@ import {
   putShareVrPicture,
   shareImage,
 } from "./server/share";
+import { getShaderWorker } from "./server/shaderWorker";
 import { starMapDetail } from "./server/starMapDetail";
 import { getVrScene } from "./server/vrScenes";
 
@@ -28,6 +30,7 @@ const server = serve({
     "/s/:id/preview.jpg": shareImage,
     "/s/:id/picture.vrp": { GET: getShareVrPicture, PUT: putShareVrPicture },
     "/assets/stars-16k/:face": starMapDetail,
+    [SHADER_WORKER_URL]: getShaderWorker,
     "/*": index,
   },
   development: process.env.NODE_ENV !== "production" && {

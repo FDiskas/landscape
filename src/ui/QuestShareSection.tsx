@@ -11,10 +11,25 @@ export function QuestShareSection({ state, send, cancel }: QuestShare) {
           Send to Meta Quest
         </button>
       );
+    case "preparing":
+      return (
+        <div className="quest-share">
+          <span>Preparing the scene for VR… Keep this tab open.</span>
+          <div className="progress unmeasured" role="progressbar" aria-label="Preparing the scene for VR">
+            <div />
+          </div>
+          <div className="export-meta">
+            <span />
+            <button type="button" className="text-button" onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      );
     case "baking":
       return (
         <div className="quest-share">
-          <span>{state.progress > 0 ? "Tracing the VR picture." : "Building the scene for VR…"} Keep this tab open.</span>
+          <span>{state.progress < 1 ? "Tracing" : "Packing"} the VR picture. Keep this tab open.</span>
           <div className="progress">
             <div style={{ transform: `scaleX(${state.progress})` }} />
           </div>

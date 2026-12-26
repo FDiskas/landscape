@@ -1,15 +1,11 @@
 import type { Region } from "../frame";
 import { WebGpuFailureError, type UniformValues } from "../gl";
+import { planPipeline, type PipelineSource } from "./fullscreenPipeline";
 import type { GpuDevice } from "./gpuDevice";
 import type { GpuTexture } from "./gpuTexture";
-import { FRAGMENT_ENTRY, translateFragmentShader, type TranslatedShader } from "./glsl/translate";
+import { translateFragmentShader, type TranslatedShader } from "./glsl/translate";
 import { componentCount, componentType, type UniformField } from "./glsl/wgslTypes";
-
-export const FULLSCREEN_VERTEX_ENTRY = "fullscreenVertex";
-export const FULLSCREEN_VERTEX = /* wgsl */ `
-@vertex fn ${FULLSCREEN_VERTEX_ENTRY}(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-  return vec4<f32>(select(-1.0, 3.0, index == 1u), select(-1.0, 3.0, index == 2u), 0.0, 1.0);
-}`;
+import { warmUpShader } from "./shaderWarmUp";
 
 const BYTES_PER_COMPONENT = 4;
 
@@ -19,6 +15,8 @@ export interface PassSource {
   readonly glsl: string;
   /** Format of each output, by location. */
   readonly formats: readonly GPUTextureFormat[];
+  /** Compiles for many seconds, so a reload of the page must not have to wait for it. */
+  readonly isSlowToCompile?: boolean;
 }
 
 export interface PassInputs {
@@ -46,20 +44,6 @@ function writeUniform(view: DataView, { name, type, offset, arraySize = 1 }: Uni
   }
 }
 
-function bindGroupLayout(device: GPUDevice, shader: TranslatedShader): GPUBindGroupLayout {
-  const visibility = GPUShaderStage.FRAGMENT;
-  const entries: GPUBindGroupLayoutEntry[] = [];
-  if (shader.uniforms.length > 0) {
-    entries.push({ binding: 0, visibility, buffer: { hasDynamicOffset: true, minBindingSize: shader.uniformByteLength } });
-  }
-  for (const { binding, samplerBinding, dimension } of shader.textures) {
-    const isFiltered = samplerBinding !== undefined;
-    entries.push({ binding, visibility, texture: { sampleType: isFiltered ? "float" : "unfilterable-float", viewDimension: dimension } });
-    if (isFiltered) entries.push({ binding: samplerBinding, visibility, sampler: { type: "filtering" } });
-  }
-  return device.createBindGroupLayout({ entries });
-}
-
 interface CompiledPass {
   readonly shader: TranslatedShader;
   readonly layout: GPUBindGroupLayout;
@@ -80,34 +64,23 @@ export class FullscreenPass {
 
   private start(): CompiledPass {
     const { gpu, source } = this;
-    const { device } = gpu;
+    const { label, formats } = source;
     const shader = translateFragmentShader(source.glsl);
-    if (shader.outputCount !== source.formats.length) {
-      throw new Error(`${source.label} writes ${shader.outputCount} outputs, not ${source.formats.length}`);
-    }
-    const layout = bindGroupLayout(device, shader);
-    const vertex = device.createShaderModule({ label: "Full-screen triangle", code: FULLSCREEN_VERTEX });
-    const fragment = device.createShaderModule({ label: source.label, code: shader.code });
-    device
-      .createRenderPipelineAsync({
-        label: source.label,
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module: vertex, entryPoint: FULLSCREEN_VERTEX_ENTRY },
-        fragment: { module: fragment, entryPoint: FRAGMENT_ENTRY, targets: source.formats.map((format) => ({ format })) },
-      })
-      .then(
-        (pipeline) => {
-          this.pipeline = pipeline;
-        },
-        (problem: unknown) => {
-          const detail = problem instanceof Error ? problem.message : String(problem);
-          console.error(`${source.label} shader: ${detail}`);
-          gpu.fail(new WebGpuFailureError(`${source.label} shader: ${detail}`));
-        },
-      );
+    if (shader.outputCount !== formats.length) throw new Error(`${label} writes ${shader.outputCount} outputs, not ${formats.length}`);
+    const { layout, descriptor } = planPipeline(gpu.device, { label, shader, formats });
+    this.compile({ label, shader, formats }, descriptor).catch((problem: unknown) => {
+      const detail = problem instanceof Error ? problem.message : String(problem);
+      console.error(`${label} shader: ${detail}`);
+      gpu.fail(new WebGpuFailureError(`${label} shader: ${detail}`));
+    });
     return { shader, layout };
   }
 
+  private async compile(pipeline: PipelineSource, descriptor: GPURenderPipelineDescriptor): Promise<void> {
+    if (this.source.isSlowToCompile) await warmUpShader(pipeline);
+    if (this.gpu.isDisposed) return;
+    this.pipeline = await this.gpu.compile(descriptor);
+  }
   get isReady(): boolean {
     this.compiled ??= this.start();
     return this.pipeline !== null;

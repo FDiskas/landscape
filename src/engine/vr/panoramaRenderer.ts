@@ -36,16 +36,16 @@ export class PanoramaRenderer implements VrRendering {
     return new PanoramaPainter(this.tracing.fences, this.createPanorama({ frame, stages, colorFormat }));
   }
 
-  /** Traces this view in full quality into a file for `BakedPicture`. The tracer must hand its tiles over at once. */
+  /** Traces this view in full quality into a file for `BakedPicture`. */
   async bake(frame: Frame, options?: BakeOptions): Promise<Blob> {
     const { gl } = this;
-    const { deviceClass } = this.tracing;
+    const { deviceClass, fences } = this.tracing;
     const stages = bakingStages(deviceClass);
     // The average of many rays needs more digits than the small format has.
     const panorama = this.createPanorama({ frame, stages, colorFormat: gl.RGBA16F });
     const faceProgram = createProgram(gl, FINISH_FACE, "VR face");
     try {
-      return await bakePanorama({ gl, deviceClass, stages, panorama, faceProgram }, options);
+      return await bakePanorama({ gl, fences, deviceClass, stages, panorama, faceProgram }, options);
     } finally {
       faceProgram.dispose();
       panorama.dispose();

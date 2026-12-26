@@ -24,6 +24,8 @@ export interface TileTracer {
    * later, in the order of the calls.
    */
   collect(tile: RefinementTile, store: (inputs: UniformValues) => void): void;
+  /** Settles once every tile collected so far was stored; rejects if one was lost. */
+  settle(): Promise<void>;
   dispose(): void;
 }
 

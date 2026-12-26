@@ -13,6 +13,8 @@ export interface ShaderProgram {
 }
 
 const GLSL_HEADER = "#version 300 es\n";
+/** Pause between two looks at a link whose program nobody needs any more. */
+const ABANDONED_LINK_POLL_MS = 500;
 
 const FULLSCREEN_VERTEX = `${GLSL_HEADER}
 void main(){
@@ -148,10 +150,23 @@ function startProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSo
     return uniforms;
   };
 
+  const isLinking = (): boolean =>
+    !uniforms && parallel !== null && !gl.isContextLost() && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR);
+
+  /** To delete a program that still links stops the browser's GPU process until the link is done, and the page with it. */
+  const deleteOnceLinked = (): void => {
+    if (isLinking()) {
+      setTimeout(deleteOnceLinked, ABANDONED_LINK_POLL_MS);
+      return;
+    }
+    deleteShaders();
+    gl.deleteProgram(program);
+  };
+
   return {
     isReady() {
       if (gl.isContextLost()) throw new GpuContextLostError();
-      if (!uniforms && parallel && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) return false;
+      if (isLinking()) return false;
       linked();
       return true;
     },
@@ -167,8 +182,7 @@ function startProgram(gl: WebGL2RenderingContext, { vertex, fragment }: ShaderSo
     dispose() {
       if (disposed) return;
       disposed = true;
-      deleteShaders();
-      gl.deleteProgram(program);
+      deleteOnceLinked();
     },
   };
 }

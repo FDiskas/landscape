@@ -111,6 +111,11 @@ export class GpuTileTracer implements TileTracer {
     this.arrivals = Promise.all([this.arrivals, buffer.mapAsync(GPUMapMode.READ, 0, bytes)]).then(arrive).catch(fail);
   }
 
+  async settle(): Promise<void> {
+    await this.arrivals;
+    if (this.problem) throw this.problem;
+  }
+
   dispose(): void {
     this.isDisposed = true;
     for (const buffer of this.idleBuffers.splice(0)) buffer.destroy();

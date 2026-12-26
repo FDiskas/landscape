@@ -2,6 +2,7 @@ import type { CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import type { Frame, Quality, Region } from "./frame";
 import type { ResolvedScene } from "./settings";
+import type { BakeOptions } from "./vr/panoramaBaker";
 import type { VrPicture } from "./vr/vrPicture";
 
 export type RenderBackend = "webgpu" | "webgl2";
@@ -62,6 +63,8 @@ export interface VrRendering {
   isReady(frame: Frame): boolean;
   /** Starts a picture of this view that gets sharper in at most this many stages. The view's terrain must be baked. */
   paint(frame: Frame, mostStages: number): VrPicture;
+  /** Traces this view in full quality into a file that VR shows at once. The view's terrain must be baked. */
+  bake(frame: Frame, options?: BakeOptions): Promise<Blob>;
 }
 
 /** How far a renderer has come with what a frame needs before it can be drawn. */

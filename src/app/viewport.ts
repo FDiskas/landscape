@@ -40,7 +40,6 @@ import {
   type TierBudget,
 } from "../engine/qualityTier";
 import type { GpuFence, ImageTarget, LandscapeRenderer, PresentMode, Readiness, StreamingSupport, VrRendering } from "../engine/landscapeRenderer";
-import { avoidsWebGl } from "../engine/rendererChoice";
 import { WebGlRenderer } from "../engine/webglRenderer";
 import { refineScenicCameraOnTerrain } from "../engine/scenicFrame";
 import { LightningStorm, type LightningFlash } from "../engine/lightning";
@@ -259,9 +258,8 @@ export interface ViewportHost {
   readonly renderer: LandscapeRenderer;
 }
 
-/** A view that needs the GPU for itself, and the renderer that works on it. */
+/** A view that needs the GPU for itself. */
 interface GpuRequest extends ViewState {
-  readonly renderer: LandscapeRenderer;
   readonly longEdgePx: number;
   readonly signal?: AbortSignal;
 }
@@ -1034,7 +1032,7 @@ export class ViewportController {
   private async runExport(request: StillRequest): Promise<RenderedStill> {
     const { settings, camera, width, height, signal } = request;
     const isLarge = width * height > TILED_EXPORT_MIN_PIXELS;
-    return this.withWholeGpu({ renderer: this.renderer, settings, camera, longEdgePx: Math.max(width, height), signal }, (scene) => {
+    return this.withWholeGpu({ settings, camera, longEdgePx: Math.max(width, height), signal }, (scene) => {
       if (isLarge) this.discardVr();
       return isLarge ? this.renderBoundedTiledStill(scene, request) : this.renderSmallStill(scene, request);
     });
@@ -1042,33 +1040,34 @@ export class ViewportController {
 
   /** Traces the surroundings of a view in full quality into a file that VR shows at once. */
   async bakeVrScene({ settings, camera }: ViewState, options: BakeOptions = {}): Promise<Blob> {
-    // Only WebGL bakes panoramas. A page that draws with WebGPU borrows a second renderer.
-    const own = this.renderer instanceof WebGlRenderer ? this.renderer : null;
-    if (!own && avoidsWebGl()) throw new Error("A headset cannot make a finished VR picture. Share this view from a computer.");
-    const renderer = own ?? WebGlRenderer.create(document.createElement("canvas"), this.earthDem);
     const { signal } = options;
+    // Thumbnails make room, and VR does not start meanwhile.
+    this.stillRequests++;
     try {
-      return await this.withWholeGpu({ renderer, settings, camera, longEdgePx: VR_BAKE_STAR_EDGE_PX, signal }, async (scene) => {
-        const { vr } = renderer;
+      // The page first shows that the work has begun.
+      await nextFrame();
+      await yieldToMain();
+      return await this.withWholeGpu({ settings, camera, longEdgePx: VR_BAKE_STAR_EDGE_PX, signal }, async (scene) => {
+        const { vr } = this.renderer;
         if (!vr) throw new Error("This browser cannot draw for a headset.");
         const frame: Frame = { scene, camera, time: settings.time };
-        while (!renderer.isReady(frame) || !vr.isReady(frame)) {
-          signal?.throwIfAborted();
+        while (!vr.isReady(frame)) {
+          if (this.disposed || signal?.aborted) throw new DOMException("Render cancelled", "AbortError");
           await nextFrame();
         }
-        return vr.bake(frame, options);
+        const picture = await vr.bake(frame, options);
+        // Tiles that arrive after the end of the renderer are dropped, so this picture may have holes.
+        if (this.disposed) throw new DOMException("Render cancelled", "AbortError");
+        return picture;
       });
     } finally {
-      if (!own) {
-        renderer.dispose();
-        renderer.vr?.gl.getExtension("WEBGL_lose_context")?.loseContext();
-      }
+      this.stillRequests--;
     }
   }
 
   /** Stops the page's own view, prepares the terrain and the stars of another one, and works with them. */
   private async withWholeGpu<Result>(
-    { renderer, settings, camera, longEdgePx, signal }: GpuRequest,
+    { settings, camera, longEdgePx, signal }: GpuRequest,
     work: (scene: ResolvedScene) => Promise<Result>,
   ): Promise<Result> {
     const location =
@@ -1089,17 +1088,17 @@ export class ViewportController {
     this.clearPreviewFence();
     try {
       this.releasePreviewTarget();
-      await renderer.prepareStillStarMap(scene, camera.altitude, longEdgePx);
+      await this.renderer.prepareStillStarMap(scene, camera.altitude, longEdgePx);
       stopIfCancelled();
       const isAnotherTerrain = scene.terrainKey !== this.scene.terrainKey || scene.shadowKey !== this.scene.shadowKey;
-      if (renderer === this.renderer && isAnotherTerrain) this.liveTerrainStale = true;
-      while (camera.altitude < ORBITAL_SKIP_BAKE_KM && !renderer.prepare(scene)) {
+      if (isAnotherTerrain) this.liveTerrainStale = true;
+      while (camera.altitude < ORBITAL_SKIP_BAKE_KM && !this.renderer.prepare(scene)) {
         stopIfCancelled();
         await nextFrame();
       }
       return await work(scene);
     } finally {
-      renderer.releaseStillStarMap();
+      this.renderer.releaseStillStarMap();
       this.busy = false;
       if (!this.contextLost && (this.isMainViewPending() || this.gradeDirty)) this.scheduleTick();
     }

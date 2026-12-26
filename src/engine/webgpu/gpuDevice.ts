@@ -17,6 +17,19 @@ async function suitableAdapter(): Promise<GPUAdapter | null> {
   return REQUIRED_FEATURES.every((feature) => adapter.features.has(feature)) ? adapter : null;
 }
 
+/** A device with everything that the shaders need. Null when this browser or GPU cannot run the WebGPU engine. */
+export async function requestGpu(): Promise<{ readonly device: GPUDevice; readonly info: GPUAdapterInfo } | null> {
+  const adapter = await suitableAdapter();
+  if (!adapter) return null;
+  const { maxTextureDimension2D, maxBufferSize } = adapter.limits;
+  const device = await adapter.requestDevice({
+    label: "Landscape Lab",
+    requiredFeatures: [...REQUIRED_FEATURES, ...OPTIONAL_FEATURES.filter((feature) => adapter.features.has(feature))],
+    requiredLimits: { maxTextureDimension2D, maxBufferSize },
+  });
+  return { device, info: adapter.info };
+}
+
 function describeAdapter({ vendor, architecture, device, description }: GPUAdapterInfo): string {
   return description || [vendor, device || architecture].filter(Boolean).join(" ") || "WebGPU adapter";
 }
@@ -34,6 +47,7 @@ export class GpuDevice {
   private readonly arenaBytes = new ArrayBuffer(UNIFORM_ARENA_BYTES);
   private arenaUsed = 0;
   private readonly samplers = new Map<string, GPUSampler>();
+  private readonly compiling = new Set<Promise<GPURenderPipeline>>();
   private failure: Error | null = null;
   private disposed = false;
 
@@ -58,15 +72,12 @@ export class GpuDevice {
 
   /** Null when this browser or GPU cannot run the WebGPU engine. */
   static async request(): Promise<GpuDevice | null> {
-    const adapter = await suitableAdapter();
-    if (!adapter) return null;
-    const { maxTextureDimension2D, maxBufferSize } = adapter.limits;
-    const device = await adapter.requestDevice({
-      label: "Landscape Lab",
-      requiredFeatures: [...REQUIRED_FEATURES, ...OPTIONAL_FEATURES.filter((feature) => adapter.features.has(feature))],
-      requiredLimits: { maxTextureDimension2D, maxBufferSize },
-    });
-    return new GpuDevice(device, adapter.info);
+    const gpu = await requestGpu();
+    return gpu && new GpuDevice(gpu.device, gpu.info);
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
   }
 
   get isLost(): boolean {
@@ -94,6 +105,17 @@ export class GpuDevice {
     return sampler;
   }
 
+  /** Compiles a pipeline in the background. `dispose` waits for it. */
+  async compile(descriptor: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> {
+    const compilation = this.device.createRenderPipelineAsync(descriptor);
+    this.compiling.add(compilation);
+    try {
+      return await compilation;
+    } finally {
+      this.compiling.delete(compilation);
+    }
+  }
+
   get uniformBuffer(): GPUBuffer {
     return this.arena;
   }
@@ -116,10 +138,15 @@ export class GpuDevice {
     this.device.queue.submit([encoder.finish()]);
   }
 
+  /**
+   * Frees the device once nothing compiles any more. To destroy it earlier stops the browser's GPU process until the
+   * shaders are done, up to a minute, and the page freezes with its next WebGL or canvas call.
+   */
   dispose(): void {
     this.disposed = true;
     this.arena.destroy();
-    this.device.destroy();
+    if (this.compiling.size === 0) this.device.destroy();
+    else void Promise.allSettled(this.compiling).then(() => this.device.destroy());
   }
 
   private recordError(error: GPUError): void {

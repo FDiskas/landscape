@@ -39,4 +39,15 @@ describe("BakePace", () => {
     pace.record(3100);
     expect(pace.progress(9500)).toBe(1);
   });
+
+  test("keeps the progress moving when a faster GPU can afford more stages", () => {
+    const pace = paceAfter(1000);
+    const slow = pace.progress(9000);
+    pace.record(10);
+    expect(pace.progress(100)).toBeGreaterThan(slow);
+  });
+
+  test("does not reach the end while a stage that has begun is open", () => {
+    expect(paceAfter(2600).progress(60_000)).toBeLessThan(1);
+  });
 });

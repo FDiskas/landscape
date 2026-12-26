@@ -71,6 +71,9 @@ export class GlTileTracer implements TileTracer {
     store({ tileTex: UNIT.image });
   }
 
+  /** `collect` stores each tile at once. */
+  async settle(): Promise<void> {}
+
   dispose(): void {
     for (const program of this.traceChoice.programs) program.dispose();
     this.traceChoice.clear();

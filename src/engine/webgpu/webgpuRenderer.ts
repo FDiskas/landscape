@@ -145,6 +145,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
           label: `Trace (${scope})`,
           glsl: traceShaderWithStats(crowns, scope),
           formats: [ACCUMULATION_FORMAT, STATS_FORMAT],
+          isSlowToCompile: this.compilesAhead,
         }),
       isReady: (pass) => pass.isReady,
       compilesAhead: this.compilesAhead,

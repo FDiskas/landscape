@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
-import type { QuestShare } from "../app/useQuestShare";
+import type { QuestShare, QuestShareState } from "../app/useQuestShare";
 import type { ShareState } from "../app/useShare";
 import { isHeadsetBrowser } from "../engine/capabilities";
 import { QuestShareSection } from "./QuestShareSection";
+
+const BUSY_QUEST_STATES: ReadonlySet<QuestShareState["status"]> = new Set(["preparing", "baking", "uploading"]);
 
 export interface ShareDialogProps {
   readonly state: ShareState;
@@ -16,7 +18,7 @@ export function ShareDialog({ state, quest, onClose }: ShareDialogProps) {
     if (state.status === "done") input.current?.select();
   }, [state.status]);
 
-  const isQuestBusy = quest.state.status === "baking" || quest.state.status === "uploading";
+  const isQuestBusy = BUSY_QUEST_STATES.has(quest.state.status);
   const dismissible = state.status !== "rendering" && !isQuestBusy;
   return (
     <div className="export-overlay" onClick={dismissible ? onClose : undefined}>

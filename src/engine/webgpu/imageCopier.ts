@@ -1,4 +1,4 @@
-import { FULLSCREEN_VERTEX, FULLSCREEN_VERTEX_ENTRY } from "./fullscreenPass";
+import { FULLSCREEN_VERTEX, FULLSCREEN_VERTEX_ENTRY } from "./fullscreenPipeline";
 import type { GpuDevice } from "./gpuDevice";
 import type { GpuTexture } from "./gpuTexture";
 

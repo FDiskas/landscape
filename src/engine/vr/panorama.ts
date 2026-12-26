@@ -128,6 +128,11 @@ export class Panorama {
     return region.width * region.height;
   }
 
+  /** Waits for traced tiles that are still on their way into the panorama. */
+  settle(): Promise<void> {
+    return this.source.tracer.settle();
+  }
+
   /** Lets the shown sharpness follow what is finished. */
   fade(seconds: number): void {
     this.refinement.fade(seconds);

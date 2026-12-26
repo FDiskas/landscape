@@ -1,5 +1,6 @@
 import type { DeviceClass } from "../capabilities";
 import { createFramebuffer, createTexture2D, deleteRenderTexture, GpuContextLostError, type ShaderProgram } from "../gl";
+import type { GpuFence, GpuFences } from "../landscapeRenderer";
 import { BakePace } from "./bakePace";
 import { compress, packBaked } from "./bakedFile";
 import { CUBE_FACES } from "./cubeFaces";
@@ -25,19 +26,19 @@ const pause = (milliseconds: number) => new Promise<void>((resolve) => setTimeou
 
 /** Holds the page back while the GPU still has several steps to do. */
 class StepQueue {
-  private readonly fences: WebGLSync[] = [];
+  private readonly steps: GpuFence[] = [];
 
-  constructor(private readonly gl: WebGL2RenderingContext) {}
+  constructor(private readonly fences: GpuFences) {}
 
   async add(): Promise<void> {
-    const { gl, fences } = this;
-    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (gl.isContextLost()) throw new GpuContextLostError();
-    if (fence) fences.push(fence);
-    if (fences.length < MOST_STEPS_IN_FLIGHT) return;
-    const oldest = fences.shift()!;
-    while (gl.clientWaitSync(oldest, gl.SYNC_FLUSH_COMMANDS_BIT, 0) === gl.TIMEOUT_EXPIRED) await pause(FENCE_POLL_MS);
-    gl.deleteSync(oldest);
+    const { fences, steps } = this;
+    const step = fences.createFence();
+    if (!step) throw new GpuContextLostError();
+    steps.push(step);
+    if (steps.length < MOST_STEPS_IN_FLIGHT) return;
+    const oldest = steps.shift()!;
+    while (!fences.isFenceDone(oldest)) await pause(FENCE_POLL_MS);
+    fences.deleteFence(oldest);
   }
 }
 
@@ -51,7 +52,10 @@ export interface BakeOptions {
 
 /** The panorama to store, and what is needed to trace it. */
 export interface BakeSource {
+  /** Keeps the panorama. It may differ from what traces it. */
   readonly gl: WebGL2RenderingContext;
+  /** Of the GPU queue that traces. */
+  readonly fences: GpuFences;
   readonly deviceClass: DeviceClass;
   readonly stages: readonly Stage[];
   readonly panorama: Panorama;
@@ -68,10 +72,10 @@ export async function bakePanorama(source: BakeSource, options: BakeOptions = {}
 }
 
 async function traceEverywhere(
-  { gl, deviceClass, stages, panorama }: BakeSource,
+  { fences, deviceClass, stages, panorama }: BakeSource,
   { signal, onProgress, timeLimitMs = Number.POSITIVE_INFINITY }: BakeOptions,
 ): Promise<void> {
-  const steps = new StepQueue(gl);
+  const steps = new StepQueue(fences);
   const stageRays = stages.map(({ faceSize }) => CUBE_FACES.length * faceSize ** 2);
   const pace = new BakePace({ stageRays, fewestStages: FEWEST_STAGES, timeLimitMs });
   const start = performance.now();
@@ -86,6 +90,7 @@ async function traceEverywhere(
       }
     }
   }
+  await panorama.settle();
 }
 
 async function encodeFaces({ gl, panorama, faceProgram }: BakeSource): Promise<Blob[]> {
