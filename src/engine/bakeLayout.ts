@@ -10,6 +10,11 @@ export const UNIT = {
   bloomGuide: 1,
 } as const;
 
+/** Texture units of what the passes of a split camera trace hand over, by the name of the shader's input. */
+export const SPLIT_UNIT = {
+  hitTex: 16, landTex: 17, globeTex: 18, airTex: 19, mirrorTex: 20, mirrorAirTex: 21, planetTex: 22,
+} as const;
+
 /** Edge (km) of the local baked terrain patch (radius 48 km). */
 export const TILE_KM = 96;
 /** Above this altitude the camera only sees the spherical globe. */

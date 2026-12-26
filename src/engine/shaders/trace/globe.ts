@@ -2,6 +2,9 @@ import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
 import { REGION_KM } from "../../regionRelief";
 import { ORBITAL_ATMOSPHERE } from "./orbitalAtmosphere";
 
+/** Altitudes (km) between which the view of the baked land gives way to the one of the planet. */
+export const ORBITAL_BLEND_KM = { start: 12, end: 22 } as const;
+
 /** Real-Earth spherical globe, unified distant water/biomes, and orbital atmosphere. */
 export const GLOBE = /* glsl */ `
 ${ORBITAL_ATMOSPHERE}
@@ -16,7 +19,7 @@ const float REGION_KM=${REGION_KM.toFixed(1)};
 /** Tiles per Earth radius of the spurs and ribs that the region map is too coarse to hold. */
 const vec2 REGION_SPURS=vec2(1130.,2670.);
 const int REGION_SHADOW_TAPS=6;
-const float ORBITAL_BLEND_START_KM=12.,ORBITAL_VIEW_KM=22.;
+const float ORBITAL_BLEND_START_KM=${ORBITAL_BLEND_KM.start}.,ORBITAL_VIEW_KM=${ORBITAL_BLEND_KM.end}.;
 
 float orbitalBlend(){return max(smoothstep(ORBITAL_BLEND_START_KM,ORBITAL_VIEW_KM,cameraAltitudeKm),1.-patchShare);}
 

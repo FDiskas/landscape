@@ -36,6 +36,7 @@ function uniformSetters(gl: WebGL2RenderingContext): ReadonlyMap<number, Uniform
     [gl.INT, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.BOOL, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_2D, (l, v) => gl.uniform1i(l, asNumber(v))],
+    [gl.UNSIGNED_INT_SAMPLER_2D, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_2D_ARRAY, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_3D, (l, v) => gl.uniform1i(l, asNumber(v))],
     [gl.SAMPLER_CUBE, (l, v) => gl.uniform1i(l, asNumber(v))],
@@ -234,6 +235,8 @@ interface TextureOptions {
   readonly height: number;
   readonly repeat?: boolean;
   readonly mipmaps?: boolean;
+  /** Reads single texels only. Textures of whole numbers allow nothing else. */
+  readonly nearest?: boolean;
 }
 
 function mipLevelCount(width: number, height: number): number {
@@ -255,8 +258,9 @@ export function createTexture2D(gl: WebGL2RenderingContext, options: TextureOpti
     if (gl.isContextLost() || allocationError === gl.CONTEXT_LOST_WEBGL) throw new GpuContextLostError();
     throw new GpuAllocationError(0, allocationError);
   }
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, options.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const filter = options.nearest ? gl.NEAREST : gl.LINEAR;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, options.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
   return texture;

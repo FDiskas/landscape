@@ -1,9 +1,10 @@
 import { AccumulationTargets, type AccumulationTarget } from "./accumulationTarget";
 import { UNIT } from "./bakeLayout";
+import { SingleTrace, type CameraTrace } from "./cameraTrace";
 import { GpuCapabilityError, isHeadsetBrowser, probeCapabilities, type WebGlCapabilities } from "./capabilities";
 import { CloudShadowMap } from "./cloudShadowMap";
 import { uploadEarthDemTexture, type EarthDem } from "./earthDem";
-import { showsPatch, type Frame, type Region } from "./frame";
+import { showsPatch, type Frame } from "./frame";
 import {
   cameraUniforms,
   environmentUniforms,
@@ -27,6 +28,7 @@ import { GlTerrainTextures, type TerrainPrograms } from "./glTerrain";
 import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, TileResolveSpec } from "./landscapeRenderer";
 import { NoiseVolumeBaker, uploadBlueNoiseTable } from "./noiseTextures";
 import { SceneRenderer } from "./sceneRenderer";
+import { needsSplitTrace, SplitTrace } from "./splitTrace";
 import type { ResolvedScene } from "./settings";
 import { StarMapLoader } from "./starMap";
 import {
@@ -48,7 +50,8 @@ import { WavePatch } from "./wavePatch";
 import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
 import { earthTextureRows, needsRegionMap, regionMapSize, RegionRelief } from "./regionRelief";
 import { GlRegionTextures } from "./glRegionTextures";
-import { isPlanetView, TraceChoice } from "./traceChoice";
+import { isPlanetView, TraceChoice, type TraceScope } from "./traceChoice";
+import type { CrownModel } from "./catalog";
 import { TerrainBake } from "./terrainBake";
 import { TreeGrid } from "./treeGrid";
 import { TreeVolumeBaker } from "./treeTextures";
@@ -86,7 +89,8 @@ interface Programs extends TerrainPrograms {
 export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements LandscapeRenderer {
   readonly backend = "webgl2";
   private readonly programs: Programs;
-  private readonly trace: TraceChoice<ShaderProgram>;
+  private readonly trace: TraceChoice<CameraTrace>;
+  private planetTrace: CameraTrace | null = null;
   protected readonly terrain: TerrainBake;
   private readonly terrainTextures: GlTerrainTextures;
   private readonly waves: WavePatch;
@@ -137,12 +141,8 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       finish: createProgram(gl, FINISH, "Finish"),
     };
     this.trace = new TraceChoice({
-      build: (scope, crowns) => {
-        const program = createProgram(gl, traceShader(crowns, scope), `Trace (${scope})`);
-        program.start();
-        return program;
-      },
-      isReady: (program) => program.isReady(),
+      build: (scope, crowns) => this.buildTrace(scope, crowns),
+      isReady: (trace) => trace.isReady(),
       compilesAhead: this.compilesAhead,
     });
     if (this.compilesAhead) for (const program of Object.values(this.programs)) program.start();
@@ -181,6 +181,25 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       onReady: () => this.onStarMapReady?.(),
     });
     this.vr = this.createVrRendering();
+  }
+
+  private buildTrace(scope: TraceScope, crowns: CrownModel): CameraTrace {
+    if (scope === "planet") return this.sharedPlanetTrace();
+    // The passes of a split trace do not hand over the foliage that a ray gathers in volume crowns.
+    if (scope === "everything" && crowns === "solid" && needsSplitTrace(this.capabilities)) {
+      return new SplitTrace(this.gl, () => this.sharedPlanetTrace());
+    }
+    return new SingleTrace(this.gl, createProgram(this.gl, traceShader(crowns, scope), `Trace (${scope})`));
+  }
+
+  private sharedPlanetTrace(): CameraTrace {
+    return (this.planetTrace ??= new SingleTrace(this.gl, createProgram(this.gl, traceShader("solid", "planet"), "Trace (planet)")));
+  }
+
+  /** The camera shaders in full detail; null while one that this view needs compiles. */
+  private findTrace(frame: Frame): CameraTrace | null {
+    const trace = this.trace.find(frame);
+    return trace?.isReadyFor(frame) ? trace : null;
   }
 
   /** VR averages its samples by blending into half-float cubes, so it needs a GPU that draws into them. */
@@ -230,7 +249,8 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       this.gl.deleteTexture(this.blueNoiseTable);
       this.gl.deleteTexture(this.earthDemTexture);
       for (const program of Object.values(this.programs)) program.dispose();
-      for (const program of this.trace.programs) program.dispose();
+      for (const trace of this.trace.programs) trace.dispose();
+      this.planetTrace?.dispose();
       this.vr?.dispose();
     }
     this.trace.clear();
@@ -247,13 +267,17 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       isReady(refinement),
       isReady(finish),
     ];
-    const canTrace = () => this.trace.find(frame) !== null;
+    const canTrace = () => this.findTrace(frame) !== null;
     if (isPlanetView(frame) && !this.compilesAhead) {
       return [...always, ...(needsRegionMap(frame.camera.altitude) ? [isReady(terrain)] : []), canTrace];
     }
     // The largest shader comes last where they compile one by one, so that the land can be made meanwhile.
     const trees = () => this.noiseBaker.isReady && this.treeBaker.step(slices);
     return [...always, isReady(terrain), ...Object.values(ground).map(isReady), isReady(tree), trees, canTrace];
+  }
+
+  protected override canDraft(frame: Frame): boolean {
+    return this.findTrace(frame) === null && this.trace.findDraft(frame) !== null;
   }
 
   get canPrepare(): boolean {
@@ -295,6 +319,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   releaseTransientCaches(): void {
     this.waves.releaseFull();
     this.treeGrid.releaseFull();
+    for (const trace of this.trace.programs) trace.releaseTextures();
   }
 
   /** Bakes terrain and sun visibility when the scene needs it. Cheap when nothing changed. */
@@ -351,24 +376,26 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     const adaptive = Boolean(options.adaptive && target.refinement && sample >= WARMUP_SAMPLES);
     if (adaptive && sample === WARMUP_SAMPLES) this.classifyPreview(target);
     if (adaptive && target.refinement) bindTexture(gl, UNIT.refinement, gl.TEXTURE_2D, target.refinement.texture);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffers[write]);
-    gl.viewport(0, 0, target.width, target.height);
-    this.setScissor(options.region);
     bindTexture(gl, UNIT.history, gl.TEXTURE_2D, target.textures[read]);
-    const trace = this.trace.find(frame);
+    const trace = options.draft ? this.trace.findDraft(frame) : this.findTrace(frame);
     if (!trace) throw new Error("The camera shader is still compiling");
-    trace.use({
-      ...uniforms,
-      ...sampleSequenceUniforms(sample),
-      ...cameraUniforms(this.basis(frame), frame.camera.altitude),
-      adaptive: adaptive ? 1 : 0,
-      refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
-      history: UNIT.history,
-      accumQuantized: this.accumQuantized,
-      blend: sample / (sample + 1),
+    trace.draw({
+      framebuffer: target.framebuffers[write],
+      width: target.width,
+      height: target.height,
+      region: options.region,
+      frame,
+      uniforms: {
+        ...uniforms,
+        ...sampleSequenceUniforms(sample),
+        ...cameraUniforms(this.basis(frame), frame.camera.altitude),
+        adaptive: adaptive ? 1 : 0,
+        refinementTex: adaptive ? UNIT.refinement : UNIT.blueNoise,
+        history: UNIT.history,
+        accumQuantized: this.accumQuantized,
+        blend: sample / (sample + 1),
+      },
     });
-    drawFullscreenTriangle(gl);
-    gl.disable(gl.SCISSOR_TEST);
     if (!options.region) this.completeSample(target);
   }
 
@@ -515,13 +542,6 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     return new ImageData(flipRows(pixels, width, height), width, height);
-  }
-
-  private setScissor(region: Region | undefined): void {
-    const gl = this.gl;
-    if (!region) return;
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(region.x, region.y, region.width, region.height);
   }
 
   private bindBakedTextures(): void {

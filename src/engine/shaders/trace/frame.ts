@@ -1,22 +1,20 @@
 import { BLOCK_SIZE } from "../refinement";
 import { DRAFT_VIEW } from "./draftView";
+import {
+  LOCAL_CYLINDER_EXIT,
+  PIXEL_NOISE,
+  PIXEL_RAY,
+  REFLECTION_SPREAD,
+  REFLECTION_WEIGHTS,
+  SPRAY_LIGHT,
+  SUN_GLARE,
+} from "./framePieces";
 
 /** One view ray, blue noise and the program's entry point. */
 export const FRAME = /* glsl */ `
 // ---------------------------------------------------------------- frame
 #ifndef PLANET_ONLY
-/** Distance along ray (ro, rd) to leave the circular local patch cylinder of radius R. */
-float localCylinderExit(vec3 ro,vec3 rd,float radius){
-  vec2 p=ro.xz;
-  vec2 d=rd.xz;
-  float a=dot(d,d);
-  if(a<1e-6)return 0.;
-  float b=dot(p,d);
-  float c=dot(p,p)-radius*radius;
-  if(c>=0.)return 0.;
-  return (-b+sqrt(max(b*b-a*c,0.)))/a;
-}
-
+${LOCAL_CYLINDER_EXIT}
 /** Transmittance below which a pixel shows the clouds rather than what is behind them. */
 const float CLOUD_SHOWS=.6;
 #ifdef VIEW_DISTANCE
@@ -166,34 +164,12 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   color=color*cloud.a+cloud.rgb;
   ray.weight*=cloud.a;
   if(open>0.&&!secondary)color+=solarDisc(rd,cloudSunSeen);
-  if(open>0.&&sunDir.y>-.02){
-    float aSun=max(0.,1.-dot(rd,sunDir));
-    float tau=-log(max(cloud.a,.001));
-    float spread=1.+.7*tau;
-    float glare=exp(-aSun*7000./(spread*spread))+.22*exp(-aSun*650./(spread*spread));
-    color+=sunColor*glare*(1.-cloud.a)*exp(-.7*tau)*.9*smoothstep(-.02,.03,sunDir.y);
-  }
-  vec4 rain=rainVolume(ro,rd,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd,max(cone,pixelAngle),jitter);
+${SUN_GLARE}  vec4 rain=rainVolume(ro,rd,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd,max(cone,pixelAngle),jitter);
   color=color*rain.a+rain.rgb;
   ray.weight*=rain.a;
   open*=rain.a;
   if(spray>.001){
-    vec3 q=sprayPoint-vec3(swell.x,.19,swell.y)*cloudTime*windSpeed*.00049;
-    float fp=pixelAngle*distance(sprayPoint,ro);
-    vec3 axis=vec3(dot(q.xz,swell.xy)*.26,q.y,dot(q.xz,vec2(-swell.y,swell.x)));
-    float sheet=solidNoise(axis,.018,fp).b;
-    float fine=solidNoise(axis,.0033,fp/waterDetail).a;
-    float sprayNoise=solidNoise(axis,.0017,fp/waterDetail).b;
-    float droplets=smoothstep(.33,.64,sheet*.39+fine*.32+sprayNoise*.29);
-    float cover=cloudShadow(sprayPoint);
-    float forward=pow(sat(dot(rd,sunDir)),9.);
-    float density=smoothstep(.16,.88,spray);
-    float sunlit=smoothstep(.18,.95,sheet*.48+fine*.14+.51*forward);
-    vec3 lit=overcastSky(cover)*(1.77-.92*density)+sunColor*(.029+1.26*forward*sunlit)*(.47+.53*cover)*sunRise()*vec3(1.,.88,.7);
-    float glitter=smoothstep(.39,.75,sprayNoise*.68+fine*.32);
-    lit*=.82+.28*droplets+.14*glitter;
-    float opacity=sat(spray*(.74+.34*droplets));
-    color=mix(color,lit,opacity);
+${SPRAY_LIGHT}    color=mix(color,lit,opacity);
     ray.weight*=1.-opacity;
   }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
@@ -217,22 +193,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   return vec4(color,open*cloudSunSeen*mist.a);
 }
 
-/** Weight up to which a moving view does not follow a reflection, off a smooth surface and off a rough one, which shows no shapes. */
-const vec2 FAINT_REFLECTION=vec2(.035,.12);
-
-/**
- * Share of a reflection that deserves a ray. That ray costs as much as the camera's own, so a moving view gives a
- * faint reflection the light of the sky instead. A picture in full quality follows them all.
- */
-float reflectionTraced(Reflection ray){
-  if(quality>=3)return 1.;
-  float faint=mix(FAINT_REFLECTION.x,FAINT_REFLECTION.y,smoothstep(.06,.16,ray.cone));
-  return smoothstep(faint,2.*faint,max(ray.weight.r,max(ray.weight.g,ray.weight.b)));
-}
-
-/** What a faint reflection shows without a ray: the sky, and less of it the further the ray points down. */
-vec3 untracedReflection(vec3 direction){return overcastSky(1.)*smoothstep(-.25,.45,direction.y);}
-
+${REFLECTION_WEIGHTS}
 // One reflection bounce shares the camera's terrain, crown, sky and
 // atmosphere integrators. The direct solar lobe is integrated analytically.
 vec4 renderView(vec3 ro,vec3 rd,float jitter){
@@ -255,17 +216,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
     cone=ray.cone;
     weight=ray.weight;
     direction=ray.direction;
-    // A rough surface sees a cone of directions. Stratify its solid
-    // angle over the paused samples so sky gaps do not sparkle.
-    float phi=TAU*fract(voxelDither.y+.5);
-    float spread=cone*sqrt(-log(max(.001,.5+voxelDither.z)));
-    vec3 side=normalize(cross(direction,abs(direction.y)<.9?vec3(0,1,0):vec3(1,0,0)));
-    vec3 tangent=cross(direction,side);
-    direction=normalize(direction+spread*(cos(phi)*side+sin(phi)*tangent));
-    // The part of a near-horizontal lobe facing back into the water
-    // sees another facet. Fold it above the mean plane at the horizon.
-    if(ray.direction.y>=0.)direction.y=abs(direction.y);
-  }
+${REFLECTION_SPREAD}  }
 #ifdef VIEW_DISTANCE
   if(globeBlend>=1.)viewDistance=planetDistance(ro,rd);
 #endif
@@ -275,23 +226,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
 #endif
 #endif
 
-/**
- * A pixel's blue-noise threshold in [0,1): neighbours get unrelated values with no clumps, so the error of a
- * jittered read shows as fine grain instead of blotches. The 128 px table repeats, but each tile is mirrored,
- * transposed and shifted by its own hash, so no tile pattern shows. "shift" picks an independent copy for a
- * different decision at the same pixel.
- */
-float blueNoise(ivec2 pixel,ivec2 shift){
-  ivec2 p=pixel+shift;
-  vec3 r=hashCell(ivec3(p>>7,5),41u);
-  ivec2 q=p&127;
-  if(r.x>.5)q.x=127-q.x;
-  if(r.y>.5)q.y=127-q.y;
-  if(r.z>.5)q=q.yx;
-  q=(q+ivec2(fract(r.xy*7.13)*128.))&127;
-  return (texelFetch(blueNoiseTex,q,0).r*255.+.5)/256.;
-}
-
+${PIXEL_NOISE}
 uniform bool adaptive;
 #ifdef SAMPLE_STATS
 // Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
@@ -334,16 +269,7 @@ void main(){
   }
 #endif
 #endif
-  // Keep camera FOV consistent with cameraBasis, sun shafts, CropFrame, and wallpaper export at every altitude.
-  pixelAngle=2.*tanHalfFov/fullResolution.y;
-  vec2 uv=(2.*(tileOrigin+gl_FragCoord.xy+subpixel)-fullResolution)/fullResolution.y;
-  vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
-  float jitter=fract(blueNoise(pixel,ivec2(0))+sequence);
-  jitterGlobal=fract(jitter*7.31+.37);
-  vec3 noise=hashCell(ivec3(pixel,int(sequence*4096.)),29u);
-  voxelDither=fract(vec3(blueNoise(pixel,ivec2(91,17)),blueNoise(pixel,ivec2(29,103)),blueNoise(pixel,ivec2(61,47)))+blueSequence)-.5;
-  lightJitter=fract(noise.x*13.7+noise.y);
-  vec4 result=renderView(eye,rd,jitter);
+${PIXEL_RAY}  vec4 result=renderView(eye,rd,jitter);
   result.rgb=min(result.rgb,vec3(64.));
 #ifdef PANORAMA
   // How far (km) the light comes from, so that each eye can see it from its own place.

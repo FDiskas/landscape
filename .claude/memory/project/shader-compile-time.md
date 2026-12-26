@@ -2,7 +2,7 @@
 name: shader-compile-time
 description: Why the Trace shader compiles slowly on Windows (ANGLE/D3D inlining), how it is kept off the main thread, and how to measure it
 keywords: [compile, link, angle, d3d11, fxc, dxc, webgpu, inline, freeze, startup, first visit, trees, vegetation, performance, KHR_parallel_shader_compile, NaN]
-updated: 2026-12-23
+updated: 2026-12-26
 ---
 
 ### Rule / Fact
@@ -11,8 +11,8 @@ updated: 2026-12-23
 - Programs link in the background (`KHR_parallel_shader_compile` in `gl.ts`). `LandscapeRenderer.ready` must be true before drawing; the viewport waits for it, and a build error reaches the UI through `ViewportListener.onError`.
 - Programs and passes compile when first asked for. `startUpSteps` lists what a frame needs; a desktop takes all steps side by side, a phone or headset one after the other (`compilesAhead`), and paces the bakes by GPU fences (`paceMobile`).
 - A view from 28 km up needs only the planet (`#define PLANET_ONLY`, `TraceChoice`): a third of the camera shader's size, and 4 to 6 programs instead of 19. The ground's shader starts below 60 km.
-- With WebGPU on Windows (Chrome 159, RTX 4080 SUPER, clean profile) the camera shader takes about 55 s, all other passes under 5 s together, and a second visit about 0.2 s. WebGL from a clean profile was not done after 200 s. Every shader change makes each visitor wait again.
-- A desktop with WebGPU draws with a small shader until then: see [[draft-camera-shader]].
+- With WebGPU on Windows (Chrome 159, RTX 4080 SUPER, clean profile) the camera shader takes about 55 s, all other passes under 5 s together, and a second visit about 0.2 s. The single WebGL camera shader never finished on Direct3D (480 s), so WebGL draws with several there: see [[split-webgl-trace]]. Every shader change makes each visitor wait again.
+- A desktop draws with a small shader until then: see [[draft-camera-shader]].
 
 ### Why
 Measured by stubbing one call site at a time (fresh profile, `--disable-gpu-program-cache`):

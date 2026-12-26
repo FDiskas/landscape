@@ -1,3 +1,6 @@
+/** The picture that a pass draws. A pass that keeps other things per pixel declares its own outputs instead. */
+export const FRAGMENT_OUTPUT = "layout(location=0) out vec4 frag;\n";
+
 /** Inputs of the camera pass: textures, camera, sun, sky, weather and water uniforms. */
 export const UNIFORMS = /* glsl */ `
 uniform sampler2D heightTex, surfaceTex, shadowTex, valleyFloorTex, history, blueNoiseTex, earthDemTex;
@@ -70,5 +73,4 @@ uniform int cloudStackSize;
 uniform vec2 cloudShift;
 uniform float cloudTime, cloudEvolve;
 uniform int quality;
-layout(location=0) out vec4 frag;
-`;
+${FRAGMENT_OUTPUT}`;

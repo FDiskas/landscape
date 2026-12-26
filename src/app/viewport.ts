@@ -140,6 +140,8 @@ function normalizeWheelPixels(event: WheelEvent): number {
 const FENCE_POLL_MS = 2;
 /** Simple pictures drawn of a view that stands still: each adds other rays, and more of them no longer show. */
 const FRAMES_OF_RESTING_DRAFT = 24;
+/** The first samples of a view also make its waves, tree grid and cloud shadows. */
+const SAMPLES_WITH_BAKES = 2;
 const VR_WARM_UP_POLL_MS = 400;
 /** Asks for the sharpest stars there are: a stored VR picture is made once. */
 const VR_BAKE_STAR_EDGE_PX = 8192;
@@ -1516,11 +1518,12 @@ export class ViewportController {
 
       if (this.playing) this.clock += dt;
       const animating = this.playing && !moving;
+      const draft = this.isDrafting;
       const snapshot = this.quality.getSnapshot();
       const budget = snapshot.budget;
       const livePixels = moving ? budget.motionPixelBudget : budget.playPixelBudget;
       const isLive = moving || animating;
-      const pixelBudget = !isLive
+      const pixelBudget = !isLive && !draft
         ? budget.idlePixelBudget
         : this.deviceClass === "mobile"
           ? this.liveResolution.pixels(livePixels)
@@ -1531,7 +1534,8 @@ export class ViewportController {
       const height = Math.max(1, Math.round(this.canvas.height * scale));
       const quality = moving ? QUALITY.motion : budget.quality;
       const target = this.ensureTarget(width, height, moving, quality);
-      const total = isLive ? 1 : budget.previewSamples;
+      const stillSamples = draft ? FRAMES_OF_RESTING_DRAFT : budget.previewSamples;
+      const total = isLive ? 1 : stillSamples;
       const frame = this.currentFrame;
       if (this.playing) target.samples = 0;
 
@@ -1541,7 +1545,7 @@ export class ViewportController {
           this.rememberFrame(frame);
           this.gradeDirty = false;
         }
-        if (moving || this.playing || this.keys.size > 0 || this.drag !== null) {
+        if (draft || moving || this.playing || this.keys.size > 0 || this.drag !== null) {
           this.scheduleTick();
         }
         return;
@@ -1562,6 +1566,7 @@ export class ViewportController {
           waterDetail: budget.waterDetail,
           region,
           adaptive: true,
+          draft,
         });
         this.idleStripRow += stripHeight;
         if (this.idleStripRow >= target.height) {
@@ -1572,10 +1577,10 @@ export class ViewportController {
           this.present(target, frame, isLive ? "live" : "still");
           this.rememberFrame(frame);
           this.gradeDirty = false;
-          this.listener.onConverge(target.samples, total);
+          this.reportConvergence(target.samples, total);
           this.previewFence = this.renderer.createFence();
           this.previewFenceStart = now;
-          this.previewFenceIsSample = target.samples >= 3;
+          this.previewFenceIsSample = this.isTypicalSample(target);
         } else {
           this.previewFence = this.renderer.createFence();
           this.previewFenceStart = now;
@@ -1589,25 +1594,25 @@ export class ViewportController {
           waterDetail: moving ? 0.5 : budget.waterDetail,
           adaptive: !isLive,
           live: isLive,
+          draft,
         });
         this.liveTerrainStale = false;
         this.cachedSurfaceElevationKm = this.renderer.surfaceLevelForFrame(frame);
         this.present(target, frame, isLive ? "live" : "still");
         this.rememberFrame(frame);
         this.gradeDirty = false;
-        this.listener.onConverge(animating ? total : target.samples, total);
+        this.reportConvergence(animating ? total : target.samples, total);
         if (isLive) {
           this.pacer.track(this.afterLiveFrame(), (milliseconds) => this.liveResolution.record(milliseconds, livePixels));
         } else {
           this.previewFenceRows = 0;
           this.previewFence = this.renderer.createFence();
           this.previewFenceStart = now;
-          // Ignore samples 1..2 which include one-time wave, tree-grid, and cloud-shadow bakes.
-          this.previewFenceIsSample = target.samples >= 3;
+          this.previewFenceIsSample = this.isTypicalSample(target);
         }
       }
 
-      if (isLive || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
+      if (draft || isLive || this.playing || this.keys.size > 0 || this.drag !== null || target.samples < total || this.idleStripRow > 0) {
         this.scheduleTick();
       }
     } catch (problem) {
@@ -1630,6 +1635,17 @@ export class ViewportController {
       this.listener.onError(problem instanceof Error ? problem.message : String(problem), fatal);
     }
   };
+
+  /** A draft counts as one live frame: were it refined, the finished picture over the view would give way to it. */
+  private reportConvergence(samples: number, total: number): void {
+    if (this.isDrafting) this.listener.onConverge(1, 1);
+    else this.listener.onConverge(samples, total);
+  }
+
+  /** Whether the time of the last sample tells how fast this GPU is. A draft is faster, and the first samples include one-time bakes. */
+  private isTypicalSample(target: ImageTarget): boolean {
+    return !this.isDrafting && target.samples > SAMPLES_WITH_BAKES;
+  }
 
   /** Lets lightning strike. A still view then only repeats the lens pass, and rests between two strikes. */
   private followStorm(now: number): void {
@@ -1765,7 +1781,9 @@ export class ViewportController {
   }
 
   private ensureTarget(width: number, height: number, moving: boolean, quality: number): ImageTarget {
-    const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}|${quality}`;
+    // A picture in full detail must not build on a draft.
+    const detail = this.isDrafting ? "draft" : quality;
+    const key = `${this.traceVersion}|${this.cameraVersion}|${width}|${height}|${moving ? 1 : 0}|${detail}`;
     const sized = this.target && this.target.width === width && this.target.height === height;
     if (!sized) {
       if (this.target) this.renderer.disposeTarget(this.target);

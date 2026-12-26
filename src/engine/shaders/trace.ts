@@ -2,7 +2,7 @@ import type { CrownModel } from "../catalog";
 import type { TraceScope } from "../traceChoice";
 import { ACCUMULATION_CODEC, COMMON, CUBIC_SAMPLE } from "./common";
 import { EARTH_MAP } from "./earthMap";
-import { UNIFORMS } from "./trace/uniforms";
+import { FRAGMENT_OUTPUT, UNIFORMS } from "./trace/uniforms";
 import { LAND_CONSTANTS } from "./trace/landConstants";
 import { AIR_CONSTANTS } from "./trace/airConstants";
 import { FOG_CONSTANTS } from "./trace/fogConstants";
@@ -33,6 +33,7 @@ import { WAVES, WATER_GEOMETRY, BAKE_WAVES } from "./trace/waves";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
 import { FRAME } from "./trace/frame";
+import { splitFrame, type SplitPass } from "./trace/splitFrame";
 
 const SHARED = [
   COMMON, ACCUMULATION_CODEC, CUBIC_SAMPLE, UNIFORMS, LAND_CONSTANTS,
@@ -54,7 +55,7 @@ export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
  *
  * GLSL needs a name declared before its use, so the chunks stay in this order.
  */
-const TRACE = [
+const SCENE = [
   SHARED,
   LAND_COVER,
   FOREST,
@@ -75,14 +76,22 @@ const TRACE = [
   TERRAIN_SHADING,
   WATER,
   GLOBE,
-  FRAME,
 ].join("");
+const TRACE = SCENE + FRAME;
 
 /** The camera pass for a crown model and a kind of view. Each is its own program, so none pays for the others. */
 export function traceShader(crowns: CrownModel, scope: TraceScope = "everything"): string {
   if (scope === "planet") return `#define PLANET_ONLY\n${TRACE}`;
   if (scope === "draft") return `#define DRAFT\n${TRACE}`;
   return (crowns === "volume" ? "#define FOLIAGE_VOLUME\n" : "") + TRACE;
+}
+
+/**
+ * One of the passes that together draw what the camera pass draws. Direct3D compiles them side by side in about a
+ * minute; the single shader takes it longer than anybody waits. Solid crowns only.
+ */
+export function splitTraceShader(pass: SplitPass): string {
+  return SCENE.replace(FRAGMENT_OUTPUT, "") + splitFrame(pass);
 }
 
 /**
