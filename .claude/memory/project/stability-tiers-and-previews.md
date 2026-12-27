@@ -2,7 +2,7 @@
 name: stability-tiers-and-previews
 description: Incremental WebGL startup/bakes, Auto/Low/Medium/High quality governor, bounded-memory 2-pass tiled export, server-cached previews, and mobile fixed-sheet layout
 keywords: [stability, adreno, context-lost, quality-tier, auto, governor, incremental-bake, tiled-export, previews, server-cache, mobile-ui]
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 ### Rule / Fact
@@ -19,6 +19,7 @@ Synchronous constructor volume bakes, 600-pass synchronous erosion, unstripped w
 
 ### How to apply
 - `PREVIEW_RENDERER_VERSION` is the `version` of `package.json` (user decision, 2026-12-26). Raise it there and re-run `bun run previews` and `bun run vr-scenes` whenever shader appearance or preset defaults change. A version raised for any other reason makes every stored picture outdated too.
+- Raise the version **before** making the pictures. Pictures made again under the same version keep their addresses, and browsers keep the old ones for a year (`immutable`).
 - Never overload `.gallery-toggle` on non-gallery buttons; `.quality-toggle` is distinct.
 - macOS headless Chrome 159 (`--headless=new`) auto-exits with code 0 at ~30.3s even on `about:blank`; keep headless CDP verification phases under ~25s per Chrome instance or use a full browser session for multi-minute 5K exports.
 

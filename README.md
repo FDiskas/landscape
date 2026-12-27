@@ -73,7 +73,7 @@ Everything that needs a GPU or much memory is made on your computer (Windows, ma
 | `src/assets/vr/` | `bun run vr-scenes` | the same |
 | `src/assets/stars-8k/`, `src/assets/stars-16k/` | `bun run stars` | only after a change of `scripts/build-star-map.ts` |
 
-The renderer version is the `version` in `package.json`. Raise it when shaders, colours or lighting change. Each new version makes all previews, opening pictures and VR pictures outdated.
+The renderer version is the `version` in `package.json`. Raise it when shaders, colours or lighting change. Each new version makes all previews, opening pictures and VR pictures outdated. `bun run update` makes all of them again: it runs `previews`, then `vr-scenes`. Raise the version first, or browsers keep the old pictures. Do not leave out `run`: `bun update` updates the packages instead.
 
 File names stay the same. `pictures.json` in the first two folders records which view and renderer version each picture shows; the server does not serve an outdated one, and the browser draws the picture itself until you make it again.
 

@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import nx8k from "../assets/stars-8k/nx.jpg";
 import ny8k from "../assets/stars-8k/ny.jpg";
 import nz8k from "../assets/stars-8k/nz.jpg";
@@ -20,7 +21,8 @@ import type { DeviceClass } from "./capabilities";
 
 const RUNTIME_FACE_URLS = [px8k, nx8k, py8k, ny8k, pz8k, nz8k] as const;
 const RUNTIME_FACE_SIZE = 2048;
-const DETAIL_FACE_URLS = ["px", "nx", "py", "ny", "pz", "nz"].map((name) => `/assets/stars-16k/${name}.jpg`);
+/** The server lets browsers keep these files for a year, so a new version needs new addresses. */
+const DETAIL_FACE_URLS = ["px", "nx", "py", "ny", "pz", "nz"].map((name) => `/assets/stars-16k/${name}.jpg?v=${version}`);
 export const STAR_FACE_COUNT = RUNTIME_FACE_URLS.length;
 const MIN_DETAIL_MAX_TEXTURE_SIZE = 8192;
 const DETAIL_FACE_SIZE = 4096;
