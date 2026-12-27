@@ -1,25 +1,27 @@
 ---
 name: tree-structure-and-ecology
-description: How conifer, broadleaf and trunk geometry, shore and flank gates and the forest floor work in trace.ts after the Dec 2026 realism pass, and what failed
-keywords: [conifer, whorl, branches, sky holes, trunk flare, broadleaf limbs, shoreline, slope gate, forest floor, trees]
-source: user vegetation task Dec 2026 (realistic, not fake trees)
-updated: 2026-12-26
+description: How plants are built and placed - baked plant atlas, placement grids for trees, shrubs and tufts, shared stand rules, crowns of distant woods, forest density gates
+keywords: [trees, atlas, bakeTree, treeGrid, treeStand, farWoods, shrubs, tufts, grass, conifer, broadleaf, density, shoreline, slope gate, forest floor]
+source: user vegetation task Dec 2026 (real plants in every biome, dense forest photo)
+updated: 2026-12-27
 ---
 
 ### Rule / Fact
-- Placement is implicit: each sample hashes a 3x3 block of `TREE_CELL` cells (`treeHash`, `trunkPosition`), nothing is stored.
-- Conifer (`whorl`, `conifer`): a whorl is a star of 5 to 7 branches (`BRANCH_SHARPNESS`, `BRANCH_GAP`); branches leave level and bend down (`whorlCoordinate`); tiers thin toward the tips; `SKY_HOLE_LEVEL`/`SKY_HOLE_DEPTH` punch sky holes in thin tips; the leader is a spike and the trunk tapers (`CONIFER_TRUNK_TOP`). Volume spruce extinction is 15, because the thinner branches need it.
-- Broadleaf: fuller side (`BROADLEAF_LOPSIDE`), three limbs (`broadleafLimbs`), more underside holes.
-- Trunk flare: `TRUNK_FLARE_DEPTH` 2.5 m in `trunkBase`, so the ground meets the trunk where it narrows.
-- `forestCover`: `SHORE_DENSITY` .45 up to full at `SHORE_WOODS_KM`; flank stands start at the .78 to .84 upness gate and are sparse up to .90 (`FLANK_SPARSE`). `canRoot` keeps trunks out of water and off cliffs ([[coast-form-and-surf]]).
-- `forestFloor()` colours the floor under woods; grass blades are skipped there (`FLOOR_BLADE_LOSS`); `FLOOR_SHADE` .82 and a cooler sky tint pool the shade.
+- Shapes: `bakeTree.ts` bakes 14 plant models into one 3D SDF atlas (`TREE_TILE` in `treeAtlas.ts`: conifers, broadleaves, pine, cypress, snag, thicket, shrub, heath, grasses, herb). `samplePlant` makes each plant differ (turn, mirror, width, bent frame, world noise).
+- Places: `bakeTreeGrid.ts` fills one RGBA32F texture with three windows: trees (6 m cells), shrubs (2 m), tufts (1 m, each with satellites from `TUFT_OFFSPRING`). `plantField.ts` has one loop over them.
+- `treeStand.ts` (`standAt`, `treeOf`, `treeSeed`, `isThinned`) says which tree stands in a cell. The grid and `farWoods.ts` share it.
+- Distant woods: past the models `farCrown` finds cone and egg crowns of the same trees on the last cells of the ray, and hands them to `shadeVegetation`. It takes over exactly the trees that `isThinned` drops, so no line shows. The flat tint `woodsColour` is left only for pixels over `FAR_CROWN_RANGE`.
+- Density gates in `forestDensity`: slope .74 to .85 upness, shore `SHORE_DENSITY` .72, full at 20 m. Full cover closes the canopy (`standAt`).
+- Tufts past `TUFT_RANGE` become `STANDING_STRAW` in the ground colour. `dampCountry` is shared by sward and tufts.
 
 ### Why
-- The old plate-like whorl with round tufts read as solid cones. Star lobes, thin tips and holes gave sky and branch shape for +11 % frame time in a scene that is 79 % trees, 0 to 1 % elsewhere.
-- Rejected: sinking the trunk foot (scales crowns, left the wide bare column); full L-system (not tried, cost); fewer trees by a lower density ceiling (raises bound cost, see [[vegetation-model-and-costs]]).
+- The user rejects any visible line where models end. A tint cannot match the models from every angle; the same trees drawn more simply do.
+- User photo of dense forest: closed canopy down to the shore and over steep hills.
 
 ### How to apply
-- Backlit and volume views need a look after any change to branch thickness: thin branches turn ghostly in Volume unless extinction follows.
-- Test scenes: forest edge low camera (veg), broadleaf and shore grove (meadows seed 7, c.x .45 c.z -3.35 altitude .012 yaw .4832), fjord wall (seed 51147 camera -.8481, -8.9194, altitude .01, yaw -.7).
+- Change species, height or density rules only in `treeStand.ts` or `forestDensity`, never in one consumer.
+- `TUFT_LIMIT_KM` cannot exceed .158 with a 512-cell window (tested).
+- Low plants near the sea: use `groundHeight`, not `baseHeight`. The coast lifts the ground tens of metres over the heightfield.
+- Relief added to a sampled plant must stay below `TREE_SDF_RANGE`, or leaves appear in open air.
 
-Related: [[vegetation-model-and-costs]], [[volumetric-foliage-trial]]
+Related: [[vegetation-model-and-costs]], [[volumetric-foliage-trial]], [[coast-form-and-surf]]

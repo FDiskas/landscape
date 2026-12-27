@@ -35,7 +35,8 @@ float forestDensity(vec2 xz,float ground,float upness){
   float under=1.-smoothstep(treeLine-.14,treeLine,ground);
   above*=seaWindShelter(xz);
   if(above*under<=0.)return 0.;
-  float level=smoothstep(.78,.92,upness);
+  // Soil and trees hold on slopes of up to 40 degrees.
+  float level=smoothstep(.74,.85,upness);
   // Multi-scale rotated & warped woodland blocks with natural bays, peninsulas and internal glades.
   vec2 w=landWorldKm(xz);
   vec2 wr=mat2(.838,-.545,.545,.838)*w;
@@ -44,7 +45,7 @@ float forestDensity(vec2 xz,float ground,float upness){
   float glade=smoothstep(.64,.86,midW.b)*.20;
   float woodsField=macroW.g*.56+midW.r*.28+midW.g*.16-glade;
   float foothill=valleyForest*(1.-smoothstep(.26,.85,ground-waterLevel));
-  float threshold=.80-min(forest,1.45)*(.20+.18*foothill);
+  float threshold=.80-min(forest,1.45)*(.20+.30*foothill);
   // Coherent irregular woodland blocks with feathered ecotone edges and clearings (never dark strips or lone lollipops).
   float broad=smoothstep(threshold-.042,threshold+.084,woodsField)*level;
   // The flanks of a valley or fjord carry woods on slopes of 18 to 38 degrees, in stands a few hundred metres across,
@@ -63,7 +64,7 @@ float forestDensity(vec2 xz,float ground,float upness){
     broad=max(broad,corridor);
   }
   // Along the water's edge the soil is wet and the shore is exposed: the trees there stand wide apart.
-  float shore=mix(SHORE_DENSITY,1.,smoothstep(.012,SHORE_WOODS_KM,bank));
+  float shore=mix(SHORE_DENSITY,1.,smoothstep(.003,SHORE_WOODS_KM,bank));
   float riparian=level*sat(forest)*(1.-smoothstep(.008,.045,bank));
   float grove=smoothstep(.34,.61,midW.g*.64+midW.b*.36);
   if(isOcean>.5&&riparian>.01){
@@ -89,12 +90,19 @@ float broadleafShare(float ground){
 }
 
 float speciesOfTile(float tile){
-  if(tile==TREE_TILE_BROAD_A||tile==TREE_TILE_BROAD_B)return BROADLEAF;
+  if(tile==TREE_TILE_BROAD_A||tile==TREE_TILE_BROAD_B||tile==TREE_TILE_THICKET)return BROADLEAF;
   return tile==TREE_TILE_LARCH?LARCH:SPRUCE;
 }
 
-vec4 treeAt(ivec2 cell){
-  return texelFetch(treeGridTex,cell-ivec2(treeOrigin),0);
+/** One of the grids of single plants: its cells (km), where its window lies in the texture and in the land, and how much of it shows here. */
+struct PlantGrid{float cell;float size;vec2 corner;vec2 origin;float tallest;float shown;};
+const int PLANT_GRIDS=3;
+/** Trees (0), shrubs (1) or tufts of grass and herbs (2), as seen from this distance (km). */
+PlantGrid plantGrid(int kind,float fromEye){
+  if(kind==0)return PlantGrid(TREE_CELL,TREE_WINDOW,vec2(0),treeOrigin,TALLEST_TREE,canopyFade(fromEye));
+  vec2 centre=treeOrigin+TREE_WINDOW*.5;
+  if(kind==1)return PlantGrid(SHRUB_CELL,LOW_WINDOW,vec2(0,TREE_WINDOW),centre*SHRUBS_PER_TREE_CELL-LOW_WINDOW*.5,TALLEST_SHRUB,1.-smoothstep(SHRUB_RANGE*.7,SHRUB_RANGE,fromEye));
+  return PlantGrid(TUFT_CELL,LOW_WINDOW,vec2(LOW_WINDOW,TREE_WINDOW),centre*TUFTS_PER_TREE_CELL-LOW_WINDOW*.5,TALLEST_TUFT,1.-smoothstep(TUFT_RANGE*.25,TUFT_RANGE,fromEye));
 }
 
 bool clearedForCamera(vec3 foot,float height){
@@ -118,28 +126,32 @@ vec3 foliageColour(float species,float tone){
 }
 
 /**
- * Albedo of a modelled crown. The tree's own random (tone) sets its hue as well as its brightness, so no two
- * trees match, and larch turns gold tree by tree as greenery falls. Tips is the share of fresh growth at the
- * surface (0 deep among the branches, 1 on the outer tufts): lighter and yellower than the old, shaded needles.
+ * Albedo of a modelled crown. "tone" holds the kind and the shade of the plant (plantTone), so species differ in hue and
+ * no two trees match; larch and broadleaves turn tree by tree as greenery falls. Tips is the share of fresh growth at
+ * the surface (0 deep among the branches, 1 on the outer tufts): lighter and yellower than the old, shaded needles.
  */
 vec3 crownColour(float species,float tone,float tips){
-  float hue=smoothstep(.1,.9,tone);
+  float kind=floor(tone*3.),shade=fract(tone*3.);
   float autumn=1.-smoothstep(.38,.88,greenery);
   vec3 old,fresh;
   if(species==LARCH){
-    float turned=sat(autumn*(.75+.6*hue));
-    old=mix(vec3(.042,.062,.026),vec3(.17,.108,.028),turned);
-    fresh=mix(vec3(.080,.104,.034),vec3(.26,.182,.040),turned);
+    float turned=sat(autumn*(.75+.6*shade));
+    old=mix(vec3(.036,.054,.024),vec3(.15,.092,.024),turned);
+    fresh=mix(vec3(.082,.112,.040),vec3(.28,.185,.040),turned);
   }else if(species==BROADLEAF){
-    old=mix(vec3(.035,.056,.031),vec3(.057,.075,.026),hue);
-    fresh=mix(vec3(.083,.116,.049),vec3(.143,.157,.046),hue);
-    float turned=smoothstep(.2,.87,autumn+.36*(hue-.5));
-    old=mix(old,vec3(.14,.062,.015),turned);
-    fresh=mix(fresh,vec3(.32,.188,.027),turned);
+    // Oak, then birch, then willow and hawthorn.
+    old=kind<.5?vec3(.026,.042,.018):kind<1.5?vec3(.040,.058,.020):vec3(.038,.047,.029);
+    fresh=kind<.5?vec3(.068,.094,.034):kind<1.5?vec3(.108,.134,.044):vec3(.094,.108,.062);
+    float turned=smoothstep(.2,.87,autumn+.36*(shade-.5));
+    old=mix(old,kind<.5?vec3(.095,.042,.014):vec3(.13,.070,.014),turned);
+    fresh=mix(fresh,kind<.5?vec3(.22,.098,.026):vec3(.33,.205,.030),turned);
   }else{
-    old=mix(vec3(.024,.037,.026),vec3(.035,.047,.027),hue);
-    fresh=mix(vec3(.051,.078,.045),vec3(.100,.119,.047),hue);
+    // Spruce is blue-green, pine paler and greyer, cypress deep green.
+    old=kind<.5?vec3(.016,.028,.021):kind<1.5?vec3(.028,.038,.022):vec3(.017,.027,.013);
+    fresh=kind<.5?vec3(.044,.070,.046):kind<1.5?vec3(.082,.100,.050):vec3(.052,.073,.028);
   }
-  return mix(old,fresh,tips)*(.73+.54*tone);
+  // The odd tree is thin and yellowed, or holds a dark, dense crown.
+  vec3 health=mix(vec3(.84,.93,1.04),vec3(1.20,1.06,.84),shade);
+  return mix(old,fresh,tips*tips*.4+tips*.6)*health*(.78+.40*fract(shade*7.3));
 }
 `;

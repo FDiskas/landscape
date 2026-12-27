@@ -14,11 +14,19 @@ import {
 
 export const TREE_CELL_KM = 0.006;
 export const TREE_GRID_SIZE = 1024;
+/** Shrubs and tufts of grass have finer cells and smaller windows. Both lie above the trees in the same texture, side by side. */
+export const SHRUBS_PER_TREE_CELL = 3;
+export const TUFTS_PER_TREE_CELL = 6;
+export const LOW_PLANT_GRID_SIZE = 512;
+export const PLANT_GRID_ROWS = TREE_GRID_SIZE + LOW_PLANT_GRID_SIZE;
+/** Farthest (km) that single shrubs and tufts are drawn. */
+export const SHRUB_LIMIT_KM = 0.4;
+export const TUFT_LIMIT_KM = 0.15;
 export const CANOPY_LIMIT_KM = 2.32;
 export const TALLEST_TREE_KM = 0.03;
 // The fractional part of the tile index stores tree height divided by this scale.
 export const TREE_HEIGHT_SCALE_KM = 0.032;
-const RECENTER_CELLS = 32;
+export const RECENTER_CELLS = 32;
 export const TREE_STRIP_ROWS = 256;
 
 /** Snap in world cells so moving the window never changes a tree's seed or position. */
@@ -29,19 +37,20 @@ export function treeGridOrigin(x: number, z: number): readonly [number, number] 
 
 /** The land-cover lattice depends on the view's world origin. Sun, wind and grading leave placement intact. */
 export function treeGridKey(scene: ResolvedScene, origin: readonly number[], environment: UniformValues): string {
-  const { forest, treeLine, aridity, valleyForest, duneStrength, glacier } = scene.shading;
+  const { forest, greenery, flowers, treeLine, snowLine, aridity, valleyForest, duneStrength, glacier } = scene.shading;
   return [
     scene.terrainKey, origin, environment.cloudOriginFrac, scene.waterLevel,
-    forest, treeLine, aridity, valleyForest, duneStrength, glacier,
+    forest, greenery, flowers, treeLine, snowLine, aridity, valleyForest, duneStrength, glacier,
   ].join("|");
 }
 
-/** Whether the frame can show single trees, so it needs the tree window. */
+/** Whether the frame can show single plants, so it needs their window. */
 export function showsTrees(frame: Frame, hasLandAboveWater: boolean): boolean {
-  return Boolean(frame.scene.shading.forest) && hasLandAboveWater && showsPatch(frame);
+  const { forest, greenery } = frame.scene.shading;
+  return Boolean(forest || greenery) && hasLandAboveWater && showsPatch(frame);
 }
 
-/** Lazily allocates the RGBA32F tree window only when land with forest is visible, keeping ocean and orbital scenes lean. */
+/** Lazily allocates the RGBA32F tree window only when land with plants is visible, keeping ocean and orbital scenes lean. */
 export class TreeGrid {
   private readonly placeholder: WebGLTexture;
   private target: RenderTexture | null = null;
@@ -68,7 +77,7 @@ export class TreeGrid {
     const key = treeGridKey(scene, treeOrigin, environment);
     if (key !== this.previousKey) {
       this.program.use({ ...environment, ...uniforms, surfaceTex: UNIT.surface });
-      drawInStrips(gl, target.framebuffer, TREE_GRID_SIZE, TREE_STRIP_ROWS);
+      drawInStrips(gl, target.framebuffer, { width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS }, TREE_STRIP_ROWS);
       // A filtered height of zero excludes the entire neighbourhood.
       bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, target.texture);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -91,7 +100,7 @@ export class TreeGrid {
 
   private ensureFull(): RenderTexture {
     if (this.target) return this.target;
-    const texture = createTexture2D(this.gl, { internalFormat: this.gl.RGBA32F, width: TREE_GRID_SIZE, height: TREE_GRID_SIZE, mipmaps: true });
+    const texture = createTexture2D(this.gl, { internalFormat: this.gl.RGBA32F, width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS, mipmaps: true });
     try {
       this.target = { texture, framebuffer: createFramebuffer(this.gl, texture) };
       this.previousKey = "";

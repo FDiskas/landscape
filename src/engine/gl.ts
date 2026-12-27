@@ -332,12 +332,18 @@ export function drawStripSlice(
 }
 
 /** Draws the bound program over a square target in horizontal strips, so no single draw stalls the GPU. */
-export function drawInStrips(gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer, size: number, stripRows = BAKE_STRIP_ROWS): void {
+export function drawInStrips(
+  gl: WebGL2RenderingContext,
+  framebuffer: WebGLFramebuffer,
+  size: number | { readonly width: number; readonly height: number },
+  stripRows = BAKE_STRIP_ROWS,
+): void {
+  const { width, height } = typeof size === "number" ? { width: size, height: size } : size;
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  gl.viewport(0, 0, size, size);
+  gl.viewport(0, 0, width, height);
   gl.enable(gl.SCISSOR_TEST);
-  for (let y = 0; y < size; y += stripRows) {
-    gl.scissor(0, y, size, Math.min(stripRows, size - y));
+  for (let y = 0; y < height; y += stripRows) {
+    gl.scissor(0, y, width, Math.min(stripRows, height - y));
     drawFullscreenTriangle(gl);
     gl.flush();
   }

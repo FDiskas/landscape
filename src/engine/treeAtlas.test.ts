@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   BROADLEAF_BOX_RADIUS,
-  BROADLEAF_REACH,
   CONIFER_BOX_RADIUS,
   TREE_ATLAS_TILES,
   TREE_SDF_RANGE,
@@ -35,7 +34,7 @@ describe("treeAtlas SDF packing", () => {
   });
 
   test("round-trips RGBA8 quantized distances within half a quantization step", () => {
-    const samples = [-0.15, -0.08, -0.02, -0.005, 0, 0.005, 0.02, 0.08, 0.15];
+    const samples = [-TREE_SDF_RANGE, -0.08, -0.02, -0.005, 0, 0.005, 0.02, 0.08, TREE_SDF_RANGE];
     for (const sdf of samples) {
       const decoded = decodeTreeSdf(quantizeUnorm8(encodeTreeSdf(sdf)));
       expect(Math.abs(decoded - sdf)).toBeLessThanOrEqual(MAX_QUANTIZATION_ERROR_NORM + 1e-9);
@@ -69,26 +68,29 @@ describe("treeAtlas UV tile clamping", () => {
 });
 
 describe("treeAtlas dimensions and conservative bounds", () => {
-  test("sizes desktop atlas at 384x96x64 (9 MiB)", () => {
-    const dims = treeAtlasDimensions("desktop");
-    expect(dims.width).toBe(384);
-    expect(dims.height).toBe(96);
-    expect(dims.depth).toBe(64);
-    expect(dims.bytes).toBe(9 * 1024 * 1024);
+  test("keeps every atlas within the 2048 texels that WebGPU guarantees for a volume", () => {
+    for (const deviceClass of ["desktop", "mobile"] as const) {
+      const { width, height, depth } = treeAtlasDimensions(deviceClass);
+      expect(Math.max(width, height, depth)).toBeLessThanOrEqual(2048);
+    }
+  });
+
+  test("keeps the desktop atlas under 64 MiB", () => {
+    expect(treeAtlasDimensions("desktop").bytes).toBeLessThan(64 * 1024 * 1024);
   });
 
   test("sizes mobile atlas smaller than desktop to protect VRAM", () => {
-    const desktop = treeAtlasDimensions("desktop");
-    const mobile = treeAtlasDimensions("mobile");
-    expect(mobile.width).toBe(288);
-    expect(mobile.bytes).toBeLessThan(desktop.bytes * 0.5);
+    expect(treeAtlasDimensions("mobile").bytes).toBeLessThan(treeAtlasDimensions("desktop").bytes * 0.2);
   });
 
   test("keeps canonical box strictly within plantBounds limits", () => {
     expect(TREE_Y_MAX).toBeLessThan(PLANT_BOUNDS_TOP_MARGIN);
     expect(TREE_Y_SPAN).toBeCloseTo(TREE_Y_MAX - TREE_Y_MIN, 12);
-    expect(BROADLEAF_BOX_RADIUS).toBeLessThan(BROADLEAF_REACH);
     expect(CONIFER_BOX_RADIUS).toBeLessThan(BROADLEAF_BOX_RADIUS);
-    expect<number>(TREE_TILE.snag).toBe(TREE_ATLAS_TILES - 1);
+  });
+
+  test("numbers the tiles from zero without a gap", () => {
+    const tiles = Object.values(TREE_TILE).sort((a, b) => a - b);
+    expect(tiles).toEqual(Array.from({ length: TREE_ATLAS_TILES }, (_, tile) => tile) as typeof tiles);
   });
 });

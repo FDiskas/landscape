@@ -4,7 +4,7 @@ import { CLOUD_SHADOW_STRIP_ROWS, needsCloudShadow } from "../cloudShadowMap";
 import { showsPatch, type Frame, type Region } from "../frame";
 import type { UniformValues } from "../gl";
 import { seenRegion, type PlanView } from "../planView";
-import { showsTrees, TREE_GRID_SIZE, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
+import { PLANT_GRID_ROWS, showsTrees, TREE_GRID_SIZE, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
 import { WAVE_CASCADES, WAVE_STRIP_ROWS, waveGrid, waveMarginKm, WaveSchedule, type WaveGrid } from "../wavePatch";
 import type { BakePasses } from "./bakePasses";
 import { horizontalStrips, wholeOf, type FullscreenPass, type PassInputs } from "./fullscreenPass";
@@ -95,7 +95,7 @@ export class GpuWavePatch {
   }
 }
 
-/** The window of single trees around the camera. */
+/** The windows of single trees, shrubs and tufts around the camera. */
 export class GpuTreeGrid {
   private readonly placeholder: GpuTexture;
   private window: GpuTexture | null = null;
@@ -106,7 +106,7 @@ export class GpuTreeGrid {
     private readonly pass: FullscreenPass,
     private readonly copier: ImageCopier,
   ) {
-    this.placeholder = this.createWindow(1);
+    this.placeholder = this.createWindow(1, 1);
   }
 
   prepare(frame: Frame, environment: PatchEnvironment, hasLandAboveWater: boolean): PassInputs {
@@ -117,14 +117,14 @@ export class GpuTreeGrid {
       if (!showsPatch(frame) || !hasLandAboveWater) this.release();
       return { uniforms, textures: { treeGridTex: this.placeholder } };
     }
-    const window = (this.window ??= this.createWindow(TREE_GRID_SIZE));
+    const window = (this.window ??= this.createWindow(TREE_GRID_SIZE, PLANT_GRID_ROWS));
     const key = treeGridKey(scene, treeOrigin, environment.uniforms);
     if (key !== this.drawnKey) {
       drawStrips(this.gpu, {
         pass: this.pass,
         inputs: { uniforms: { ...environment.uniforms, ...uniforms }, textures: environment.textures },
         view: window.levelView(0),
-        area: wholeOf(TREE_GRID_SIZE),
+        area: { x: 0, y: 0, width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS },
         stripRows: TREE_STRIP_ROWS,
       });
       // A filtered height of zero excludes the entire neighbourhood.
@@ -145,8 +145,8 @@ export class GpuTreeGrid {
     this.placeholder.destroy();
   }
 
-  private createWindow(size: number): GpuTexture {
-    return new GpuTexture(this.gpu, { label: "Tree window", format: "rgba32float", width: size, height: size, mipmaps: true });
+  private createWindow(width: number, height: number): GpuTexture {
+    return new GpuTexture(this.gpu, { label: "Tree window", format: "rgba32float", width, height, mipmaps: true });
   }
 }
 

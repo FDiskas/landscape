@@ -170,7 +170,9 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
 #endif
       continue;
     }
-    if(gap<(wet?.000012+.00002*t:.00022*t+.00003)){
+    // Blades and twigs are thinner than the reach that is close enough for soil. Struck from there, they would swell to clubs.
+    bool strikesPlant=plantSurface(gaps)<t*pixelAngle*.22+.000001;
+    if(strikesPlant||(wet?gap:gaps.soil)<(wet?.000012+.00002*t:.00022*t+.00003)){
       lo=previous;hi=t;struckWater=wet;
       // A bracket already one pixel wide needs only two more halvings on a plant.
       bool narrow=hi-lo<.00008+2.*t*pixelAngle;
@@ -236,7 +238,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     float horizonStep=amongPlantModels(t)?smoothstep(.55,.95,float(i)/float(maxSteps))*max(0.,gaps.soil-.005)*.26:0.;
 #ifndef FOLIAGE_VOLUME
     float plantStep=gaps.plant.x*(isPlantSurface(gaps.plant)?.78:.9);
-    float near=max(plantStep,.00004+t*pixelAngle);
+    float near=max(plantStep,(isPlantSurface(gaps.plant)?.000006:.00004)+t*pixelAngle*.8);
     t+=max(horizonStep,min(max(gaps.soil*soilRate,stride),near));
 #else
     PlantSample near=gaps.plants;

@@ -79,4 +79,10 @@ Gullies gulliesAt(vec2 xz,vec3 ground,float rise,float fp,int octaves,vec3 whole
   }
   return g;
 }
+
+/** Relief (km) of outcrops and gullies over the filtered ground: what a ray meets, and what plants are rooted in. */
+float reliefUnderPlants(vec3 p,float ground,float water,vec3 normal,float t){
+  float fp=t*pixelAngle;
+  return outcropRelief(p.xz,ground,normal.y,t)+gulliesAt(p.xz,normal,ground-water,fp,3,gulliesLeft(p,normal.y,fp)).height;
+}
 `;

@@ -2,6 +2,7 @@ import { COMMON } from "./common";
 import {
   BROADLEAF_BOX_RADIUS,
   CONIFER_BOX_RADIUS,
+  CYPRESS_LEE_SHIFT,
   TREE_SDF_RANGE,
   TREE_TILE,
   TREE_Y_MIN,
@@ -9,19 +10,15 @@ import {
 } from "../treeAtlas";
 
 /**
- * Startup 3D bake shader for the 6 canonical tree archetypes tiled along X:
- *   0 = Spruce A (full drooping subalpine Norway spruce with lateral fronds)
- *   1 = Spruce B (narrower craggy alpine spruce, higher crown base)
- *   2 = Larch (airy upward-curving feathery whorls, visible inner trunk)
- *   3 = Broadleaf A (irregular oak/beech crown, forked limbs, organic bough masses)
- *   4 = Broadleaf B (taller birch/maple crown, airier multi-tier leafy masses with sky pockets)
- *   5 = Snag (weathered dead spruce trunk with jagged broken stubs)
+ * Startup 3D bake of the canonical plants of `TREE_TILE`, tiled along X. Each is grown from its parts: whorls of bent
+ * branches for the conifers, limbs that fork into twigs with a leaf cluster each for the other trees and the shrubs,
+ * arching blades and stems for grasses and herbs.
  *
  * Output channels (RGBA8, LINEAR, CLAMP_TO_EDGE, no mipmaps):
  *   R = foliage SDF encoded around 0.5 (range +/- TREE_SDF_RANGE * height)
- *   G = wood SDF encoded around 0.5 (trunk + flared root + limbs + stubs)
- *   B = pre-baked internal crown AO (0 = sunlit outer tips, 1 = deep shaded interior/underside)
- *   A = fine foliage density / tip-freshness mask (0 = sky gaps, 1 = dense needle/leaf sprays)
+ *   G = wood SDF encoded around 0.5 (trunk, roots, limbs, stubs); on grasses and herbs the seed or flower heads
+ *   B = how much of the sky the plant itself hides (0 = open tips, 1 = deep inside or below)
+ *   A = tip freshness (0 = old leaves near the wood, 1 = outer sprays)
  */
 export const BAKE_TREE_VOLUME = /* glsl */ `
 ${COMMON}
@@ -30,246 +27,345 @@ uniform vec3 tileSize;
 uniform int tileCount;
 out vec4 frag;
 
-const float SDF_RANGE = ${TREE_SDF_RANGE};
-const float Y_MIN = ${TREE_Y_MIN};
-const float Y_SPAN = ${TREE_Y_SPAN};
-const float CONIFER_BOX_R = ${CONIFER_BOX_RADIUS};
-const float BROADLEAF_BOX_R = ${BROADLEAF_BOX_RADIUS};
+const float SDF_RANGE=${TREE_SDF_RANGE};
+const float Y_MIN=${TREE_Y_MIN};
+const float Y_SPAN=${TREE_Y_SPAN};
+const float CONIFER_BOX_R=${CONIFER_BOX_RADIUS};
+const float BROADLEAF_BOX_R=${BROADLEAF_BOX_RADIUS};
+const float LEE_SHIFT=${CYPRESS_LEE_SHIFT};
+const float GOLDEN_ANGLE=2.39996;
 
-float encodeSdf(float d){
-  return sat(.5+d/(2.*SDF_RANGE));
-}
+/** Distance to the leaves (x), to wood or flower heads (y), share of the sky hidden (z), freshness of the leaves (w). */
+vec4 nothing(){return vec4(1.,1.,0.,.5);}
+
+float encodeSdf(float d){return sat(.5+d/(2.*SDF_RANGE));}
 
 float smin(float a,float b,float k){
   float h=sat(.5+.5*(b-a)/k);
   return mix(b,a,h)-k*h*(1.-h);
 }
 
-/** Tapered capsule SDF from a (radius r0) to b (radius r1). */
+/** Tapered capsule from a (radius r0) to b (radius r1). */
 float sdTaperedCapsule(vec3 p,vec3 a,vec3 b,float r0,float r1){
   vec3 pa=p-a,ba=b-a;
   float h=sat(dot(pa,ba)/max(dot(ba,ba),1e-6));
   return length(pa-ba*h)-mix(r0,r1,h);
 }
 
-/** Smooth 3D value noise for organic bough/cluster sculpting during startup bake. */
 float bakeValueNoise(vec3 p,uint salt){
   vec3 i=floor(p);
   vec3 f=p-i;
   vec3 u=f*f*(3.-2.*f);
   ivec3 c=ivec3(i)+ivec3(4096);
-  float n000=hashCell(c+ivec3(0,0,0),salt).x;
-  float n100=hashCell(c+ivec3(1,0,0),salt).x;
-  float n010=hashCell(c+ivec3(0,1,0),salt).x;
-  float n110=hashCell(c+ivec3(1,1,0),salt).x;
-  float n001=hashCell(c+ivec3(0,0,1),salt).x;
-  float n101=hashCell(c+ivec3(1,0,1),salt).x;
-  float n011=hashCell(c+ivec3(0,1,1),salt).x;
-  float n111=hashCell(c+ivec3(1,1,1),salt).x;
-  return mix(
-    mix(mix(n000,n100,u.x),mix(n010,n110,u.x),u.y),
-    mix(mix(n001,n101,u.x),mix(n011,n111,u.x),u.y),
-    u.z
-  );
+  float total=0.;
+  for(int k=0;k<8;k++){
+    ivec3 o=ivec3(k&1,k>>1&1,k>>2&1);
+    vec3 w=mix(1.-u,u,vec3(o));
+    total+=hashCell(c+o,salt).x*w.x*w.y*w.z;
+  }
+  return total;
 }
 
 float bakeFbm(vec3 p,uint salt){
-  return bakeValueNoise(p,salt)*.56
-    +bakeValueNoise(p*2.07+vec3(7.3,3.1,11.7),salt+17u)*.29
-    +bakeValueNoise(p*4.19+vec3(13.1,19.7,5.3),salt+31u)*.15;
+  float total=0.,weight=.56;
+  for(int i=0;i<3;i++){
+    total+=bakeValueNoise(p,salt+uint(i)*17u)*weight;
+    p=p*2.07+vec3(7.3,3.1,11.7);
+    weight*=.52;
+  }
+  return total;
 }
 
-/** Root-flared canonical trunk radius (normalized to height = 1.0); clamps y at 0. */
-float canonicalTrunkRadius(float y,float baseRadius){
+/** Trunk radius with roots that spread in a few buttresses. */
+float trunkRadius(vec3 q,float base,float top){
+  float y=max(q.y,0.);
+  float buttress=1.+.34*sin(atan(q.z,q.x)*5.+1.3)+.2*sin(atan(q.z,q.x)*3.+.4);
+  float flare=1.+(.95+.6*buttress)*exp(-y*30.);
+  return base*flare*pow(sat(1.-y/top),.62);
+}
+
+/** How far the trunk strays from plumb. */
+vec2 trunkSpine(float y,float phase,float amp){
   float yc=max(y,0.);
-  float flare=1.+.82*exp(-(yc*21.+2.5)*1.1);
-  return baseRadius*flare;
+  return vec2(sin(yc*5.2+phase)-sin(phase),cos(yc*4.1+phase*1.7)-cos(phase*1.7))*amp;
 }
 
-/** Subtle organic trunk spine offset in XZ. */
-vec2 trunkSpine(float y,float seedPhase,float amp){
-  float yc=max(y,0.);
-  return vec2(sin(yc*3.2+seedPhase),cos(yc*2.6+seedPhase*1.7))*amp*yc;
+// ---------------------------------------------------------------- conifers
+struct ConiferHabit{float crownBase;float reach;int tiers;float rise;float droop;float spray;float hang;float gaps;uint salt;};
+
+ConiferHabit coniferHabit(int tile){
+  if(tile==${TREE_TILE.spruceB})return ConiferHabit(.27,.17,17,.05,.45,.026,.030,.34,113u);
+  if(tile==${TREE_TILE.larch})return ConiferHabit(.20,.225,15,.24,.30,.024,.017,.22,157u);
+  return ConiferHabit(.07,.235,18,.04,.62,.032,.040,.14,79u);
 }
 
-struct ConiferSpec{
-  float crownBase;
-  float reach;
-  float spacing;
-  float droop;
-  float thickness;
-  uint salt;
-};
-
-ConiferSpec coniferSpec(int tile){
-  if(tile==${TREE_TILE.spruceB})return ConiferSpec(.34,.244,.065,.09,.015,113u);
-  if(tile==${TREE_TILE.larch})return ConiferSpec(.24,.22,.059,-.13,.013,157u);
-  return ConiferSpec(.13,.242,.051,.35,.017,79u);
-}
-
-/** A branch and its paired lateral sprays, in the frame of the nearest spoke of this whorl.
- * The woody rib and the foliage follow the same bent axis, even at broken tips. */
-vec3 coniferTier(vec3 q,float along,float tier,ConiferSpec spec){
-  float attach=spec.crownBase+(tier+.5)*spec.spacing;
-  if(tier<0.||attach>.97)return vec3(1.,0.,1.);
-  vec3 whorl=hashCell(ivec3(int(tier)+32,4,7),spec.salt);
-  float count=5.+floor(whorl.z*3.);
-  float sector=(atan(q.z,q.x)/TAU+.5)*count+whorl.x;
-  float spoke=floor(sector+.5);
-  vec3 branch=hashCell(ivec3(int(tier)+32,int(mod(spoke,count)),13),spec.salt+29u);
-  float angle=(sector-spoke)*TAU/count;
-  float radius=length(q.xz);
-  float x=radius*cos(angle);
-  float side=radius*abs(sin(angle));
-  float skirt=sat((.99-attach)/(1.-spec.crownBase));
-  float reach=spec.reach*pow(skirt,.74)*(.84+.23*whorl.y)*(.57+.57*branch.x);
-  float u=sat(x/reach);
-  float lift=.012*u*u+(branch.y-.5)*.032*u;
-  float y=(along-tier-.5)*spec.spacing-lift;
-  float wood=max(length(vec2(side,y))-mix(.0068,.003,u),x-reach*.94);
-
-  // The secondary shoots diverge in pairs. Each hangs below its parent and curls at the tip.
-  float fan=.5+.5*cos((x-.86*side)*232.+branch.z*TAU);
-  float spread=(.008+.036*skirt)*(.44+.56*sin(PI*u))*(.44+.68*fan);
-  float depth=spec.thickness*(.56+.58*fan)*(1.-.49*u);
-  float dy=y+side*(.42+.4*branch.z);
-  float leaf=max(abs(dy)-depth,max(side-spread,x-reach));
-  leaf=max(leaf,reach*(.07+.22*branch.z)-x);
-  float density=sat((.85-.44*u)*(.68+.55*fan));
-  return vec3(leaf,density,wood);
-}
-
-vec3 evalConifer(vec3 p,int tile){
-  ConiferSpec spec=coniferSpec(tile);
-  float seed=float(tile)+.73;
-  vec2 spine=trunkSpine(p.y,seed,.009);
+/**
+ * A conifer: whorls of branches that leave the trunk level, sag under their load and lift at the tip. Lengths differ
+ * from branch to branch and some are gone, so the outline is ragged and the sky shows between the tiers.
+ */
+vec4 evalConifer(vec3 p,int tile){
+  ConiferHabit h=coniferHabit(tile);
+  vec2 spine=trunkSpine(p.y,float(tile)+.73,.006);
   vec3 q=vec3(p.x-spine.x,p.y,p.z-spine.y);
   float radial=length(q.xz);
-  float bend=radial*(.38+.62*sat(radial/spec.reach));
-  float along=(q.y+spec.droop*bend-spec.crownBase)/spec.spacing;
-  along+=.17*sin(q.y*16.+seed*5.)+.09*sin(q.y*37.+seed*9.);
-  float tier=floor(along);
-  vec3 nearest=coniferTier(q,along,tier,spec);
-  vec3 other=coniferTier(q,along,tier+(fract(along)<.5?-1.:1.),spec);
-  vec2 needles=nearest.x<other.x?nearest.xy:other.xy;
-  float clump=bakeFbm(q*31.+vec3(seed*4.),spec.salt+61u);
-  float distanceToSprays=needles.x+(.494-clump)*.054;
-  float leader=length(vec2(radial,max(0.,q.y-.975)))-.007-.009*sat((.97-q.y)*8.);
-  float crown=min(distanceToSprays,max(leader,.81-q.y));
-  crown=max(crown,radial-(CONIFER_BOX_R-.022));
-  float trunk=canonicalTrunkRadius(q.y,.012)*pow(sat(1.-q.y/.98),.65);
-  float wood=max(radial-trunk,max(q.y-.98,Y_MIN-q.y));
-  return vec3(crown,sat(needles.y+clump*.45-.15),min(wood,min(nearest.z,other.z)));
-}
-
-/** Forked leaders with separate clusters at the ends of secondary branches. */
-vec3 evalBroadleaf(vec3 p,int tile){
-  bool birch=tile==${TREE_TILE.broadleafB};
-  float seed=birch?5.31:1.67;
-  uint salt=birch?227u:193u;
-  vec2 spine=trunkSpine(p.y,seed,.022);
-  vec3 q=vec3(p.x-spine.x,p.y,p.z-spine.y);
-  float trunk=canonicalTrunkRadius(q.y,birch?.017:.020)*(1.-.46*sat(q.y/.75));
-  float wood=max(length(q.xz)-trunk,max(q.y-.62,Y_MIN-q.y));
-  float foliage=1.;
-  float spread=birch?.86:1.;
-  for(int i=0;i<9;i++){
-    float u=float(i)/8.;
-    vec3 arm=hashCell(ivec3(i+10,tile+1,3),salt);
-    float angle=float(i)*2.39996+seed+(arm.x-.5)*.78;
-    float reach=(.16+.075*arm.y)*spread*(1.-.53*u*u);
-    float rise=.34+(birch?.44:.365)*u+arm.z*.075;
-    vec3 root=vec3(0.,.21+.37*u,0.);
-    vec3 fork=vec3(cos(angle)*reach,rise,sin(angle)*reach);
-    wood=smin(wood,sdTaperedCapsule(q,root,fork,.015,.008),.006);
-    for(int j=0;j<3;j++){
-      vec3 twig=hashCell(ivec3(i,j+1,tile+5),salt+41u);
-      float azimuth=angle+(float(j)-1.)*(.92+twig.y*.87);
-      float extension=(.044+.064*twig.x)*spread;
-      vec3 tip=fork+vec3(cos(azimuth)*extension,.027+.07*twig.z,sin(azimuth)*extension);
-      wood=min(wood,sdTaperedCapsule(q,fork,tip,.01,.006));
-      float size=mix(.076,.124,twig.y);
-      vec3 rel=q-tip;
-      rel.xz/=spread;
-      rel.y*=birch?.99:1.22;
-      foliage=smin(foliage,(length(rel)-size)*.76,.013);
+  vec4 plant=nothing();
+  plant.y=max(radial-trunkRadius(q,.0135,1.02),max(q.y-1.,Y_MIN-q.y));
+  float spacing=(1.-h.crownBase)/float(h.tiers);
+  float around=atan(q.z,q.x);
+  // A drooping branch reaches the height of tiers below its own.
+  int home=int(floor((q.y-h.crownBase)/spacing));
+  float hidden=0.;
+  for(int k=-2;k<=4;k++){
+    int tier=home+k;
+    if(tier<0||tier>=h.tiers)continue;
+    float up=(float(tier)+.5)/float(h.tiers);
+    vec3 whorl=hashCell(ivec3(tier+32,4,7),h.salt);
+    int count=5+int(whorl.z*2.99);
+    for(int b=0;b<count;b++){
+      vec3 r=hashCell(ivec3(tier+32,b,13),h.salt+29u);
+      vec3 s=hashCell(ivec3(tier+32,b,17),h.salt+41u);
+      if(s.x<h.gaps*(1.-.7*up))continue;
+      float reach=h.reach*pow(1.-up,.80)*(.52+.62*r.x)+.012;
+      float angle=(float(b)+whorl.x+(r.y-.5)*.75)*TAU/float(count);
+      float attach=h.crownBase+(1.-h.crownBase)*(up+(s.y-.5)*.9/float(h.tiers));
+      vec2 dir=vec2(cos(angle),sin(angle));
+      float along=dot(q.xz,dir);
+      float side=dot(q.xz,vec2(-dir.y,dir.x));
+      side+=sin(along/reach*3.+r.z*TAU)*.012;
+      float u=sat(along/reach);
+      float axis=attach+reach*(h.rise*u-h.droop*u*u+h.droop*.52*u*u*u*u)*(1.05-.8*up);
+      vec3 at=vec3(along-clamp(along,0.,reach),q.y-axis,side);
+      plant.y=min(plant.y,length(at)-mix(.0056,.0018,u)*(1.2-.6*up));
+      // Side shoots stand off in a flat fan, and hang the more the older the branch is.
+      float comb=.5+.5*sin(along*(128.+38.*r.z)+sign(side)*1.4+s.z*TAU);
+      float wide=h.spray*(1.25-.65*up)*pow(sin(PI*pow(mix(.13,1.,u),.72)),.65)*(.62+.62*comb);
+      float bare=reach*(.10+.22*s.z)*(1.-up);
+      float hang=h.hang*(.55+.75*r.y)*(1.-.5*up)*(1.-.45*u);
+      float fallen=q.y-(axis-abs(side)*.45-hang*.42);
+      float thick=hang*(.58+.38*comb)+.004;
+      float leaf=max(max(abs(side)-wide,abs(fallen)-thick*sqrt(sat(1.-abs(side)/max(wide,.001))+.05)),max(along-reach,bare-along));
+      if(leaf<plant.x){plant.x=leaf;plant.w=sat(.15+.75*u+.2*comb);}
+      hidden+=smoothstep(.055,-.01,length(vec2(max(abs(side)-wide,0.),max(along-reach,0.))))*smoothstep(.0,.03,axis-q.y);
     }
   }
-  float clusters=bakeFbm(q*12.+seed,salt+53u);
-  float tips=bakeValueNoise(q*36.+seed,salt+89u);
-  foliage+=(.49-clusters)*.122+(.5-tips)*.039;
-  foliage=max(foliage,length(p.xz)-(BROADLEAF_BOX_R-.037));
-  foliage=max(foliage,p.y-1.015);
-  return vec3(foliage,sat(.34+clusters*.47+tips*.18),wood);
+  float leader=length(vec2(radial,max(0.,q.y-.985)))-.004-.012*sat((.985-q.y)*9.);
+  plant.x=min(plant.x,max(leader,.90-q.y));
+  plant.x+=(.47-bakeFbm(q*38.+float(tile)*4.,h.salt+61u))*.026;
+  plant.x=max(plant.x,max(abs(p.x),abs(p.z))-(CONIFER_BOX_R-.008));
+  float envelope=h.reach*pow(sat(1.-(q.y-h.crownBase)/(1.-h.crownBase)),.80)+.02;
+  float inside=1.-smoothstep(.25,.95,radial/envelope);
+  plant.z=sat(1.-exp(-hidden*.42)+.0+.42*inside*(1.-smoothstep(.75,1.,q.y)));
+  return plant;
 }
 
-/** Evaluates weathered dead snag (tile 5): bent tapered trunk + jagged broken stubs, no foliage. */
-vec3 evalSnag(vec3 p){
-  vec2 spine=trunkSpine(p.y,3.14,.020);
-  vec3 q=vec3(p.x-spine.x,p.y,p.z-spine.y);
-  float topH=.82;
-  float rTrunk=canonicalTrunkRadius(q.y,.0145)*(1.-.62*sat(max(q.y,0.)/topH));
-  float topCut=topH+.025*sin(atan(q.z,q.x)*3.+1.2);
-  float wood=max(length(q.xz)-rTrunk,max(q.y-topCut,Y_MIN-q.y));
+// ---------------------------------------------------------------- trees and shrubs with limbs
+/**
+ * How a plant grows its limbs. Pairs are for the lowest and the highest limb. "stem" is the radius of the trunk, or 0
+ * for a plant that branches from the ground. "elbow" sags a limb before it rises. "wind" (0..1) turns limbs downwind.
+ */
+struct LimbHabit{
+  float stem;float stemTop;vec2 root;vec2 reach;vec2 rise;float elbow;float limb;int limbs;
+  float twig;float twigRise;float cluster;float flatness;float ragged;float hollow;float wind;float lean;uint salt;
+};
 
-  for(int k=0;k<12;k++){
-    vec3 rk=hashCell(ivec3(k+50,5,19),311u);
-    float y0=mix(.16,.74,float(k)/11.+(rk.x-.5)*.06);
-    float ang=rk.y*TAU+float(k)*2.399;
-    float reach=mix(.035,.125,rk.z)*(1.-.55*sat(y0/topH));
-    float slope=mix(-.035,.018,rk.x);
-    vec3 a=vec3(0.,y0,0.);
-    vec3 b=vec3(cos(ang)*reach,y0+slope,sin(ang)*reach);
-    float r0=mix(.006,.009,rk.z)*(1.-.4*y0);
-    wood=min(wood,sdTaperedCapsule(q,a,b,r0,r0*.32));
+LimbHabit limbHabit(int tile){
+  if(tile==${TREE_TILE.broadleafB})return LimbHabit(.0165,.93,vec2(.24,.84),vec2(.25,.09),vec2(.17,.12),.02,.0085,15,.095,-.12,.062,1.05,.060,.05,0.,.018,227u);
+  if(tile==${TREE_TILE.pine})return LimbHabit(.021,.90,vec2(.44,.86),vec2(.27,.13),vec2(.07,.10),.05,.0105,13,.095,.32,.066,.56,.052,.07,.12,.03,269u);
+  if(tile==${TREE_TILE.cypress})return LimbHabit(.034,.62,vec2(.17,.55),vec2(.47,.40),vec2(.26,.40),.10,.0165,14,.115,.18,.074,.42,.046,.05,.85,.10,307u);
+  if(tile==${TREE_TILE.thicket})return LimbHabit(0.,0.,vec2(.0,.02),vec2(.34,.12),vec2(.26,.84),-.03,.013,13,.12,.25,.080,.86,.070,.12,.10,0.,353u);
+  if(tile==${TREE_TILE.shrub})return LimbHabit(0.,0.,vec2(.0,.02),vec2(.40,.12),vec2(.10,.80),-.05,.013,16,.13,.35,.083,.80,.066,.14,.10,0.,401u);
+  if(tile==${TREE_TILE.heath})return LimbHabit(0.,0.,vec2(.0,.02),vec2(.36,.08),vec2(.24,.88),-.02,.0105,17,.10,.95,.044,1.75,.050,.03,.05,0.,439u);
+  return LimbHabit(.030,.72,vec2(.20,.60),vec2(.33,.13),vec2(.20,.32),.05,.0155,14,.115,.22,.084,.78,.066,.10,.06,.03,193u);
+}
+
+vec3 bentLimb(vec3 a,vec3 elbow,vec3 b,float t){return mix(mix(a,elbow,t),mix(elbow,b,t),t);}
+
+const int TWIGS=6;
+
+vec4 evalLimbed(vec3 p,int tile){
+  LimbHabit h=limbHabit(tile);
+  float phase=float(h.salt)*.37;
+  vec4 plant=nothing();
+  vec2 spine=trunkSpine(p.y,phase,h.lean)+vec2(h.wind*h.lean*1.9*p.y,0.);
+  if(h.stem>0.){
+    vec3 q=vec3(p.x-spine.x,p.y,p.z-spine.y);
+    plant.y=max(length(q.xz)-trunkRadius(q,h.stem,h.stemTop*1.25),max(q.y-h.stemTop,Y_MIN-q.y));
   }
-  return vec3(SDF_RANGE,0.,wood);
+  float hidden=0.,nearest=1.;
+  for(int i=0;i<h.limbs;i++){
+    float u=(float(i)+.5)/float(h.limbs);
+    vec3 r=hashCell(ivec3(i+10,1,3),h.salt);
+    vec3 s=hashCell(ivec3(i+10,2,5),h.salt);
+    float azimuth=float(i)*GOLDEN_ANGLE+phase+(r.x-.5)*1.2;
+    vec2 dir=normalize(vec2(cos(azimuth),sin(azimuth))+vec2(h.wind*.95,.0001));
+    float reach=mix(h.reach.x,h.reach.y,pow(u,1.3))*(.58+.62*r.z)*(1.+h.wind*(.62*dir.x-.22));
+    float rise=mix(h.rise.x,h.rise.y,u)*(.72+.52*s.x);
+    float y0=mix(h.root.x,h.root.y,u)+(h.stem>0.?(r.y-.5)*.06:0.);
+    vec2 foot=trunkSpine(y0,phase,h.lean)+vec2(h.wind*h.lean*1.9*y0,0.);
+    if(h.stem<=0.)foot=dir*.10*r.y;
+    vec3 a=vec3(foot.x,y0,foot.y);
+    vec3 b=a+vec3(dir.x*reach,rise,dir.y*reach);
+    vec3 elbow=mix(a,b,.5)+vec3(-dir.y,0.,dir.x)*reach*.42*(s.y-.5)-vec3(0.,h.elbow*(.5+s.z),0.);
+    float size=length(b-a);
+    if(length(p-mix(a,b,.6))-(.62*size+h.twig*1.4+h.cluster*2.)>SDF_RANGE)continue;
+    vec3 from=a;
+    for(int k=1;k<=4;k++){
+      float t=float(k)/4.;
+      vec3 to=bentLimb(a,elbow,b,t);
+      plant.y=smin(plant.y,sdTaperedCapsule(p,from,to,h.limb*(1.12-.82*(t-.25)),h.limb*(1.12-.82*t)),.006);
+      from=to;
+    }
+    for(int j=0;j<TWIGS;j++){
+      vec3 q=hashCell(ivec3(i,j+1,9),h.salt+41u);
+      vec3 w=hashCell(ivec3(i,j+1,11),h.salt+53u);
+      float t=1.-float(j)*(h.stem>0.?.125:.155)-.06*q.x;
+      vec3 at=bentLimb(a,elbow,b,t);
+      float turn=j==0?(q.x-.5)*.5:(j%2==0?1.:-1.)*(.55+.85*q.x);
+      vec2 out2=vec2(cos(turn)*dir.x-sin(turn)*dir.y,sin(turn)*dir.x+cos(turn)*dir.y);
+      float extent=h.twig*(.45+.85*q.y);
+      vec3 tip=at+vec3(out2.x,h.twigRise+(q.z-.42)*.9,out2.y)*extent;
+      plant.y=min(plant.y,sdTaperedCapsule(p,at,tip,h.limb*.42,h.limb*.16));
+      // One leaf cluster at the tip. Its size varies a lot, and some twigs are bare.
+      float radius=h.cluster*(.42+.86*w.x)*(w.y<.10?.3:1.);
+      vec3 rel=p-tip-vec3(0.,radius*h.flatness*.25,0.);
+      rel.y/=h.flatness*(.8+.45*w.z);
+      float leaf=(length(rel)-radius)*min(h.flatness,1.);
+      plant.x=smin(plant.x,leaf,.008);
+      nearest=min(nearest,length(rel)/radius);
+      vec3 toward=tip-p;
+      float away=length(toward)+radius*.7;
+      hidden+=radius*radius/(away*away)*sat(.42+.9*toward.y/away);
+    }
+  }
+  float seed=float(tile)*3.1;
+  float sprays=bakeFbm(p*17.+seed,h.salt+53u);
+  float shoots=bakeValueNoise(p*46.+seed,h.salt+89u);
+  plant.x+=(.50-sprays)*h.ragged*1.7+(.5-shoots)*.030;
+  // Leaves grow where the light is, so the limbs show inside the crown.
+  float core=1.-smoothstep(.0,.17,length(p.xz-spine));
+  plant.x+=core*(1.-smoothstep(.45,.80,p.y))*h.hollow;
+  float shift=tile==${TREE_TILE.cypress}?LEE_SHIFT:0.;
+  plant.x=max(plant.x,max(max(abs(p.x-shift),abs(p.z))-(BROADLEAF_BOX_R-.012),p.y-1.045));
+  plant.z=sat(1.-exp(-max(hidden-.16,0.)*1.05));
+  plant.w=sat(.18+.62*smoothstep(.35,1.,nearest)+.5*(shoots-.4));
+  return plant;
 }
 
-vec3 evalArchetype(vec3 p,int tile){
+/** A dead conifer: a bent, silver trunk with the broken stubs of its branches. */
+vec4 evalSnag(vec3 p){
+  vec2 spine=trunkSpine(p.y,3.14,.016);
+  vec3 q=vec3(p.x-spine.x,p.y,p.z-spine.y);
+  float broken=.86+.03*sin(atan(q.z,q.x)*3.+1.2);
+  vec4 plant=nothing();
+  plant.y=max(length(q.xz)-trunkRadius(q,.0155,1.15),max(q.y-broken,Y_MIN-q.y));
+  for(int k=0;k<26;k++){
+    vec3 r=hashCell(ivec3(k+50,5,19),311u);
+    vec3 s=hashCell(ivec3(k+50,6,19),311u);
+    float y0=mix(.14,.80,(float(k)+r.x)/26.);
+    float angle=float(k)*GOLDEN_ANGLE+r.y*1.4;
+    float reach=mix(.02,.15,r.z*r.z)*(1.15-.8*y0);
+    vec2 dir=vec2(cos(angle),sin(angle));
+    vec3 a=vec3(0.,y0,0.);
+    vec3 b=a+vec3(dir.x*reach,-reach*(.1+.5*s.x),dir.y*reach);
+    vec3 c=b+vec3(dir.x-dir.y*(s.y-.5),.35*(s.z-.3),dir.y+dir.x*(s.y-.5))*reach*.55;
+    plant.y=min(plant.y,min(sdTaperedCapsule(q,a,b,.0062,.004),sdTaperedCapsule(q,b,c,.004,.0018)));
+  }
+  return plant;
+}
+
+// ---------------------------------------------------------------- grasses and herbs
+/** A tuft of blades that rise from one root and arch outward; seeding ones carry stiff culms with a plume. */
+vec4 evalGrass(vec3 p,bool seeding){
+  uint salt=seeding?547u:503u;
+  vec4 plant=nothing();
+  int blades=seeding?84:96;
+  int culms=seeding?17:0;
+  for(int i=0;i<blades;i++){
+    vec3 r=hashCell(ivec3(i,3,1),salt);
+    vec3 s=hashCell(ivec3(i,5,2),salt);
+    bool culm=i<culms;
+    float angle=float(i)*GOLDEN_ANGLE+r.x;
+    vec2 dir=vec2(cos(angle),sin(angle));
+    float height=culm?.74+.20*r.y:(seeding?.20+.34*r.y:.34+.58*r.y*r.y);
+    float reach=culm?.05+.17*r.z:.10+.33*r.z;
+    vec3 a=vec3(dir.x,0.,dir.y)*.13*sqrt(s.x)-vec3(0.,.03,0.);
+    vec3 top=a+vec3(dir.x*reach*.42,height,dir.y*reach*.42);
+    // Blades nod over at the tip; culms stay nearly straight.
+    vec3 tip=a+vec3(dir.x*reach,height*(culm?1.05:mix(.98,.55,s.y)),dir.y*reach);
+    float wide=culm?.0046:.0072;
+    vec3 from=a;
+    for(int k=1;k<=3;k++){
+      float t=float(k)/3.;
+      vec3 to=bentLimb(a,top,tip,t);
+      plant.x=min(plant.x,sdTaperedCapsule(p,from,to,wide*(1.30-.80*t),wide*(1.03-.80*t)));
+      from=to;
+    }
+    if(culm){
+      vec3 plume=tip+normalize(tip-top+vec3(0.,.02,0.))*.10;
+      float bristle=.5+.5*sin((p.y+p.x*.7)*210.+s.z*TAU);
+      plant.y=min(plant.y,sdTaperedCapsule(p,tip-vec3(0.,.02,0.),plume,.0115,.004)+.004*bristle);
+    }
+  }
+  float middle=1.-smoothstep(.03,.26,length(p.xz));
+  plant.z=sat((1.-smoothstep(.0,.42,p.y))*.75+.35*middle*(1.-smoothstep(.2,.7,p.y)));
+  plant.w=smoothstep(.05,.7,p.y);
+  return plant;
+}
+
+/** A leafy perennial: stems from one root, leaves up the stems, a flat flower head on most of them. */
+vec4 evalHerb(vec3 p){
+  const uint salt=587u;
+  vec4 plant=nothing();
+  for(int i=0;i<15;i++){
+    vec3 r=hashCell(ivec3(i,3,1),salt);
+    vec3 s=hashCell(ivec3(i,5,2),salt);
+    float angle=float(i)*GOLDEN_ANGLE+r.x;
+    vec2 dir=vec2(cos(angle),sin(angle));
+    float height=.42+.50*r.y,reach=.08+.29*sqrt((float(i)+.5)/15.)*(.6+.6*r.z);
+    vec3 a=vec3(dir.x,0.,dir.y)*.03-vec3(0.,.03,0.);
+    vec3 bend=a+vec3(dir.x*reach*.65,height*.5,dir.y*reach*.65);
+    vec3 tip=a+vec3(dir.x*reach,height,dir.y*reach);
+    plant.x=min(plant.x,min(sdTaperedCapsule(p,a,bend,.010,.008),sdTaperedCapsule(p,bend,tip,.008,.006)));
+    for(int j=0;j<7;j++){
+      vec3 q=hashCell(ivec3(i,j,7),salt+3u);
+      float t=.10+.125*float(j)+.05*q.x;
+      vec3 at=bentLimb(a,bend,tip,t);
+      float turn=angle+float(j)*2.2+q.y;
+      float extent=(.150-.095*t)*(.7+.6*q.z);
+      vec3 end=at+vec3(cos(turn),.38-.5*q.x,sin(turn))*extent;
+      vec3 rel=p-mix(at,end,.55);
+      vec3 axis=normalize(end-at);
+      float forward=dot(rel,axis);
+      float flat2=length(rel-axis*forward);
+      plant.x=min(plant.x,(length(vec2(forward/extent*.017/.55,flat2))-.017)*.6);
+    }
+    if(s.x<.78){
+      vec3 rel=p-tip;
+      float bumps=.004*sin(rel.x*330.+s.y*9.)*sin(rel.z*330.+s.z*9.);
+      plant.y=min(plant.y,(length(rel*vec3(1.,2.3,1.))-.030-.020*s.y+bumps)*.5);
+    }
+  }
+  plant.z=sat((1.-smoothstep(.05,.62,p.y))*.85);
+  plant.w=smoothstep(.15,.8,p.y);
+  return plant;
+}
+
+vec4 evalPlant(vec3 p,int tile){
   if(tile==${TREE_TILE.snag})return evalSnag(p);
-  if(tile==${TREE_TILE.broadleafA}||tile==${TREE_TILE.broadleafB})return evalBroadleaf(p,tile);
-  return evalConifer(p,tile);
+  if(tile<=${TREE_TILE.larch})return evalConifer(p,tile);
+  if(tile==${TREE_TILE.herb})return evalHerb(p);
+  if(tile==${TREE_TILE.tussock}||tile==${TREE_TILE.seedingGrass})return evalGrass(p,tile==${TREE_TILE.seedingGrass});
+  return evalLimbed(p,tile);
 }
 
 void main(){
   int tile=clamp(int(floor(gl_FragCoord.x/tileSize.x)),0,tileCount-1);
-  vec3 uvw=vec3(
-    fract(gl_FragCoord.x/tileSize.x),
-    gl_FragCoord.y/tileSize.y,
-    (layer+.5)/tileSize.z
-  );
-  bool isBroad=(tile==${TREE_TILE.broadleafA}||tile==${TREE_TILE.broadleafB});
-  float boxR=isBroad?BROADLEAF_BOX_R:CONIFER_BOX_R;
+  vec3 uvw=vec3(fract(gl_FragCoord.x/tileSize.x),gl_FragCoord.y/tileSize.y,(layer+.5)/tileSize.z);
+  bool slim=tile<=${TREE_TILE.larch}||tile==${TREE_TILE.snag};
+  float boxR=slim?CONIFER_BOX_R:BROADLEAF_BOX_R;
   vec3 p=vec3((uvw.x*2.-1.)*boxR,Y_MIN+uvw.y*Y_SPAN,(uvw.z*2.-1.)*boxR);
-
-  vec3 res=evalArchetype(p,tile);
-  float foliageSdf=res.x;
-  float densityMask=res.y;
-  float woodSdf=res.z;
-
-  // Multi-direction pre-baked internal crown AO (0 = exposed sunlit tip/top, 1 = deep shadowed interior/underside).
-  float crownAo=0.;
-  if(tile!=${TREE_TILE.snag}&&min(foliageSdf,woodSdf)<.10){
-    vec3 dirs[5]=vec3[5](
-      vec3(0.,1.,0.),
-      normalize(vec3(.65,.65,.35)),
-      normalize(vec3(-.65,.65,.35)),
-      normalize(vec3(.35,.65,-.65)),
-      normalize(vec3(-.35,.65,-.65))
-    );
-    float occ=0.;
-    for(int d=0;d<5;d++){
-      float s1=evalArchetype(p+dirs[d]*.045,tile).x;
-      float s2=evalArchetype(p+dirs[d]*.115,tile).x;
-      occ+=(1.-smoothstep(-.018,.034,s1))*.58+(1.-smoothstep(-.032,.05,s2))*.42;
-    }
-    occ/=5.;
-    float radialCore=1.-sat(length(p.xz)/(boxR*.78));
-    float underShadow=isBroad?(1.-smoothstep(.30,.72,p.y))*.35:0.;
-    crownAo=sat(occ*.78+radialCore*.24*(1.-smoothstep(.68,.95,p.y))+underShadow);
-  }
-
-  frag=vec4(encodeSdf(foliageSdf),encodeSdf(woodSdf),crownAo,densityMask);
+  if(tile==${TREE_TILE.cypress})p.x+=LEE_SHIFT;
+  vec4 plant=evalPlant(p,tile);
+  frag=vec4(encodeSdf(plant.x),encodeSdf(plant.y),plant.z,plant.w);
 }
 `;

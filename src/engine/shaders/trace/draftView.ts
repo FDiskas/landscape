@@ -31,6 +31,7 @@ vec3 draftGroundAlbedo(vec2 xz,vec3 n,float t){
 
 vec3 draftPlantAlbedo(vec4 hit){
   if(isWoodMaterial(hit.y))return DRAFT_BARK;
+  if(hit.y>=MAT_GRASS)return swardColour(.5,0.,hit.w);
   float species=hit.y==MAT_LARCH?LARCH:hit.y==MAT_LEAVES?BROADLEAF:SPRUCE;
   return crownColour(species,hit.w,.6*(1.-hit.z));
 }

@@ -1,8 +1,19 @@
-import { CANOPY_LIMIT_KM, TALLEST_TREE_KM, TREE_CELL_KM, TREE_HEIGHT_SCALE_KM } from "../../treeGrid";
+import {
+  CANOPY_LIMIT_KM,
+  LOW_PLANT_GRID_SIZE,
+  SHRUB_LIMIT_KM,
+  SHRUBS_PER_TREE_CELL,
+  TALLEST_TREE_KM,
+  TREE_CELL_KM,
+  TREE_GRID_SIZE,
+  TREE_HEIGHT_SCALE_KM,
+  TUFT_LIMIT_KM,
+  TUFTS_PER_TREE_CELL,
+} from "../../treeGrid";
 import {
   BROADLEAF_BOX_RADIUS,
-  BROADLEAF_REACH,
   CONIFER_BOX_RADIUS,
+  CYPRESS_LEE_SHIFT,
   TREE_ATLAS_TILES,
   TREE_SDF_RANGE,
   TREE_TILE,
@@ -44,8 +55,6 @@ const float GROVE_KM=.21, TREELINE_STUNT=.55;
 // gust's wavelength along the wind (rad per km).
 const vec2 WIND_DIRECTION=vec2(.915,.407);
 const float WIND_SWAY=.014, GUST_RAD_PER_KM=12.;
-// A 3×3 neighbourhood covers one cell of reach in every direction.
-const float MAX_TREE_RADIUS=TREE_CELL*.98;
 // Share of spruce that stand dead and silver, as after bark beetle.
 const float SNAG_SHARE=.03;
 // Baked 3D tree archetype atlas layout (shared with treeAtlas.ts and bakeTree.ts).
@@ -55,27 +64,40 @@ const float TREE_Y_MIN_F=${TREE_Y_MIN};
 const float TREE_Y_SPAN_F=${TREE_Y_SPAN};
 const float CONIFER_BOX_R_F=${CONIFER_BOX_RADIUS};
 const float BROADLEAF_BOX_R_F=${BROADLEAF_BOX_RADIUS};
-const float BROADLEAF_REACH=${BROADLEAF_REACH};
+const float LEE_SHIFT=${CYPRESS_LEE_SHIFT};
 const float TREE_TILE_SPRUCE_A=${TREE_TILE.spruceA}.;
 const float TREE_TILE_SPRUCE_B=${TREE_TILE.spruceB}.;
 const float TREE_TILE_LARCH=${TREE_TILE.larch}.;
 const float TREE_TILE_BROAD_A=${TREE_TILE.broadleafA}.;
 const float TREE_TILE_BROAD_B=${TREE_TILE.broadleafB}.;
 const float TREE_TILE_SNAG=${TREE_TILE.snag}.;
+const float TREE_TILE_PINE=${TREE_TILE.pine}.;
+const float TREE_TILE_CYPRESS=${TREE_TILE.cypress}.;
+const float TREE_TILE_THICKET=${TREE_TILE.thicket}.;
+const float TREE_TILE_SHRUB=${TREE_TILE.shrub}.;
+const float TREE_TILE_HEATH=${TREE_TILE.heath}.;
+const float TREE_TILE_TUSSOCK=${TREE_TILE.tussock}.;
+const float TREE_TILE_SEEDING=${TREE_TILE.seedingGrass}.;
+const float TREE_TILE_HERB=${TREE_TILE.herb}.;
 // Share of the woods' density that stands at the water's edge, and the height (km) above the water by which it is full.
-const float SHORE_DENSITY=.45, SHORE_WOODS_KM=.045;
+const float SHORE_DENSITY=.72, SHORE_WOODS_KM=.020;
 // How much sparser (stand threshold) a wooded flank is on its steepest ground.
 const float FLANK_SPARSE=.12;
-// Shrubs: at most one per cell (km); modelled within SHRUB_RANGE, a tint of the ground beyond.
-const float SHRUB_CELL=.0045, SHRUB_SIZE=.0016, SHRUB_RANGE=.2;
-// A shrub reaches this many times its size sideways (lobes and lumps) and SHRUB_REACH (km) up.
-const float SHRUB_SPAN=2.4, SHRUB_REACH=.0035;
-/** Size (km) of a shrub from its random: many small bushes and a few big ones. */
-float shrubSize(float r){return SHRUB_SIZE*(.35+1.1*r*r);}
-const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6., MAT_BARK_BROAD=7.;
+// Trees, shrubs and tufts of grass stand in grids of their own, at most one plant per cell. The windows of the low plants
+// lie above the trees in the same texture, side by side, and have the same centre.
+const float TREE_WINDOW=${TREE_GRID_SIZE}.,LOW_WINDOW=${LOW_PLANT_GRID_SIZE}.;
+const float SHRUBS_PER_TREE_CELL=${SHRUBS_PER_TREE_CELL}.,TUFTS_PER_TREE_CELL=${TUFTS_PER_TREE_CELL}.;
+const float SHRUB_CELL=TREE_CELL/SHRUBS_PER_TREE_CELL,TUFT_CELL=TREE_CELL/TUFTS_PER_TREE_CELL;
+// Tufts per cell of their grid: one that is placed there, and smaller ones round it.
+const int TUFT_OFFSPRING=5;
+// Beyond these distances (km) shrubs and tufts are a tint of the ground.
+const float SHRUB_RANGE=${SHRUB_LIMIT_KM},TUFT_RANGE=${TUFT_LIMIT_KM};
+// No shrub and no tuft stands higher (km) than these.
+const float TALLEST_SHRUB=.0027,TALLEST_TUFT=.00115;
+const float MAT_NEEDLES=1., MAT_LEAVES=2., MAT_LARCH=3., MAT_BARK=4., MAT_DEADWOOD=5., MAT_SHRUB=6., MAT_BARK_BROAD=7., MAT_GRASS=8., MAT_HEAD=9.;
 bool isWoodMaterial(float m){return m==MAT_BARK||m==MAT_BARK_BROAD||m==MAT_DEADWOOD;}
 #ifndef FOLIAGE_VOLUME
-const int MODEL_SHADOW_STEPS=28;
+const int MODEL_SHADOW_STEPS=40;
 #else
 const int MODEL_SHADOW_STEPS=24;
 #endif
@@ -96,9 +118,6 @@ const float FOLIAGE_HIDDEN=.04;
 // Optical depth toward the sun past which a point gets no sun through the foliage.
 const float FOLIAGE_OPAQUE=10.;
 #endif
-const float FLOWER_TILE_KM=.045;
-// Share of the grass blades that is lost to the shade of woods at full cover.
-const float FLOOR_BLADE_LOSS=.85;
 // Share of the sky's light that reaches the floor of dense woods.
 const float FLOOR_SHADE=.82;
 // Micro relief and boulders fade out beyond this distance (km).
@@ -106,11 +125,8 @@ const float MICRO_FAR=.45;
 const float BOULDER_CELL=.007;
 /** Slope of the bank (rise over run) that the shore bands are scaled to. */
 const float SHORE_BANK=.12;
-// Grass blades resolve inside GRASS_NEAR (km); the blade layer is marched in GRASS_STEPS slices.
-const float GRASS_NEAR=.12, BLADE_TILE_KM=.0011;
-const int GRASS_STEPS=12;
 // Thickness of one rock bed (km).
 const float STRATA_KM=.011;
 const int BED_MIP=1;
-const vec3 FLOWER_GOLD=vec3(.52,.40,.07), FLOWER_CLOVER=vec3(.34,.21,.24), FLOWER_WHITE=vec3(.58,.57,.50), FLOWER_BLUE=vec3(.16,.24,.42);
+const vec3 FLOWER_GOLD=vec3(.52,.40,.07), FLOWER_CLOVER=vec3(.34,.21,.24), FLOWER_WHITE=vec3(.58,.57,.50), FLOWER_BLUE=vec3(.16,.24,.42), FLOWER_POPPY=vec3(.50,.150,.030);
 `;

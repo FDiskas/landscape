@@ -1,9 +1,6 @@
 import type { DeviceClass } from "./capabilities";
 
-/** Number of canonical tree archetypes tiled along the X axis of `treeTex`. */
-export const TREE_ATLAS_TILES = 6;
-
-/** Tile indices inside `treeTex` (must match `bakeTree.ts` and `plantModels.ts`). */
+/** Tile indices inside `treeTex` (must match `bakeTree.ts` and `plantModels.ts`). Those from `shrub` on stand below the trees. */
 export const TREE_TILE = {
   spruceA: 0,
   spruceB: 1,
@@ -11,20 +8,32 @@ export const TREE_TILE = {
   broadleafA: 3,
   broadleafB: 4,
   snag: 5,
+  pine: 6,
+  cypress: 7,
+  thicket: 8,
+  shrub: 9,
+  heath: 10,
+  tussock: 11,
+  seedingGrass: 12,
+  herb: 13,
 } as const;
 
-/** Symmetric SDF range in units of tree height (`[-TREE_SDF_RANGE, +TREE_SDF_RANGE]` maps to `[0, 1]`). */
-export const TREE_SDF_RANGE = 0.26;
+/** Number of canonical plant archetypes tiled along the X axis of `treeTex`. */
+export const TREE_ATLAS_TILES = Object.keys(TREE_TILE).length;
 
-/** Vertical bounds of the canonical tree box in units of tree height (height = 1.0). */
+/** Symmetric SDF range in units of plant height (`[-TREE_SDF_RANGE, +TREE_SDF_RANGE]` maps to `[0, 1]`). */
+export const TREE_SDF_RANGE = 0.14;
+
+/** Vertical bounds of the canonical plant box in units of plant height (height = 1.0). */
 export const TREE_Y_MIN = -0.04;
 export const TREE_Y_MAX = 1.06;
 export const TREE_Y_SPAN = TREE_Y_MAX - TREE_Y_MIN;
 
-/** Horizontal half-extents of the canonical tree box in units of tree height. */
+/** Horizontal half-extents of the canonical plant box in units of plant height. */
 export const CONIFER_BOX_RADIUS = 0.28;
 export const BROADLEAF_BOX_RADIUS = 0.48;
-export const BROADLEAF_REACH = 0.51;
+/** How far (in plant heights) the box of a wind-shaped cypress lies downwind of its trunk: the crown trails to one side. */
+export const CYPRESS_LEE_SHIFT = 0.2;
 
 export interface TreeAtlasDimensions {
   readonly tileWidth: number;
@@ -36,11 +45,11 @@ export interface TreeAtlasDimensions {
   readonly bytes: number;
 }
 
-const DESKTOP_TILE = { width: 64, height: 96, depth: 64 } as const;
+const DESKTOP_TILE = { width: 96, height: 112, depth: 96 } as const;
 const MOBILE_TILE = { width: 48, height: 72, depth: 48 } as const;
 const BYTES_PER_RGBA8_TEXEL = 4;
 
-/** Returns 3D atlas dimensions scaled to `deviceClass` (9.0 MB desktop, 3.8 MB mobile). */
+/** Returns 3D atlas dimensions scaled to `deviceClass` (55 MB desktop, 8.9 MB mobile). */
 export function treeAtlasDimensions(deviceClass: DeviceClass): TreeAtlasDimensions {
   const tile = deviceClass === "mobile" ? MOBILE_TILE : DESKTOP_TILE;
   const width = tile.width * TREE_ATLAS_TILES;

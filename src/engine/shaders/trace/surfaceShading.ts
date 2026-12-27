@@ -89,11 +89,11 @@ vec3 weatheredRock(vec3 rock,vec3 p,vec3 n,float drainage){
   float map=smoothstep(.7,.74,crust.a)*(1.-pale)*smoothstep(.3,.5,spread.b);
   float orange=smoothstep(.76,.8,crust.g)*smoothstep(.55,.85,n.y)*(1.-pale);
   float damp=sat(drainage*1.5+.2)*(1.-smoothstep(treeLine-.1,treeLine+.15,p.y));
-  float moss=smoothstep(.5,.62,spread.r+n.y*.25-.1)*smoothstep(.35,.8,n.y)*damp;
+  float moss=smoothstep(.54,.60,spread.g*.55+crust.g*.30+n.y*.12)*smoothstep(.55,.9,n.y)*damp;
   vec3 weathered=mix(rock,vec3(.34,.35,.3)*(.85+.3*crust.r),pale*.85);
   weathered=mix(weathered,vec3(.3,.33,.09),map*.8);
   weathered=mix(weathered,vec3(.42,.19,.04),orange*.75);
-  weathered=mix(weathered,vec3(.04,.065,.018)*(.7+.6*crust.g),moss);
+  weathered=mix(weathered,vec3(.046,.058,.024)*(.6+.8*crust.g),moss*.8);
   return mix(rock,weathered,resolved);
 }
 
@@ -154,98 +154,117 @@ vec3 barkAlbedo(float material,vec4 bn,float fp,float heightAboveGround,float wo
   return bark;
 }
 
-#ifndef FOLIAGE_VOLUME
-/** Albedo of a modelled plant by material and its own tone. */
-#else
-/** Albedo of a solid plant (wood or shrub) by material and its own tone. */
-#endif
-vec3 plantAlbedo(vec4 hit,vec3 p,vec4 microNoise,float fp,float heightAboveGround,float woods){
-  float material=hit.y,tone=hit.w;
-  if(isWoodMaterial(material))return barkAlbedo(material,microNoise,fp,heightAboveGround,woods);
-  // Sprays of needles and leaves a hand or two across (reuses the single microNoise tap).
-  float sprayNoise=smoothstep(.30,.64,dot(microNoise.ba,vec2(.42,.58)));
-  float spray=.56+.85*sprayNoise;
-  if(material==MAT_SHRUB){
-    // Hawthorn, willow-olive, grey juniper, russet heather; sunlit sprays blend naturally with meadow and forest edge.
-    vec3 bush=tone<.35?vec3(.032,.048,.024):tone<.6?vec3(.048,.064,.028):tone<.82?vec3(.042,.054,.034):vec3(.062,.048,.034);
-    return bush*spray*(.75+.5*sat(1.-hit.z));
+/** Colour of scrub: each thicket leans to one kind, each bush stands a little off it. */
+vec3 scrubColour(vec2 xz,float fp,float tone,float tips){
+  float kind=sat((detailNoise(xz,.083,.59,fp).b-.48)*2.2+.5+(fract(tone*3.)-.5)*.55);
+  float dry=smoothstep(.25,.75,aridity);
+  vec3 old=mix(vec3(.026,.038,.020),vec3(.046,.050,.026),smoothstep(.2,.5,kind));
+  vec3 fresh=mix(vec3(.066,.086,.036),vec3(.112,.112,.056),smoothstep(.2,.5,kind));
+  // Sage and grey willow, then russet heather.
+  old=mix(old,vec3(.055,.058,.040),smoothstep(.55,.68,kind));
+  fresh=mix(fresh,vec3(.138,.142,.102),max(smoothstep(.55,.68,kind),dry));
+  old=mix(old,vec3(.052,.034,.024),smoothstep(.80,.92,kind)*(1.-dry));
+  fresh=mix(fresh,vec3(.132,.080,.050),smoothstep(.80,.92,kind)*(1.-dry));
+  return mix(old,fresh,tips)*(.80+.42*tone);
+}
+
+/** Albedo of a plant surface. hit: material, share of the sky that the plant hides there, tone of the plant. */
+vec3 plantAlbedo(vec4 hit,vec3 p,vec4 grain,float fp,float heightAboveGround,float woods){
+  float material=hit.y,tone=hit.w,tips=sat(1.08-1.25*hit.z);
+  if(isWoodMaterial(material)){
+    vec3 bark=barkAlbedo(material,grain,fp,heightAboveGround,woods);
+    // Spruce and pine are red-brown under the crown, and old cypress weathers to grey.
+    float grey=material==MAT_BARK?tone<.334?.45:tone<.667?.25:.80:.35;
+    return mix(bark,dot(bark,vec3(.3333))*vec3(1.12,1.02,.90),grey);
   }
-#ifndef FOLIAGE_VOLUME
+  float alpine=smoothstep(treeLine-.05,treeLine+.3,p.y);
+  if(material==MAT_HEAD&&(tone<.5||woods<.3)&&(tone<.5||flowers>0.))return headColour(p.xz,fp,tone);
+  if(material>=MAT_GRASS){
+    vec3 leaf=tuftColour(p.xz,fp,fract(tone*2.),tips,alpine);
+    // Ferns and bilberry take the place of grass in the shade.
+    return mix(leaf,mix(vec3(.026,.046,.016),vec3(.070,.098,.030),tips),smoothstep(.2,.6,woods));
+  }
+  // Clusters differ a little in age. Finer than that, leaves only blur into one tone.
+  tips=sat(tips+(grain.g-.48)*.9);
+  float cluster=1.+(grain.b-.48)*.7;
+  if(material==MAT_SHRUB)return scrubColour(p.xz,fp,tone,tips)*cluster;
   float species=material==MAT_LARCH?LARCH:material==MAT_LEAVES?BROADLEAF:SPRUCE;
-  float tips=sat(smoothstep(.3,.75,sprayNoise)+.4*(1.-hit.z))*(1.-.7*hit.z);
-  vec3 crown=crownColour(species,tone,tips)*spray;
-  float canopy=smoothstep(.00024,.0018,fp);
-  return mix(crown,foliageColour(species,tone),.66*canopy)*standTint(p.xz);
-#else
-  return barkAlbedo(material,microNoise,fp,heightAboveGround,woods);
-#endif
+  return crownColour(species,tone,tips)*cluster*standTint(p.xz);
+}
+
+/** Tint of the light that fills the shade while the sun is low. */
+const vec3 TWILIGHT_FILL=vec3(1.20,1.02,1.03);
+/** Under a low sun the whole sky glows, the side away from the sun as well. Together that light is pale, not purple. */
+vec3 lowSunSky(vec3 sky){
+  float luma=dot(sky,vec3(.2126,.7152,.0722));
+  return mix(sky,luma*TWILIGHT_FILL,.62*(1.-smoothstep(.10,.40,sunDir.y))*sunRise());
+}
+
+/** Share of a distant tuft that is shade between its blades. */
+const float GAPS_BETWEEN_BLADES=.36;
+
+/** Share of the sun that passes through a leaf: needles are thick, blades thin. */
+float leafTransmission(float material){
+  return material==MAT_NEEDLES?.36:material==MAT_SHRUB?.55:material>=MAT_GRASS?.60:.90;
 }
 
 /**
- * A modelled tree or shrub hit as a surface (with volume crowns, only wood and
- * shrubs). Needles face every way, so the sun wraps around the crown; deep
- * inside it only sky light from the gaps arrives, and larch and leaves glow
- * when the sun is behind them.
+ * A modelled plant hit as a surface (with volume crowns, only wood and low plants). Leaves face every way, so the sun
+ * wraps round a cluster, and against the sun its thin rim glows with the light that comes through. Deep inside only
+ * sky light from the gaps arrives, and near the ground neither.
  */
-vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,PlantProbe plants){
+vec3 shadeVegetation(vec3 p,vec3 rd,Plot plot,float woods,PlantProbe plants){
   vec4 hit=plants.hit;
   vec3 n=plants.normal;
   float fp=footprintAt(p);
-  bool wood=isWoodMaterial(hit.y);
-  float woods=forestDensity(p.xz,plot.ground,plot.normal.y);
+  bool wood=isWoodMaterial(hit.y),grassy=hit.y>=MAT_GRASS;
   float heightAboveGround=p.y-plot.ground;
-  // One shared 3D noise fetch powers both albedo detail and close-up micro-normal relief.
-  vec4 microNoise=wood?solidNoise(p*vec3(1.,.14,1.),.0014,fp):solidNoise(p,.00072,fp);
-  vec3 albedo=plantAlbedo(hit,p,microNoise,fp,heightAboveGround,woods);
-  if(wood&&fp<.0025){
-    float barkFade=1.-smoothstep(.0005,.0025,fp);
-    vec3 furrowPerturb=vec3((microNoise.g-.5)*.45,0.,(microNoise.b-.5)*.45)*barkFade;
-    n=normalize(n+furrowPerturb-n*dot(furrowPerturb,n));
-  }else if(!wood&&fp<.0042){
-    float leafFade=1.-smoothstep(.0004,.0042,fp);
-    vec3 tuftPerturb=(microNoise.rgb-.5)*(1.48*leafFade);
-    n=normalize(n+tuftPerturb-n*dot(tuftPerturb,n));
+  vec4 grain=wood?solidNoise(p*vec3(1.,.14,1.),.0014,fp):solidNoise(p,.0023,fp);
+  vec3 albedo=plantAlbedo(hit,p,grain,fp,heightAboveGround,woods);
+  if(grassy){
+    // Every blade turns its own way.
+    vec3 lean=(solidNoise(p,.00031,fp).gba-.48)*2.2;
+    n=normalize(n+lean-n*dot(lean,n));
+    albedo*=1.+(solidNoise(p,.00052,fp).b-.48)*1.5;
+    // A pixel that spans several blades sees the dark gaps between them too.
+    albedo*=1.-GAPS_BETWEEN_BLADES*smoothstep(.000012,.00007,fp);
+  }else{
+    float relief=wood?.45:.62;
+    vec3 lean=(grain.gba-.48)*relief*(1.-smoothstep(.0004,.0025,fp));
+    if(!wood){
+      // Up close a cluster breaks into single leaves, each with its own lean and its own shade.
+      vec4 leaves=solidNoise(p,.00047,fp);
+      lean+=(leaves.gba-.48)*1.5;
+      albedo*=max(.35,1.+(leaves.g-.48)*1.9);
+    }
+    n=normalize(n+lean-n*dot(lean,n));
   }
   float cover=cloudShadow(p);
-  float sunVis=sunShadow(textureLod(shadowTex,p.xz/tileSize,0.).r)*cover*plants.shade;
-  vec3 sky=overcastSky(cover);
+  float sunVis=sunShadow(ridgeLight(p.xz,fp))*cover*plants.shade;
+  float lowSun=1.-smoothstep(.04,.45,sunDir.y);
+  vec3 sky=lowSunSky(overcastSky(cover))*(1.+.3*lowSun);
+  // Neighbours and the ground close off the sky low in a stand, the plant itself does deep in its crown.
   float lowness=1.-sat(heightAboveGround/TREE_HEIGHT);
-  sunVis*=1.-woods*lowness*lowness*.68;
-  float occlusion=surfaceAt(p.xz).z*mix(1.,.48,hit.z)*mix(1.,.64,woods*lowness);
-  float wrap=wood?0.:.46;
-  float ndl=sat((dot(n,sunDir)+wrap)/(1.+wrap));
-  if(!wood){
-    // As the footprint grows from needles to boughs, average toward
-    // the irradiance of the crown, retaining neighbouring tree shadows.
-    float cluster=smoothstep(.00013,.0014,fp);
-    ndl=mix(ndl,.32+.33*max(sunDir.y,0.),.24+.52*cluster)*(1.-.48*hit.z);
-    occlusion*=.83+.56*smoothstep(.004,.023,heightAboveGround);
-    // Light scattered from neighbouring leaves fills gaps in a stand.
-    float tucked=woods*(.46+.54*lowness);
-    sky+=sunColor*cover*(.045+.085*tucked)*max(sunDir.y,0.);
-    ndl*=1.-.09*cluster;
-  }
-  vec3 light=sunColor*ndl*sunVis
-    +sky*occlusion*(.93+.49*n.y+.37*cloudSunDiffusion)
-    +bounce*occlusion*(.6-.4*n.y);
-  vec3 color=albedo*light;
-  if(!wood){
-    // Subtle waxy cuticle specular and grazing Fresnel sheen on sunlit foliage (suppressed inside crown).
-    vec3 hv=normalize(sunDir-rd);
-    float isNeedles=(hit.y==MAT_NEEDLES||hit.y==MAT_LARCH)?1.:0.;
-    float specExp=mix(22.,34.,isNeedles);
-    float specGain=mix(.065,.048,isNeedles);
-    float fresnel=pow(1.-max(dot(n,-rd),0.),4.);
-    float cuticle=(pow(max(dot(n,hv),0.),specExp)*specGain+fresnel*.026*ndl)*(1.-hit.z);
-    color+=sunColor*sunVis*cuticle*(1.-smoothstep(.00023,.0012,fp));
-#ifndef FOLIAGE_VOLUME
-    float through=hit.y==MAT_NEEDLES?.45:hit.y==MAT_SHRUB?.25:.62;
-    color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*through*(1.-.5*hit.z);
-#else
-    color+=albedo*sunColor*sunVis*pow(sat(dot(rd,sunDir)),3.)*.25*(1.-.5*hit.z);
-#endif
-  }
-  return color;
+  float open=surfaceAt(p.xz).z*(1.-.90*hit.z)*mix(1.,.55,woods*lowness);
+  float facing=dot(n,sunDir);
+  float sideways=1.-n.y*n.y;
+  vec3 sunward=normalize(vec3(sunDir.x,0.,sunDir.z)+vec3(1e-4,0.,0.));
+  vec3 fill=sky*open*(.62+.42*n.y)
+    +horizon*open*sideways*(.03+.13*lowSun)*(.45+.55*sat(dot(n,sunward)*.5+.5))
+    +bounce*open*(.6-.4*n.y);
+  if(wood)return albedo*(sunColor*max(facing,0.)*sunVis*(1.-.24*lowSun)+fill);
+
+  // Light that leaves pass on to each other fills a crown from within, and is greener for it.
+  fill+=sunColor*cover*max(sunDir.y,.06)*open*vec3(.075,.085,.040);
+  float front=sat(facing*.80+.20)*(1.-.35*hit.z);
+  vec3 color=albedo*(sunColor*front*sunVis*(1.-.24*lowSun)+fill);
+  float against=sat(dot(rd,sunDir));
+  float glow=leafTransmission(hit.y)*sat(.62-.55*facing)*(.10+1.25*pow(against,3.));
+  vec3 through=albedo*vec3(1.42,1.40,.60)*(1.-.45*hit.z);
+  color+=through*sunColor*sunVis*glow;
+  // Wax on the leaves: a faint sheen at a glancing angle, never a highlight on the whole crown.
+  float sheen=pow(1.-max(dot(n,-rd),0.),4.)*.030*front*(1.-hit.z);
+  return color+sunColor*sunVis*sheen*(1.-smoothstep(.0003,.002,fp));
 }
 
 #ifdef FOLIAGE_VOLUME

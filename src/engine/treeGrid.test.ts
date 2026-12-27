@@ -3,10 +3,17 @@ import { defaultSettings, resolveScene, type SceneSettings } from "./settings";
 import { TREE_ATLAS_TILES } from "./treeAtlas";
 import {
   CANOPY_LIMIT_KM,
+  LOW_PLANT_GRID_SIZE,
+  PLANT_GRID_ROWS,
+  RECENTER_CELLS,
+  SHRUB_LIMIT_KM,
+  SHRUBS_PER_TREE_CELL,
   TALLEST_TREE_KM,
   TREE_CELL_KM,
   TREE_GRID_SIZE,
   TREE_HEIGHT_SCALE_KM,
+  TUFT_LIMIT_KM,
+  TUFTS_PER_TREE_CELL,
   treeGridKey,
   treeGridOrigin,
 } from "./treeGrid";
@@ -40,6 +47,25 @@ describe("cached tree window", () => {
       padding = Math.min(padding, index, TREE_GRID_SIZE - 1 - index);
     }
     expect(padding).toBeGreaterThanOrEqual(reach);
+  });
+});
+
+describe("windows of the low plants", () => {
+  const windows = [
+    { name: "shrubs", cellsPerTree: SHRUBS_PER_TREE_CELL, limitKm: SHRUB_LIMIT_KM },
+    { name: "tufts", cellsPerTree: TUFTS_PER_TREE_CELL, limitKm: TUFT_LIMIT_KM },
+  ];
+
+  test.each(windows)("$name reach their limit even just before the window moves", ({ cellsPerTree, limitKm }) => {
+    const cellKm = TREE_CELL_KM / cellsPerTree;
+    const farthestFromCentreKm = (RECENTER_CELLS / 2) * TREE_CELL_KM;
+    const halfWindowKm = (LOW_PLANT_GRID_SIZE / 2 - 2) * cellKm;
+    expect(halfWindowKm - farthestFromCentreKm).toBeGreaterThanOrEqual(limitKm);
+  });
+
+  test("both lie side by side above the trees", () => {
+    expect(LOW_PLANT_GRID_SIZE * windows.length).toBeLessThanOrEqual(TREE_GRID_SIZE);
+    expect(PLANT_GRID_ROWS - TREE_GRID_SIZE).toBe(LOW_PLANT_GRID_SIZE);
   });
 });
 

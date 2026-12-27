@@ -5,12 +5,12 @@ export const PLANT_PROBE = /* glsl */ `
  * The modelled plants a camera ray met, for shading: whether it ends on a
  * plant surface, that plant, its normal and the sun light left after the
  * plants. While probing, shade is the darkest soft-shadow ratio of solid
- * plants so far, and sunReach how far (km) toward the sun the shadow march has
- * got. With volume crowns, also the foliage in front (view), the optical depth
+ * plants so far, sunReach how far (km) toward the sun the shadow march has
+ * got, and leavesCrossed the metres of leaves that it went through. With volume crowns, also the foliage in front (view), the optical depth
  * of foliage the shadow march crossed (sunDepth) and where it started (sunFrom).
  */
 #ifndef FOLIAGE_VOLUME
-struct PlantProbe{bool struck;vec4 hit;vec3 normal;float shade;float sunReach;};
+struct PlantProbe{bool struck;vec4 hit;vec3 normal;float shade;float sunReach;float leavesCrossed;};
 #else
 struct PlantProbe{bool struck;vec4 hit;vec3 normal;FoliageView view;float shade;float sunDepth;vec3 sunFrom;float sunReach;};
 #endif
@@ -21,7 +21,7 @@ const int FIRST_SHADOW_STEP=1+NORMAL_TAPS;
 const int PLANT_PROBES=FIRST_SHADOW_STEP+MODEL_SHADOW_STEPS;
 
 #ifndef FOLIAGE_VOLUME
-PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),1.,.0006);}
+PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),1.,.0006,0.);}
 #else
 PlantProbe noPlants(){return PlantProbe(false,vec4(1e3,0,0,0),vec3(0),clearView(),1.,0.,vec3(0),.0006);}
 
@@ -51,7 +51,8 @@ vec3 tetraCorner(int i){return vec3((i+3)>>1&1,i>>1&1,i&1)*2.-1.;}
  * does not shade itself.
  */
 vec3 probePoint(PlantProbe probe,int step,vec3 hit){
-  if(isNormalTap(step))return hit+tetraCorner(step-1)*max(.00004,footprintAt(hit)*.5);
+  // Blades and stems are thinner than the spread that suits a bough.
+  if(isNormalTap(step))return hit+tetraCorner(step-1)*max(probe.hit.y>=MAT_GRASS?.000004:.00003,footprintAt(hit)*.5);
 #ifndef FOLIAGE_VOLUME
   if(isShadowStep(step))return hit+sunDir*probe.sunReach;
 #else
@@ -68,6 +69,20 @@ float shadowReach(){return isOcean>.5?COAST_SHADOW_REACH:MODEL_SHADOW_REACH;}
 /** Longest stride (km) of the shadow march. Past the plants near the hit it grows with the reach, as the soft edge of a shadow does. */
 float longestShadowStride(float reach){return isOcean>.5?max(.005,.10*reach):.005;}
 
+#ifndef FOLIAGE_VOLUME
+/** Depth (m) into leaves over which they thicken from single shoots to a closed cluster. */
+const float LEAF_EDGE=.16;
+/** Light lost per metre of leaves. */
+const float LEAF_EXTINCTION=2.4;
+/** Metres of leaves past which no sun is left. */
+const float LEAVES_OPAQUE=2.4;
+/** Where (km) the shadow march of a plant starts, for grass and for the rest. */
+const vec2 PLANT_SHADOW_START=vec2(.00003,.00014);
+
+/** Whether light passes between the parts of this plant, as it does not through wood. */
+bool isLeafy(float material){return material>0.&&!isWoodMaterial(material);}
+#endif
+
 /** Adds the gaps measured at a probe step; false once the shadow march is done. */
 bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
 #ifdef FOLIAGE_VOLUME
@@ -80,6 +95,9 @@ bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
     probe.hit=solid;
 #endif
     probe.struck=plantSurface(gaps)<gaps.soil;
+#ifndef FOLIAGE_VOLUME
+    if(probe.struck)probe.sunReach=probe.hit.y>=MAT_GRASS?PLANT_SHADOW_START.x:PLANT_SHADOW_START.y;
+#endif
   }else if(isNormalTap(step)){
 #ifndef FOLIAGE_VOLUME
     probe.normal+=tetraCorner(step-1)*gaps.plant.x;
@@ -89,10 +107,17 @@ bool addProbeSample(inout PlantProbe probe,int step,SceneGaps gaps){
   }else{
     // Bounds limit the stride. Only a sampled surface casts a shadow.
 #ifndef FOLIAGE_VOLUME
-    bool measured=isPlantSurface(gaps.plant);
-    if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*gaps.plant.x/probe.sunReach);
-    if(probe.shade<.01||probe.sunReach>shadowReach())return false;
-    probe.sunReach+=clamp(gaps.plant.x,.0003,longestShadowStride(probe.sunReach))*shadowStride(step);
+    vec4 plant=gaps.plant;
+    bool leafy=isLeafy(plant.y),grassy=plant.y>=MAT_GRASS;
+    if(probe.shade<.01||probe.leavesCrossed>LEAVES_OPAQUE||probe.sunReach>shadowReach())return false;
+    // Leaves thin the light by the way through them. A hard surface cuts it off, softly by its distance.
+    float least=leafy?.00010+.07*probe.sunReach:.0003;
+    float stride=clamp(plant.x,min(least,.0009),longestShadowStride(probe.sunReach))*shadowStride(step);
+    if(leafy){
+      float edge=grassy?.02:LEAF_EDGE;
+      probe.leavesCrossed+=smoothstep(edge*.35,-edge,plant.x*1000.)*stride*1000.*(grassy?2.2:1.);
+    }else if(isPlantSurface(plant))probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*plant.x/probe.sunReach);
+    probe.sunReach+=stride;
 #else
     bool measured=isPlantSurface(solid);
     if(measured)probe.shade=min(probe.shade,MODEL_SHADOW_SHARPNESS*solid.x/probe.sunReach);
@@ -115,7 +140,7 @@ void finishProbe(inout PlantProbe probe){
   // Equal taps cancel out; normalize(0) is NaN, which prints as a white speck.
   if(probe.struck)probe.normal=dot(probe.normal,probe.normal)>0.?normalize(probe.normal):vec3(0,1,0);
 #ifndef FOLIAGE_VOLUME
-  probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade)):1.;
+  probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade))*exp(-probe.leavesCrossed*LEAF_EXTINCTION):1.;
 #else
   probe.shade=sunDir.y>0.?smoothstep(0.,1.,sat(probe.shade))*foliageTransmit(probe.sunDepth):1.;
 #endif

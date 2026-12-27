@@ -65,7 +65,7 @@ vec3 unpackDirection(uint stored){return unfoldDirection(unpackSnorm2x16(stored)
 
 /** Where a ray meets the baked land: the distance of the ground, or the negative one of water, or 0 for neither. */
 struct LandHit{float distance;PlantProbe plants;vec3 spray;float sprayOpacity;};
-const uint STRUCK=8u;
+const uint MATERIALS=15u,STRUCK=16u;
 /** A plant that the ray ends on hands over its normal and depth in the crown; one nearby only how near it is. */
 uvec4 packHit(LandHit hit){
   PlantProbe plants=hit.plants;
@@ -74,22 +74,22 @@ uvec4 packHit(LandHit hit){
     vec2 normal=foldDirection(plants.normal)*.5+.5;
     plant=packShare(normal.x,4095.)|packShare(normal.y,4095.)<<12|packShare(plants.hit.z,255.)<<24;
   }
-  uint rest=uint(plants.hit.y+.5)|(plants.struck?STRUCK:0u)|packShare(plants.shade,255.)<<4|packShare(hit.sprayOpacity,255.)<<12|packShare(plants.hit.w,4095.)<<20;
+  uint rest=uint(plants.hit.y+.5)|(plants.struck?STRUCK:0u)|packShare(plants.shade,255.)<<5|packShare(hit.sprayOpacity,255.)<<13|packShare(plants.hit.w,2047.)<<21;
   return uvec4(floatBitsToUint(hit.distance),plant,packSmallLight(hit.spray),rest);
 }
 float hitDistanceAt(ivec2 pixel){return uintBitsToFloat(texelFetch(hitTex,pixel,0).x);}
 vec4 sprayAt(ivec2 pixel){
   uvec4 stored=texelFetch(hitTex,pixel,0);
-  return vec4(unpackSmallLight(stored.z),unpackShare(stored.w>>12,255u));
+  return vec4(unpackSmallLight(stored.z),unpackShare(stored.w>>13,255u));
 }
 PlantProbe plantsAt(ivec2 pixel){
   uvec4 stored=texelFetch(hitTex,pixel,0);
-  float material=float(stored.w&7u);
-  float shade=unpackShare(stored.w>>4,255u);
-  float tone=unpackShare(stored.w>>20,4095u);
-  if((stored.w&STRUCK)==0u)return PlantProbe(false,vec4(unpackHalf2x16(stored.y).x,material,0.,tone),vec3(0,1,0),shade,0.);
+  float material=float(stored.w&MATERIALS);
+  float shade=unpackShare(stored.w>>5,255u);
+  float tone=unpackShare(stored.w>>21,2047u);
+  if((stored.w&STRUCK)==0u)return PlantProbe(false,vec4(unpackHalf2x16(stored.y).x,material,0.,tone),vec3(0,1,0),shade,0.,0.);
   vec3 normal=unfoldDirection(vec2(unpackShare(stored.y,4095u),unpackShare(stored.y>>12,4095u))*2.-1.);
-  return PlantProbe(true,vec4(0.,material,unpackShare(stored.y>>24,255u),tone),normal,shade,0.);
+  return PlantProbe(true,vec4(0.,material,unpackShare(stored.y>>24,255u),tone),normal,shade,0.,0.);
 }
 
 /** Light of the land and what it mirrors. Land mirrors all colours alike, so one number holds the weight. */

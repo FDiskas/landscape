@@ -13,8 +13,11 @@ import { GROUND } from "./trace/ground";
 import { LAND_COVER } from "./trace/landCover";
 import { BAKE_TREE_GRID } from "./bakeTreeGrid";
 import { FOREST } from "./trace/forest";
+import { TREE_STAND } from "./trace/treeStand";
+import { FAR_WOODS } from "./trace/farWoods";
 import { GULLIES } from "./trace/gullies";
 import { GROUND_DETAIL } from "./trace/groundDetail";
+import { PLANT_PLACES } from "./trace/plantPlaces";
 import { PLANT_MODELS } from "./trace/plantModels";
 import { PLANT_FIELD } from "./trace/plantField";
 import { PLANT_BOUNDS } from "./trace/plantBounds";
@@ -43,7 +46,7 @@ const SHARED = [
   AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, COAST, GROUND,
 ].join("");
 export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
-export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + BAKE_TREE_GRID;
+export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + GULLIES + TREE_STAND + PLANT_PLACES + BAKE_TREE_GRID;
 const ATMOSPHERE = [EARTH_MAP, WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
 
@@ -64,6 +67,8 @@ const SCENE = [
   FOREST,
   GROUND_DETAIL,
   GULLIES,
+  TREE_STAND,
+  PLANT_PLACES,
   PLANT_MODELS,
   PLANT_FIELD,
   PLANT_BOUNDS,
@@ -74,8 +79,9 @@ const SCENE = [
   ATMOSPHERE,
   PRECIPITATION,
   FOG,
-  SURFACE_SHADING,
   MEADOW,
+  SURFACE_SHADING,
+  FAR_WOODS,
   TERRAIN_SHADING,
   SURF,
   SEABED,
