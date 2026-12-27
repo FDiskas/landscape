@@ -85,6 +85,9 @@ vec4 shrubIn(ivec2 cell){
   return vec4(at.x,hold.root-.00006,at.y,packPlant(tile,height));
 }
 
+/** Share of the tufts that have grown to their full height. */
+const float GROWN_TUFTS=.34;
+
 vec4 tuftIn(ivec2 cell){
   vec3 r=hashCell(ivec3(cell,17),277u);
   vec2 at=(vec2(cell)+r.xy)*TUFT_CELL;
@@ -108,16 +111,23 @@ vec4 tuftIn(ivec2 cell){
   vec2 range=tile==TREE_TILE_HERB?vec2(.00020,.00052):tile==TREE_TILE_SEEDING?vec2(.00038,.00098):vec2(.00020,.00074);
   float vigour=mix(traits.z,smoothstep(.3,.65,patches.r-.3+.3*moist+(cover-r.z)*.4),.45);
   float stunt=mix(1.,.55,max(smoothstep(treeLine-.1,treeLine+.3,hold.ground),.8*smoothstep(.4,.8,aridity)));
+  // Round each grown tuft stand smaller ones of its kind, so that they close to a sward.
+  float grown=hashCell(ivec3(cell,29),307u).x;
+  if(grown>GROWN_TUFTS){
+    float share=(grown-GROWN_TUFTS)/(1.-GROWN_TUFTS);
+    stunt*=mix(.40,.90,share*share);
+  }
   return vec4(at.x,hold.root-.00002,at.y,packPlant(tile,mix(range.x,range.y,vigour)*stunt));
 }
 
 void main(){
   vec2 texel=floor(gl_FragCoord.xy);
-  int kind=texel.y<TREE_WINDOW?0:texel.x<LOW_WINDOW?1:2;
+  int kind=texel.y>=TUFT_ROW?2:texel.x<TREE_WINDOW?0:1;
   PlantGrid grid=plantGrid(kind,0.);
   frag=vec4(0);
-  if(kind>0&&texel.x>=2.*LOW_WINDOW)return;
-  ivec2 cell=ivec2(grid.origin)+ivec2(texel-grid.corner);
+  vec2 home=texel-grid.corner;
+  if(max(home.x,home.y)>=grid.size)return;
+  ivec2 cell=ivec2(grid.origin)+ivec2(home);
   frag=kind==0?treeIn(cell):kind==1?shrubIn(cell):tuftIn(cell);
 }
 `;

@@ -7,6 +7,8 @@ export const DRAFT_VIEW = /* glsl */ `
 const int DRAFT_MARCH_STEPS=260;
 const vec3 DRAFT_BARK=vec3(.07,.055,.042), DRAFT_SNOW=vec3(.78,.82,.88);
 const vec3 DRAFT_GREEN_TURF=vec3(.050,.078,.026), DRAFT_DRY_TURF=vec3(.15,.115,.05);
+/** Share of the light that a closed canopy sends back, because its crowns shade each other. */
+const float DRAFT_CANOPY_SHADE=.5;
 /** Lowest height (km) of the flat clouds, and the sizes (km) of their banks and of the lumps in them. */
 const float DRAFT_CLOUD_BASE_KM=.8, DRAFT_CLOUD_BANK_KM=23., DRAFT_CLOUD_LUMP_KM=5.3;
 const float DRAFT_WAVE_STEP_KM=.0012;
@@ -21,10 +23,10 @@ vec3 draftGroundAlbedo(vec2 xz,vec3 n,float t){
   float hold=n.y+(broad.r-.55)*.16+(fine.b-.5)*.1-.26*smoothstep(treeLine-.08,treeLine+.65,ground);
   float humid=sat(1.-smoothstep(.3,.78,aridity)+wetland*.75);
   float turf=smoothstep(.68,.8,hold)*smoothstep(0.,.003,ground-waterAt(xz))*humid;
-  vec3 albedo=mix(rock,mix(DRAFT_DRY_TURF,DRAFT_GREEN_TURF,greenery)*(.7+.6*fine.g),turf);
+  vec3 albedo=mix(rock,mix(DRAFT_DRY_TURF,DRAFT_GREEN_TURF,sat(greenery))*(.7+.6*fine.g),turf);
   // Where no single trees are drawn, the woods are a tint of the ground.
   float woods=forestDensity(xz,ground,n.y);
-  albedo=mix(albedo,foliageColour(SPRUCE,fine.g),woods*mix(.92,.5,canopyFade(t)));
+  albedo=mix(albedo,foliageColour(SPRUCE,fine.g)*DRAFT_CANOPY_SHADE,woods*mix(.92,.5,canopyFade(t)));
   float snowCover=snowAt(xz,ground,n,n.y,0.,0.,broad.b);
   return mix(albedo,DRAFT_SNOW,snowCover*(1.-.7*woods));
 }

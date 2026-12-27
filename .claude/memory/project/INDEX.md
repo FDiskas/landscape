@@ -14,7 +14,7 @@
 - [footprint-lod-audit](footprint-lod-audit.md) — footprint LOD already in water/cloud shaders; measured upper bounds of remaining savings (all under noise); sun-disc widening had no effect; profile method. tags: lod, water, clouds, performance, profile
 - [fog-model-and-tests](fog-model-and-tests.md) — fog = cloud on the ground; valley-floor texture, Fog top above water, fog weather, span-sampled march; old band causes; density check. tags: fog, bands, valley floor, weather, performance
 - [vegetation-model-and-costs](vegetation-model-and-costs.md) — plant colour and light, normal-tap bug by the sea, what vegetation costs, rejected ideas. tags: trees, grass, shrubs, light, performance
-- [tree-structure-and-ecology](tree-structure-and-ecology.md) — plant atlas, placement grids, shared stand rules, crowns of distant woods without a line, density gates. tags: trees, grass, shrubs, forest, ecology
+- [tree-structure-and-ecology](tree-structure-and-ecology.md) — plant atlas, placement grids, shared stand rules, stand mix and openings, crowns of distant woods, bare-limb rule. tags: trees, grass, shrubs, forest, ecology
 - [cloud-model-and-costs](cloud-model-and-costs.md) — one cloud field from ground to orbit, crisp fractal edges, planet weather, lightning in the lens pass. tags: clouds, storm, rain, lightning, orbit, shape
 - [weather-regions](weather-regions.md) — clouds by region: places that the user set, wild weather elsewhere, short links, traps. tags: weather, regions, clouds, links, flight
 - [cloud-march-performance](cloud-march-performance.md) — frame rates, step and edge rules against grain and holes, shadow map lifetime, tries without gain. tags: clouds, performance, march, fps

@@ -3,15 +3,17 @@ import { defaultSettings, resolveScene, type SceneSettings } from "./settings";
 import { TREE_ATLAS_TILES } from "./treeAtlas";
 import {
   CANOPY_LIMIT_KM,
-  LOW_PLANT_GRID_SIZE,
+  PLANT_GRID_COLUMNS,
   PLANT_GRID_ROWS,
   RECENTER_CELLS,
+  SHRUB_GRID_SIZE,
   SHRUB_LIMIT_KM,
   SHRUBS_PER_TREE_CELL,
   TALLEST_TREE_KM,
   TREE_CELL_KM,
   TREE_GRID_SIZE,
   TREE_HEIGHT_SCALE_KM,
+  TUFT_GRID_SIZE,
   TUFT_LIMIT_KM,
   TUFTS_PER_TREE_CELL,
   treeGridKey,
@@ -52,20 +54,27 @@ describe("cached tree window", () => {
 
 describe("windows of the low plants", () => {
   const windows = [
-    { name: "shrubs", cellsPerTree: SHRUBS_PER_TREE_CELL, limitKm: SHRUB_LIMIT_KM },
-    { name: "tufts", cellsPerTree: TUFTS_PER_TREE_CELL, limitKm: TUFT_LIMIT_KM },
+    { name: "shrubs", cells: SHRUB_GRID_SIZE, cellsPerTree: SHRUBS_PER_TREE_CELL, limitKm: SHRUB_LIMIT_KM },
+    { name: "tufts", cells: TUFT_GRID_SIZE, cellsPerTree: TUFTS_PER_TREE_CELL, limitKm: TUFT_LIMIT_KM },
   ];
 
-  test.each(windows)("$name reach their limit even just before the window moves", ({ cellsPerTree, limitKm }) => {
+  test.each(windows)("$name reach their limit even just before the window moves", ({ cells, cellsPerTree, limitKm }) => {
     const cellKm = TREE_CELL_KM / cellsPerTree;
     const farthestFromCentreKm = (RECENTER_CELLS / 2) * TREE_CELL_KM;
-    const halfWindowKm = (LOW_PLANT_GRID_SIZE / 2 - 2) * cellKm;
+    const halfWindowKm = (cells / 2 - 2) * cellKm;
     expect(halfWindowKm - farthestFromCentreKm).toBeGreaterThanOrEqual(limitKm);
   });
 
-  test("both lie side by side above the trees", () => {
-    expect(LOW_PLANT_GRID_SIZE * windows.length).toBeLessThanOrEqual(TREE_GRID_SIZE);
-    expect(PLANT_GRID_ROWS - TREE_GRID_SIZE).toBe(LOW_PLANT_GRID_SIZE);
+  test("the shrubs fit beside the trees", () => {
+    expect(TREE_GRID_SIZE + SHRUB_GRID_SIZE).toBeLessThanOrEqual(PLANT_GRID_COLUMNS);
+  });
+
+  test("the tufts fit above both", () => {
+    expect(Math.max(TREE_GRID_SIZE, SHRUB_GRID_SIZE) + TUFT_GRID_SIZE).toBeLessThanOrEqual(PLANT_GRID_ROWS);
+  });
+
+  test.each([TREE_GRID_SIZE, SHRUB_GRID_SIZE, TUFT_GRID_SIZE])("a window of %i cells starts and ends on whole 2x2 blocks", (cells) => {
+    expect(cells % 2).toBe(0);
   });
 });
 

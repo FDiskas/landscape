@@ -43,7 +43,7 @@ FarCrown farCrown(vec3 p,vec3 rd,vec3 slope,Stand stand,float shown){
       vec3 seed=treeSeed(home);
       bool slim=isSlim(tree.x);
       float base=tree.y*(slim?FAR_CROWN_BASE.x:FAR_CROWN_BASE.y);
-      float radius=tree.y*(slim?FAR_CROWN_RADIUS.x:FAR_CROWN_RADIUS.y)*mix(.8,1.25,seed.y);
+      float radius=tree.y*(slim?FAR_CROWN_RADIUS.x:FAR_CROWN_RADIUS.y)*plantWidth(tree.x,seed,TREE_CELL*.98/tree.y);
       vec2 a=from-(cell+spot.xy)*TREE_CELL;
       // The ray sinks through the canopy: it is top-climb*u over the ground after u km.
       float u=-1.;

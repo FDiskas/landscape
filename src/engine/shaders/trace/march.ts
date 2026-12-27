@@ -42,10 +42,10 @@ void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float s
  */
 /** Most steps of any march, before the bisection and the plant probes. */
 const int MARCH_LIMIT=1100;
-/** Steps that a march may take. By the sea a ray passes sheer faces in short strides, so a finished picture allows it more. */
+/** Steps that a march may take. By the sea a ray passes sheer faces in short strides and needs more, or far hills are lost. */
 int marchSteps(bool fine){
   int steps=quality==0?200:quality==1?260:quality==2?380:fine?560:360;
-  return isOcean>.5&&quality>=2?min(steps*2,MARCH_LIMIT):steps;
+  return isOcean>.5?min(steps*2,MARCH_LIMIT):steps;
 }
 
 float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
@@ -112,17 +112,21 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     // The baked shadow misses boulders and the ledges between height samples.
     // Check their silhouettes at the same detail level as the visible surface.
     bool localShadow=shadowStep&&quality!=0&&s>0.&&plants.sunReach<(isOcean>.5?COAST_SHADOW_REACH:.048);
+    float steepness=1.,shadowEdge=0.;
+    if(localShadow){
+      // The gap is measured straight down. On a cliff it grows faster than the true distance, and so do its errors:
+      // unscaled, they printed a wall in raking light with stripes.
+      steepness=1./max(bakedNormal(surfaceAt(p.xz)).y,.12);
+      // Near its rock a shadow is sharp. Far out the steps are long, and only a soft edge hides them.
+      float softness=isOcean>.5?mix(.009,.024,smoothstep(.02,.12,plants.sunReach)):.011;
+      shadowEdge=(.00005+plants.sunReach*softness)*steepness;
+    }
+    soilMargin=shadowEdge*1000.;
     SceneGaps gaps=sceneGaps(pFlat,s,blurAtStart+s*blurGrowth,exactWithin,!probing||probe==0||localShadow);
     if(probing){
       if(localShadow){
-        // The gap is measured straight down. On a cliff it grows faster than the true distance, and so do its errors:
-        // unscaled, they printed a wall in raking light with stripes.
-        float steepness=1./max(bakedNormal(surfaceAt(p.xz)).y,.12);
         float bias=(.00009+.36*s*pixelAngle)*steepness;
-        // Near its rock a shadow is sharp. Far out the steps are long, and only a soft edge hides them.
-        float softness=isOcean>.5?mix(.009,.024,smoothstep(.02,.12,plants.sunReach)):.011;
-        float spread=(.00005+plants.sunReach*softness)*steepness;
-        plants.shade=min(plants.shade,smoothstep(-spread,spread,gaps.soil+bias));
+        plants.shade=min(plants.shade,smoothstep(-shadowEdge,shadowEdge,gaps.soil+bias));
       }
       if(!addProbeSample(plants,probe,gaps))break;
       probe++;

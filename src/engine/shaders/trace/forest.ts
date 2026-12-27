@@ -9,7 +9,7 @@ vec3 standTint(vec2 xz){
   vec4 n=detailNoise(xz,.38,.45,0.);
   float warm=smoothstep(.54,.76,n.g);
   float cool=(1.-smoothstep(.26,.44,n.b))*(1.-warm);
-  vec3 tint=mix(vec3(1.),vec3(1.32,1.22,.74),warm*.65);
+  vec3 tint=mix(vec3(1.),vec3(1.20,1.13,.84),warm*.65);
   return tint*mix(vec3(1.),vec3(.88,.94,.96),cool*.55)*mix(1.,.94,warm);
 }
 
@@ -25,6 +25,16 @@ float seaWindShelter(vec2 xz){
   if(isOcean<.5||rise>SEA_WIND_REACH||abs(waterAt(xz)-waterLevel)>.0006)return 1.;
   float inland=rise*1000.+coastPoints(coastForm(xz,0.))+(detailNoise(xz,.33,.21,0.).g-.48)*26.;
   return smoothstep(TREES_BEHIND_SHORE.x,TREES_BEHIND_SHORE.y,inland);
+}
+
+/**
+ * Share of the woods that lies open: meadows and bogs up to a few hundred metres across, with bays and frayed edges.
+ * They gather in some parts of the country and leave others closed. "country" and "mid" are noise of 2.6 and .58 km.
+ */
+float forestOpenings(vec2 w,float country,float mid,float bank,float upness){
+  float fray=detailNoise(w,.17,.29,0.).g;
+  float fen=smoothstep(.975,.995,upness)*(1.-smoothstep(.006,.030,bank));
+  return smoothstep(.560,.600,country*.38+mid*.45+fray*.17+.03*fen);
 }
 
 /** Stand cover at a tree root or at a shaded ground point. */
@@ -58,6 +68,7 @@ float forestDensity(vec2 xz,float ground,float upness){
     float standEdge=.64-forest*(.2+.11*foothill)+FLANK_SPARSE*(1.-smoothstep(.80,.90,upness));
     broad=max(broad,flank*smoothstep(standEdge-.07,standEdge+.09,stands));
   }
+  if(broad>0.)broad*=1.-.95*forestOpenings(w,macroW.a,midW.a,bank,upness);
   // Lowland hedgerows, roadside avenues, and riparian tree lines reuse macroW/midW with zero extra noise fetches.
   if(broad<.85){
     float corridor=corridorTreeCover(xz,w,macroW,midW,ground,upness)*sat(forest*1.05);
@@ -101,8 +112,8 @@ const int PLANT_GRIDS=3;
 PlantGrid plantGrid(int kind,float fromEye){
   if(kind==0)return PlantGrid(TREE_CELL,TREE_WINDOW,vec2(0),treeOrigin,TALLEST_TREE,canopyFade(fromEye));
   vec2 centre=treeOrigin+TREE_WINDOW*.5;
-  if(kind==1)return PlantGrid(SHRUB_CELL,LOW_WINDOW,vec2(0,TREE_WINDOW),centre*SHRUBS_PER_TREE_CELL-LOW_WINDOW*.5,TALLEST_SHRUB,1.-smoothstep(SHRUB_RANGE*.7,SHRUB_RANGE,fromEye));
-  return PlantGrid(TUFT_CELL,LOW_WINDOW,vec2(LOW_WINDOW,TREE_WINDOW),centre*TUFTS_PER_TREE_CELL-LOW_WINDOW*.5,TALLEST_TUFT,1.-smoothstep(TUFT_RANGE*.25,TUFT_RANGE,fromEye));
+  if(kind==1)return PlantGrid(SHRUB_CELL,SHRUB_WINDOW,vec2(TREE_WINDOW,0),centre*SHRUBS_PER_TREE_CELL-SHRUB_WINDOW*.5,TALLEST_SHRUB,1.-smoothstep(SHRUB_RANGE*.7,SHRUB_RANGE,fromEye));
+  return PlantGrid(TUFT_CELL,TUFT_WINDOW,vec2(0,TUFT_ROW),centre*TUFTS_PER_TREE_CELL-TUFT_WINDOW*.5,TALLEST_TUFT,1.-smoothstep(TUFT_RANGE*.25,TUFT_RANGE,fromEye));
 }
 
 bool clearedForCamera(vec3 foot,float height){
@@ -141,7 +152,7 @@ vec3 crownColour(float species,float tone,float tips){
   }else if(species==BROADLEAF){
     // Oak, then birch, then willow and hawthorn.
     old=kind<.5?vec3(.026,.042,.018):kind<1.5?vec3(.040,.058,.020):vec3(.038,.047,.029);
-    fresh=kind<.5?vec3(.068,.094,.034):kind<1.5?vec3(.108,.134,.044):vec3(.094,.108,.062);
+    fresh=kind<.5?vec3(.058,.080,.034):kind<1.5?vec3(.092,.110,.050):vec3(.090,.104,.062);
     float turned=smoothstep(.2,.87,autumn+.36*(shade-.5));
     old=mix(old,kind<.5?vec3(.095,.042,.014):vec3(.13,.070,.014),turned);
     fresh=mix(fresh,kind<.5?vec3(.22,.098,.026):vec3(.33,.205,.030),turned);

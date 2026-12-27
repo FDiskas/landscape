@@ -14,7 +14,10 @@ updated: 2026-12-27
 - Wind: `windSway` in `trunkSway`; a paused clock gives one fixed pose.
 
 ### Why
-- Cost to a finished 1600x900 picture (RTX 4080, WebGPU, GPU time of the trace passes, one run each, alone): coast 10.5 s to 16.9 s, dense alpine forest 1.9 s to 3.7 s. Nearly all of it is the hit pass. The user accepts cost for realism but wants it reported.
+- Cost to a finished 1600x900 picture (RTX 4080, WebGPU, GPU time of the trace passes, one run each, alone): coast about 10 s, dense alpine forest about 3.3 s. Nearly all of it is the hit pass.
+- The user wants both: more realism and a cheaper frame. Report measured numbers.
+- Neighbouring pixels run in lockstep, so fewer loop turns help and skipped work inside a turn does not. The finer tuft grid without satellites cut the coast hit pass by a third. To reuse the last soil height for small plant steps was slower and changed the picture.
+- Rejected: models that hand over to far crowns at 1.45 or 1.70 km instead of `CANOPY_LIMIT_KM` 1.98. It saves about 20 % in the alpine frame, but the middle distance turns to flat dashes and gaps open.
 - Rejected: a flat colour for distant woods (visible line at the end of the models); wider pine-to-spruce ranges by a larger grid (memory); green moss-like ground cushions (read as paint).
 
 ### How to apply

@@ -4,7 +4,7 @@ import { CLOUD_SHADOW_STRIP_ROWS, needsCloudShadow } from "../cloudShadowMap";
 import { showsPatch, type Frame, type Region } from "../frame";
 import type { UniformValues } from "../gl";
 import { seenRegion, type PlanView } from "../planView";
-import { PLANT_GRID_ROWS, showsTrees, TREE_GRID_SIZE, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
+import { PLANT_GRID_COLUMNS, PLANT_GRID_ROWS, showsTrees, TREE_STRIP_ROWS, treeGridKey, treeGridOrigin } from "../treeGrid";
 import { WAVE_CASCADES, WAVE_STRIP_ROWS, waveGrid, waveMarginKm, WaveSchedule, type WaveGrid } from "../wavePatch";
 import type { BakePasses } from "./bakePasses";
 import { horizontalStrips, wholeOf, type FullscreenPass, type PassInputs } from "./fullscreenPass";
@@ -117,14 +117,14 @@ export class GpuTreeGrid {
       if (!showsPatch(frame) || !hasLandAboveWater) this.release();
       return { uniforms, textures: { treeGridTex: this.placeholder } };
     }
-    const window = (this.window ??= this.createWindow(TREE_GRID_SIZE, PLANT_GRID_ROWS));
+    const window = (this.window ??= this.createWindow(PLANT_GRID_COLUMNS, PLANT_GRID_ROWS));
     const key = treeGridKey(scene, treeOrigin, environment.uniforms);
     if (key !== this.drawnKey) {
       drawStrips(this.gpu, {
         pass: this.pass,
         inputs: { uniforms: { ...environment.uniforms, ...uniforms }, textures: environment.textures },
         view: window.levelView(0),
-        area: { x: 0, y: 0, width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS },
+        area: { x: 0, y: 0, width: PLANT_GRID_COLUMNS, height: PLANT_GRID_ROWS },
         stripRows: TREE_STRIP_ROWS,
       });
       // A filtered height of zero excludes the entire neighbourhood.

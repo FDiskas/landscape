@@ -62,6 +62,20 @@ vec2 widthRange(float tile){
   return isSlim(tile)?vec2(.80,1.30):vec2(.84,1.22);
 }
 
+/** Share of the room round it that a crown takes: neighbours crowd most of them, and a few spread out. */
+const vec2 CROWDED=vec2(.74,1.);
+
+/**
+ * Width of a plant as a share of its model's. "reach" is how far (in plant heights) it may spread from its foot, for the
+ * search looks no further than the next cells. Without a share of its own, every tall tree would end at that same limit.
+ */
+float plantWidth(float tile,vec3 seed,float reach){
+  vec2 range=widthRange(tile);
+  float room=(reach-.03)/(isSlim(tile)?CONIFER_BOX_R_F:BROADLEAF_BOX_R_F+(tile==TREE_TILE_CYPRESS?LEE_SHIFT:0.));
+  float crowded=isLowPlant(tile)?1.:mix(CROWDED.x,CROWDED.y,seed.y);
+  return min(mix(range.x,range.y,seed.y),room*crowded);
+}
+
 /** Plan direction from the sea wind to its lee: wind-shaped plants trail that way. */
 vec2 leeward(){return isOcean>.5&&dot(swell.xy,swell.xy)>.5?normalize(swell.xy):WIND_DIRECTION;}
 
@@ -75,6 +89,11 @@ const float LEAF_HAZE=.22;
 const float FULL_RELIEF_HEIGHT=11.;
 /** Share of it that the lowest shrub keeps, since its leaves are no smaller. */
 const float LEAST_RELIEF=.2;
+
+/** Most that the relief takes off the leaves of a broad crown, as a share of its height. More would eat whole clusters and leave their limb bare. */
+const float LEAST_CLUSTER=.034;
+/** Way (share of the height) out of the leaves at which a limb has tapered off, away from the trunk. */
+const float BARE_LIMB=.035;
 
 /** Top of the dome that rounds off a crown, as a share of its height, and how fast the dome falls away from the axis. */
 const float CROWN_TOP=1.01,CROWN_DOME=.30;
@@ -90,9 +109,7 @@ vec4 samplePlant(Plant plant,float tile,float reachKm,float bestM,float fp){
   float boxR=slim?CONIFER_BOX_R_F:BROADLEAF_BOX_R_F;
   bool windShaped=tile==TREE_TILE_CYPRESS;
   float shift=windShaped?LEE_SHIFT:0.;
-  vec2 range=widthRange(tile);
-  // Reserve room for sway at the widest part of each crown within the 3x3 neighbourhood.
-  float width=min(mix(range.x,range.y,plant.seed.y),(reachKm*1000./plant.height-.03)/(boxR+shift));
+  float width=plantWidth(tile,plant.seed,reachKm*1000./plant.height);
   vec3 q=plant.local/plant.height;
   float scaleM=plant.height*min(width,1.);
   float horizontal=length(q.xz)/width-boxR-shift;
@@ -140,8 +157,12 @@ vec4 samplePlant(Plant plant,float tile,float reachKm,float bestM,float fp){
       moved-=lump*relief[i]*mix(size,1.,i==2?.35:0.);
       if(i>0){hidden-=lump*(i==1?.75:.55);fresh+=lump*.9;}
     }
-    leaves+=clamp(moved+(jitterGlobal-.62)*LEAF_HAZE*mix(size,1.,.06)*(slim?.6:1.),-reach,reach);
+    float eaten=slim?reach:min(reach,LEAST_CLUSTER*scaleM);
+    leaves+=clamp(moved+(jitterGlobal-.62)*LEAF_HAZE*mix(size,1.,.06)*(slim?.6:1.),-reach,eaten);
   }
-  return vec4(leaves,sat(hidden),metres.y,sat(fresh));
+  // No thick limb ends in the open air.
+  float wood=metres.y;
+  if(!slim)wood+=max(metres.x-BARE_LIMB*scaleM,0.)*.6*smoothstep(.10,.22,length(q.xz+vec2(shift,0.)))*smoothstep(.10,.25,q.y);
+  return vec4(leaves,sat(hidden),wood,sat(fresh));
 }
 `;

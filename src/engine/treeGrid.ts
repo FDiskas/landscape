@@ -13,16 +13,21 @@ import {
 } from "./gl";
 
 export const TREE_CELL_KM = 0.006;
-export const TREE_GRID_SIZE = 1024;
-/** Shrubs and tufts of grass have finer cells and smaller windows. Both lie above the trees in the same texture, side by side. */
+/**
+ * Trees, shrubs and tufts of grass each have a window of their own, with finer cells the lower they stand. The shrubs lie
+ * beside the trees in the same texture, and the tufts above both.
+ */
+export const TREE_GRID_SIZE = 704;
+export const SHRUB_GRID_SIZE = 512;
+export const TUFT_GRID_SIZE = 1024;
 export const SHRUBS_PER_TREE_CELL = 3;
-export const TUFTS_PER_TREE_CELL = 6;
-export const LOW_PLANT_GRID_SIZE = 512;
-export const PLANT_GRID_ROWS = TREE_GRID_SIZE + LOW_PLANT_GRID_SIZE;
+export const TUFTS_PER_TREE_CELL = 12;
+export const PLANT_GRID_COLUMNS = Math.max(TREE_GRID_SIZE + SHRUB_GRID_SIZE, TUFT_GRID_SIZE);
+export const PLANT_GRID_ROWS = Math.max(TREE_GRID_SIZE, SHRUB_GRID_SIZE) + TUFT_GRID_SIZE;
 /** Farthest (km) that single shrubs and tufts are drawn. */
 export const SHRUB_LIMIT_KM = 0.4;
 export const TUFT_LIMIT_KM = 0.15;
-export const CANOPY_LIMIT_KM = 2.32;
+export const CANOPY_LIMIT_KM = 1.98;
 export const TALLEST_TREE_KM = 0.03;
 // The fractional part of the tile index stores tree height divided by this scale.
 export const TREE_HEIGHT_SCALE_KM = 0.032;
@@ -77,7 +82,7 @@ export class TreeGrid {
     const key = treeGridKey(scene, treeOrigin, environment);
     if (key !== this.previousKey) {
       this.program.use({ ...environment, ...uniforms, surfaceTex: UNIT.surface });
-      drawInStrips(gl, target.framebuffer, { width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS }, TREE_STRIP_ROWS);
+      drawInStrips(gl, target.framebuffer, { width: PLANT_GRID_COLUMNS, height: PLANT_GRID_ROWS }, TREE_STRIP_ROWS);
       // A filtered height of zero excludes the entire neighbourhood.
       bindTexture(gl, UNIT.treeGrid, gl.TEXTURE_2D, target.texture);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -100,7 +105,7 @@ export class TreeGrid {
 
   private ensureFull(): RenderTexture {
     if (this.target) return this.target;
-    const texture = createTexture2D(this.gl, { internalFormat: this.gl.RGBA32F, width: TREE_GRID_SIZE, height: PLANT_GRID_ROWS, mipmaps: true });
+    const texture = createTexture2D(this.gl, { internalFormat: this.gl.RGBA32F, width: PLANT_GRID_COLUMNS, height: PLANT_GRID_ROWS, mipmaps: true });
     try {
       this.target = { texture, framebuffer: createFramebuffer(this.gl, texture) };
       this.previousKey = "";

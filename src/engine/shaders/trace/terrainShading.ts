@@ -148,6 +148,7 @@ CoastCover coastCover(vec2 xz,Coast coast,float upness,float fp,vec4 fine){
   vec3 mats=mix(vec3(.056,.056,.032),vec3(.095,.064,.038),smoothstep(.40,.62,patches.a));
   // Mats are small and end sharply. Blurred, they would look like paint on the rock.
   c.earthColour=mix(soil,mats*(.55+.9*clumps.a),smoothstep(.55,.60,clumps.g*.62+tufts.b*.38));
+  c.earthColour=mix(c.earthColour,litterColour(xz,fp,.85),.55);
   return c;
 }
 
@@ -282,6 +283,10 @@ vec3 coastRock(vec3 rock,vec3 p,float height,float level,float tone,float fp){
   SeaGrowth growth=seaGrowth(p,height,level,fp);
   return mix(washed,growth.colour,growth.weed*.92);
 }
+
+/** How far cushions of turf differ in kind, how pale the palest and the darkest are, and how steep their sides look. */
+const float TURF_KINDS=.38,TURF_LEAN=.30;
+const vec2 PALEST_TURF=vec2(1.20,.84);
 
 /** Shades a terrain hit; plants are what the march probed there (noPlants() when it did not). */
 vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProbe plants,out Reflection ray){
@@ -488,16 +493,19 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     // Between the tufts lie litter and soil. The leaves lean, darken toward the root and pale toward the tip.
     vec3 litter=litterColour(xz,fp,1.-sward.green);
     // Wild ground wears the colours of the tufts that stand on it, fields keep their own.
-    vec3 wild=tuftColour(xz,fp,turf.tone,.86,alpine);
-    vec3 tufted=mix(grass,wild,.8*(1.-parcel.suitability))*mix(vec3(1.),mix(vec3(.70,.78,.72),vec3(1.46,1.26,1.06),turf.tone),.9);
-    tufted=mix(tufted,STANDING_STRAW.rgb,STANDING_STRAW.a*tuftsAsTint(length(xz-eye.xz))*(1.-.7*alpine)*turfShare);
+    vec3 wild=tuftColour(xz,fp,mix(.5,turf.tone,TURF_KINDS),.86,alpine);
+    vec3 tufted=mix(grass,wild,.8*(1.-parcel.suitability))*mix(PALEST_TURF.y,PALEST_TURF.x,turf.tone);
+    tufted=mix(tufted,STANDING_STRAW.rgb,STANDING_STRAW.a*tuftsAsTint(length(xz-eye.xz))*(1.-.7*alpine)*(1.-.75*sward.green)*turfShare);
     grass=mix(tufted,mix(litter,tufted,turf.leaf),turfShare);
     grass=mix(grass,floorCol,understorey*.9);
     swardShade=mix(1.,mix(.60,1.12,smoothstep(0.,.6,turf.crown)),turfShare);
     // Up close the cushions are blades and small leaves, not moss.
-    vec4 blades=detailNoise(xz,.00052,.19,fp),sprigs=detailNoise(xz,.0019,.41,fp);
-    grass*=mix(1.,max(.3,1.+(blades.g-.48)*1.8+(sprigs.b-.48)*1.1),turfShare);
-    vec2 ruffled=turf.tilt*.8+((blades.ba-.48)*1.3+(sprigs.ga-.48)*.9);
+    // Read finer than the pixel, or the filter of the noise would smear them to paint. The samples of a picture average them.
+    vec4 blades=detailNoise(xz,.00021,.19,fp*.4),sprigs=detailNoise(xz,.00067,.41,fp*.4);
+    // A blade stands before a dark gap, with nothing between the two.
+    float standing=smoothstep(.40,.56,blades.g*.55+sprigs.b*.45);
+    grass*=mix(1.,mix(.48,1.42,standing)*(1.+(sprigs.g-.48)*.7),turfShare*(1.-smoothstep(.0002,.0011,fp)));
+    vec2 ruffled=turf.tilt*TURF_LEAN+((blades.ba-.48)*1.3+(sprigs.ga-.48)*.5);
     n=normalize(n+vec3(ruffled.x,0.,ruffled.y)*turf.leaf*turfShare);
     // Shrubs too far to model feather forest edges and hedgerows into scrub instead of a hard dark strip.
     // Each bush still is a dark spot with a lit side, until a pixel holds several.
@@ -514,6 +522,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
     }
     // Up close cushions and bare soil share the ground, with a hard edge between them.
     float clumped=mix(max(turf.leaf,smoothstep(.45,.95,grassCover)),grassCover,smoothstep(.00007,.0003,fp));
+    // At its rim the turf ends blade by blade.
+    clumped*=mix(1.,mix(smoothstep(.2,.7,standing),1.,smoothstep(.35,.9,grassCover)),1.-smoothstep(.00007,.0003,fp));
     grassCover*=mix(1.,clumped/max(grassCover,.02),step(.001,grassCover));
     grassCover=sat(grassCover);
     albedo=mix(albedo,grass,grassCover);
@@ -642,7 +652,8 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   // Snow is translucent: light wraps past the terminator, so it softens instead of cutting off.
   float snowSeen=snowCover*(1.-distantWoods*.7);
   float wrapped=sat((dot(n,sunDir)+.4)/1.4);
-  float diffuse=mix(ndl,wrapped,snowSeen);
+  // Blades let the light through, so a cushion of grass has no hard dark side as a stone has.
+  float diffuse=mix(mix(ndl,wrapped*.80,.75*grassCover*(1.-distantWoods)),wrapped,snowSeen);
   // With the sun low the sky is bright all round and the lit horizon fills the shade, warmer on the sunward side.
   float lowSun=1.-smoothstep(.04,.45,sunDir.y);
   vec3 sunward=normalize(vec3(sunDir.x,0.,sunDir.z)+vec3(1e-4,0.,0.));

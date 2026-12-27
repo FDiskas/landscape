@@ -182,9 +182,20 @@ vec3 bentLimb(vec3 a,vec3 elbow,vec3 b,float t){return mix(mix(a,elbow,t),mix(el
 
 const int TWIGS=6;
 
+/** Pulls a leaf cluster in under the dome of the crown. The box of the model would cut one that reaches past it flat. */
+vec3 underDome(vec3 at,float radius,float shift){
+  vec2 out2=at.xz-vec2(shift,0.);
+  float away=length(out2),most=BROADLEAF_BOX_R-.030-radius;
+  if(away>most)at.xz=vec2(shift,0.)+out2*most/away;
+  float spread=min(away,most)/BROADLEAF_BOX_R;
+  at.y=min(at.y,1.02-.24*spread*spread-radius*.9);
+  return at;
+}
+
 vec4 evalLimbed(vec3 p,int tile){
   LimbHabit h=limbHabit(tile);
   float phase=float(h.salt)*.37;
+  float shift=tile==${TREE_TILE.cypress}?LEE_SHIFT:0.;
   vec4 plant=nothing();
   vec2 spine=trunkSpine(p.y,phase,h.lean)+vec2(h.wind*h.lean*1.9*p.y,0.);
   if(h.stem>0.){
@@ -204,7 +215,7 @@ vec4 evalLimbed(vec3 p,int tile){
     vec2 foot=trunkSpine(y0,phase,h.lean)+vec2(h.wind*h.lean*1.9*y0,0.);
     if(h.stem<=0.)foot=dir*.10*r.y;
     vec3 a=vec3(foot.x,y0,foot.y);
-    vec3 b=a+vec3(dir.x*reach,rise,dir.y*reach);
+    vec3 b=underDome(a+vec3(dir.x*reach,rise,dir.y*reach),h.cluster*.6,shift);
     vec3 elbow=mix(a,b,.5)+vec3(-dir.y,0.,dir.x)*reach*.42*(s.y-.5)-vec3(0.,h.elbow*(.5+s.z),0.);
     float size=length(b-a);
     if(length(p-mix(a,b,.6))-(.62*size+h.twig*1.4+h.cluster*2.)>SDF_RANGE)continue;
@@ -223,10 +234,10 @@ vec4 evalLimbed(vec3 p,int tile){
       float turn=j==0?(q.x-.5)*.5:(j%2==0?1.:-1.)*(.55+.85*q.x);
       vec2 out2=vec2(cos(turn)*dir.x-sin(turn)*dir.y,sin(turn)*dir.x+cos(turn)*dir.y);
       float extent=h.twig*(.45+.85*q.y);
-      vec3 tip=at+vec3(out2.x,h.twigRise+(q.z-.42)*.9,out2.y)*extent;
-      plant.y=min(plant.y,sdTaperedCapsule(p,at,tip,h.limb*.42,h.limb*.16));
       // One leaf cluster at the tip. Its size varies a lot, and some twigs are bare.
       float radius=h.cluster*(.42+.86*w.x)*(w.y<.10?.3:1.);
+      vec3 tip=underDome(at+vec3(out2.x,h.twigRise+(q.z-.42)*.9,out2.y)*extent,radius,shift);
+      plant.y=min(plant.y,sdTaperedCapsule(p,at,tip,h.limb*.42,h.limb*.16));
       vec3 rel=p-tip-vec3(0.,radius*h.flatness*.25,0.);
       rel.y/=h.flatness*(.8+.45*w.z);
       float leaf=(length(rel)-radius)*min(h.flatness,1.);
@@ -244,7 +255,6 @@ vec4 evalLimbed(vec3 p,int tile){
   // Leaves grow where the light is, so the limbs show inside the crown.
   float core=1.-smoothstep(.0,.17,length(p.xz-spine));
   plant.x+=core*(1.-smoothstep(.45,.80,p.y))*h.hollow;
-  float shift=tile==${TREE_TILE.cypress}?LEE_SHIFT:0.;
   plant.x=max(plant.x,max(max(abs(p.x-shift),abs(p.z))-(BROADLEAF_BOX_R-.012),p.y-1.045));
   plant.z=sat(1.-exp(-max(hidden-.16,0.)*1.05));
   plant.w=sat(.18+.62*smoothstep(.35,1.,nearest)+.5*(shoots-.4));

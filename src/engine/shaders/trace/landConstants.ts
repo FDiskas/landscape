@@ -1,12 +1,13 @@
 import {
   CANOPY_LIMIT_KM,
-  LOW_PLANT_GRID_SIZE,
   SHRUB_LIMIT_KM,
+  SHRUB_GRID_SIZE,
   SHRUBS_PER_TREE_CELL,
   TALLEST_TREE_KM,
   TREE_CELL_KM,
   TREE_GRID_SIZE,
   TREE_HEIGHT_SCALE_KM,
+  TUFT_GRID_SIZE,
   TUFT_LIMIT_KM,
   TUFTS_PER_TREE_CELL,
 } from "../../treeGrid";
@@ -51,6 +52,10 @@ const float TREE_CLEARING=.008;
 // these two (glade, grove), and a tree at the tree line stays this share of its height.
 const vec2 GROVE_DENSITY=vec2(.58,1.);
 const float GROVE_KM=.21, TREELINE_STUNT=.55;
+// Tile (km) of the noise that says which kind of tree rules a stand.
+const float STAND_KM=1.7;
+// Spacing (km) of the gaps that fallen trees leave in a closed canopy.
+const float WINDTHROW_KM=.105;
 // Wind in modelled trees: its direction (plan, the cloud drift's), how far a crown tip sways as a share of the tree's height, and the
 // gust's wavelength along the wind (rad per km).
 const vec2 WIND_DIRECTION=vec2(.915,.407);
@@ -83,13 +88,11 @@ const float TREE_TILE_HERB=${TREE_TILE.herb}.;
 const float SHORE_DENSITY=.72, SHORE_WOODS_KM=.020;
 // How much sparser (stand threshold) a wooded flank is on its steepest ground.
 const float FLANK_SPARSE=.12;
-// Trees, shrubs and tufts of grass stand in grids of their own, at most one plant per cell. The windows of the low plants
-// lie above the trees in the same texture, side by side, and have the same centre.
-const float TREE_WINDOW=${TREE_GRID_SIZE}.,LOW_WINDOW=${LOW_PLANT_GRID_SIZE}.;
+// Trees, shrubs and tufts of grass stand in grids of their own, at most one plant per cell. Their windows share one texture
+// and have the same centre: the shrubs lie beside the trees, the tufts above both.
+const float TREE_WINDOW=${TREE_GRID_SIZE}.,SHRUB_WINDOW=${SHRUB_GRID_SIZE}.,TUFT_WINDOW=${TUFT_GRID_SIZE}.,TUFT_ROW=${Math.max(TREE_GRID_SIZE, SHRUB_GRID_SIZE)}.;
 const float SHRUBS_PER_TREE_CELL=${SHRUBS_PER_TREE_CELL}.,TUFTS_PER_TREE_CELL=${TUFTS_PER_TREE_CELL}.;
 const float SHRUB_CELL=TREE_CELL/SHRUBS_PER_TREE_CELL,TUFT_CELL=TREE_CELL/TUFTS_PER_TREE_CELL;
-// Tufts per cell of their grid: one that is placed there, and smaller ones round it.
-const int TUFT_OFFSPRING=5;
 // Beyond these distances (km) shrubs and tufts are a tint of the ground.
 const float SHRUB_RANGE=${SHRUB_LIMIT_KM},TUFT_RANGE=${TUFT_LIMIT_KM};
 // No shrub and no tuft stands higher (km) than these.

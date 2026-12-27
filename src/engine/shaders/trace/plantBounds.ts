@@ -24,6 +24,9 @@ struct SceneGaps{float soil;float level;float stride;vec4 plant;};
 struct SceneGaps{float soil;float level;float stride;PlantSample plants;};
 #endif
 
+/** Height (m) over the ground within which its exact height counts, also where a ray does not touch it: the soft edge of a shadow. */
+float soilMargin=0.;
+
 /** What a ray measures at a point t (km) along it. "blurred" is the distance at which the camera would see the ground as unsharp. */
 SceneGaps sceneGaps(vec3 p,float t,float blurred,float exactWithin,bool needSoil){
   vec2 bed=textureLod(heightTex,p.xz/tileSize,0.).rg;
@@ -35,7 +38,9 @@ SceneGaps sceneGaps(vec3 p,float t,float blurred,float exactWithin,bool needSoil
     // Outside the coast a stride may lead up to its edge, but not over it: a stack can stand close behind.
     if(isOcean>.5&&t<COAST_RANGE.y)stride=COAST_LEAST_STRIDE_KM+.0012*t+.001*LEAST_RUN*max(beyond,0.);
     if(isOcean>.5&&t<COAST_RANGE.y&&beyond<0.){
+      rayOverSea=(p.y-bed.y)*1000.-soilMargin;
       Coast coast=coastAt(p.xz,bed,t*pixelAngle);
+      rayOverSea=NO_RAY;
       lift=(bed.y+coast.ground*.001-bed.x)*coastFade(t);
       bed.x+=lift;
       // A face stands beside the ray, not below it. A stride as long as the gap straight down would step through it.

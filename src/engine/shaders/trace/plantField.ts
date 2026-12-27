@@ -69,32 +69,21 @@ void addPlants(vec3 p,Plot plot,float exactWithin,inout PlantSample plants){
     // All four weights in the level-one read are positive at cell centres. The four 2x2 blocks hold every cell of the 3x3 query.
     if(textureLod(treeGridTex,(grid.corner+home+.5)/vec2(textureSize(treeGridTex,0)),1.).w==0.)continue;
     ivec2 origin=ivec2(grid.origin)+ivec2(home);
-    // Round each tuft stand smaller ones of its kind, so that they close to a sward.
-    int offspring=kind==2?TUFT_OFFSPRING:1;
-    for(int k=0;k<9*offspring;k++){
-      int cellIndex=k/offspring,child=k%offspring;
-      ivec2 cell=origin+ivec2(cellIndex%3-1,cellIndex/3-1);
+    for(int k=0;k<9;k++){
+      ivec2 cell=origin+ivec2(k%3-1,k/3-1);
       vec4 stem=texelFetch(treeGridTex,ivec2(grid.corner)+cell-ivec2(grid.origin),0);
       if(stem.w==0.)continue;
       // Thin the population across the transition. Shrinking every plant left a ring of tiny dark marks.
       if(isThinned(cell,kind,grid.shown))continue;
       float height=fract(stem.w)*TREE_HEIGHT_SCALE;
       float tile=floor(stem.w);
-      if(child>0){
-        vec3 r=hashCell(ivec3(cell,40+child),389u);
-        vec2 away=(r.xy-.5)*vec2(1.5)*grid.cell;
-        stem.xz+=away;
-        stem.y-=dot(away,plot.normal.xz)/max(plot.normal.y,.3);
-        height*=mix(.30,.88,r.z*r.z);
-        if(r.z>.72&&tile==TREE_TILE_SEEDING)tile=TREE_TILE_TUSSOCK;
-      }
 #ifndef FOLIAGE_VOLUME
       float limit=best.x;
 #else
       float limit=max(plants.solid.x,plants.crownGap+rim*.001);
 #endif
-      // A 3x3 neighbourhood covers one cell of reach in every direction, less by what a small one stands off its cell.
-      float reach=grid.cell*(child>0?.24:.98);
+      // A 3x3 neighbourhood covers one cell of reach in every direction.
+      float reach=grid.cell*.98;
       float rise=p.y-stem.y;
       float above=rise-height*1.06;
       if(above>=limit)continue;
@@ -111,7 +100,7 @@ void addPlants(vec3 p,Plot plot,float exactWithin,inout PlantSample plants){
 #endif
         continue;
       }
-      vec3 seed=hashCell(ivec3(cell,7+kind+child*5),211u);
+      vec3 seed=hashCell(ivec3(cell,7+kind),211u);
       Plant plant=Plant((p-stem.xyz)*1000.,height*1000.,seed,p);
       plant.local.xz-=trunkSway(plant);
 #ifndef FOLIAGE_VOLUME

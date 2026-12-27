@@ -24,10 +24,14 @@ updated: 2026-12-27
 - Rejected: outlined rock joints (crackle, masonry); contour-line rock joints (look like scribbles); foam from marbled noise without holes (looks solid).
 
 ### How to apply
-- Cost on an RTX 4080 SUPER, WebGPU, 1600x900, total GPU time until refined: acceptance coast 10.7 s (refined after 25 s), plain shore 3.6 s (13 s). Compare totals at equal size, not pass medians: strips are paced to a fixed time. WebGL first load at 640x360: 65 s against 40 s.
+- Cost on an RTX 4080 SUPER, WebGPU, 1600x900, total GPU time until refined: acceptance coast 9.8 s (refined after 25 s), plain shore 3.6 s (13 s). Compare totals at equal size, not pass medians: strips are paced to a fixed time. WebGL first load at 640x360: 65 s against 40 s.
 - Call `groundHeight` once, in a loop: eight separate calls took the WebGL load to about 200 s.
 - WebGPU accepts GLSL reserved names (`flat`), WebGL does not start with them. `trace.test.ts` checks names; still open `?renderer=webgl` after a shader change.
 - After a change to `coast.ts` or `march.ts`, look at a fjord, a cove from above and a hillside behind the coast; the artifacts showed there, not in the main frame.
 - Stored posters, previews and VR pictures are keyed by `PREVIEW_RENDERER_VERSION` (package.json version). They keep the old coast until the version rises and `bun run previews` and `bun run vr-scenes` run.
+
+- Rocks: `rayOverSea` lets a ray high over the tallest rock skip the search in `standRocks`, which halves the hit pass by the sea.
+- Foam: `c.reach` must change smoothly inside one rock. A rock with a low head (`DRY_HEAD`) has its sides under water, and a hard test there paints a solid white patch on the sea.
+- All tiers need the doubled `marchSteps` by the sea. With fewer steps far hills get ragged holes.
 
 Related: [[seabed-and-tides]], [[shader-source-layout]], [[tree-structure-and-ecology]], [[renderer-gotchas]]

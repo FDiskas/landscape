@@ -143,6 +143,21 @@ vec2 rocksWanted(vec2 xz){
     (.16+.62*cluster)*smoothstep(-1.6,.6,offshore)*(1.-smoothstep(4.,11.,offshore)));
 }
 
+/** Greatest height of a rock as a share of the greatest radius and flatness of its kind. */
+const float HIGHEST_ROCK=1.55;
+/** Height (m) of a rock's head from which the sea foams round it. The worn sides of a lower one lie under water. */
+const float DRY_HEAD=1.1;
+/** Distance (m) by which the edge of dry land draws away for each metre that a rock lacks to that. */
+const float AWASH_RUN=20.;
+/** Clearance (m) over the highest rock from which a ray need not look for the rocks below it. */
+const float OVER_ROCKS=1.5;
+/**
+ * Height (m) over the sea of the ray that asks coastAt. Rocks that it passes far above only limit its stride, and the
+ * search for them is most of the cost of a coast. Whoever asks for the ground itself leaves it below everything.
+ */
+const float NO_RAY=-1e4;
+float rayOverSea=NO_RAY;
+
 /** Whether coastAt is asked for the floor under the water. Rays above it have no use for the stones that lie down there. */
 bool underWater=false;
 
@@ -161,6 +176,8 @@ void standRocks(inout Coast c,vec2 metres,vec4 wanted,vec3 bends,vec3 joints,vec
     // What stays under water stands in no ray's way above it.
     bool drowned=kind>1&&bed+rock.z*rock.w*1.7<0.;
     if(drowned&&!underWater)continue;
+    float over=rayOverSea-(kind<2?0.:bed)-rock.z*rock.w*HIGHEST_ROCK;
+    if(over>OVER_ROCKS){c.clear=min(c.clear,over);continue;}
     if(!drowned)c.clear=min(c.clear,ROCK_UNSEEN[kind]);
     vec3 broken=kind==0?bends:kind==2?chips:joints;
     vec2 home=floor(metres/rock.x);
@@ -192,10 +209,11 @@ void standRocks(inout Coast c,vec2 metres,vec4 wanted,vec3 bends,vec3 joints,vec
       float worn=sat(.5+.5*(top-side)/(.30*height));
       float stands=(kind<2?0.:bed)+mix(top,side,worn)-.30*height*worn*(1.-worn)*step(edge,1.)-1.5*height*sunk;
       c.ground=max(c.ground,stands);
-      // Only a rock that breaks the surface has an edge of dry land.
-      if(kind>1&&bed+height<.4)continue;
+      // Only a rock that breaks the surface has an edge of dry land. The floor under it slopes, so this may not switch
+      // within one rock: the sea would paint a part of it white.
+      float awash=max(DRY_HEAD-((kind<2?0.:bed)+top-1.5*height*sunk),0.);
       // Its reach ends softly, or the foam round it would be cut off along a line.
-      c.reach=min(c.reach,(edge-1.+.86*sunk)*radius/max(.001,1.-smoothstep(1.3,2.6,edge)));
+      c.reach=min(c.reach,(edge-1.+.86*sunk)*radius/max(.001,1.-smoothstep(1.3,2.6,edge))+AWASH_RUN*awash);
     }
   }
 }
