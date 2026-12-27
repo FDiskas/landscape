@@ -2,7 +2,7 @@
 name: split-webgl-trace
 description: On Windows (Direct3D) the WebGL camera pass is seven small shaders that hand over whole-number textures, because the single one never finishes compiling
 keywords: [webgl, split, SplitTrace, splitFrame, direct3d, angle, d3d11, compile, freeze, never finishes, multiple render targets, planetShare]
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 ### Rule / Fact
@@ -18,7 +18,7 @@ updated: 2026-12-26
 ### How to apply
 - **One output texture per pass** (in WebGL). ANGLE prepares a shader for its first output only. With two, `hit` compiled again at the first draw and stopped the page for 7 s.
 - WebGL refuses a draw whose input is also its output, even if the shader does not read it: `standIns`.
-- To check the split against the single shader, start Chrome with `--use-angle=gl` (single) and again with `UNMASKED_RENDERER_WEBGL` patched to contain "Direct3D" (split). Do not compare Direct3D with WebGPU for this: the terrain bake moves shores and trees a little under Direct3D.
+- To check the split against the single shader, start Chrome with `--use-angle=gl` (single) and again with `UNMASKED_RENDERER_WEBGL` patched to contain "Direct3D" (split). Direct3D against WebGPU also works as a rough check (mean about 1 of 255 on the acceptance coast).
 - A reload while passes still compile stops the page until they are done ([[gpu-process-freezes]]); WebGL has no warm-up worker.
 
 Related: [[draft-camera-shader]], [[shader-compile-time]], [[shader-source-layout]]

@@ -190,8 +190,8 @@ void main(){
   float texelOceanProx=1.-smoothstep(.02,.28,minCoast);
 
   // Per-texel geographic biome signals matching earthBiome.ts so transitions across recenter boundaries stay seamless.
-  float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
-  float lonDeg=atan(ecef.z,ecef.x)*(180./PI);
+  vec2 latLonDeg=ecefToLatLon(ecef)*(180./PI);
+  float latDeg=latLonDeg.x,lonDeg=latLonDeg.y;
   float namibKalahari=geoRegion(latDeg,lonDeg,-30.,-16.,11.,25.,3.5);
   float namibDunes=geoRegion(latDeg,lonDeg,-27.5,-21.,13.5,17.5,2.2);
   float coloradoSw=geoRegion(latDeg,lonDeg,26.,40.5,-119.,-104.,3.5);

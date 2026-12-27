@@ -3,10 +3,29 @@
  * `earthDemTex`, half as many as it has columns. The relief of the region around the view lies in the rows after it.
  */
 export const EARTH_MAP = /* glsl */ `
+/**
+ * What atan(y,x) should give, to within 3 m on the ground. Direct3D's own atan is up to 75 m off and its asin 430 m,
+ * which moved every coast there. So nothing that finds a place on the Earth may use those two.
+ */
+float preciseAngle(float y,float x){
+  const float TAN_EIGHTH_PI=.41421356;
+  float along=max(abs(x),abs(y)),across=min(abs(x),abs(y));
+  bool isSteep=across>TAN_EIGHTH_PI*along;
+  float slope=isSteep?(across-along)/(across+along):across/max(along,1e-20);
+  float s2=slope*slope;
+  float angle=slope+slope*s2*(-.333329491539+s2*(.199777106478+s2*(-.138776856032+s2*.0805374449538)));
+  if(isSteep)angle+=PI/4.;
+  if(abs(y)>abs(x))angle=PI/2.-angle;
+  if(x<0.)angle=PI-angle;
+  return y<0.?-angle:angle;
+}
+
+/** Latitude (x) and longitude (y) in radians. */
+vec2 ecefToLatLon(vec3 ecef){return vec2(preciseAngle(ecef.y,length(ecef.xz)),preciseAngle(ecef.z,ecef.x));}
+
 vec2 ecefToEarthUv(vec3 ecef){
-  float lat=asin(clamp(ecef.y,-1.,1.));
-  float lon=atan(ecef.z,ecef.x);
-  return vec2(lon/TAU+.5,.5-lat/PI);
+  vec2 latLon=ecefToLatLon(ecef);
+  return vec2(latLon.y/TAU+.5,.5-latLon.x/PI);
 }
 
 vec2 earthMapSize(){

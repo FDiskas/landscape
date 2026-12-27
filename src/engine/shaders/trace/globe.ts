@@ -149,8 +149,8 @@ vec3 shadeGlobeHit(vec3 p,vec3 rd,float tHit,float cloudVis){
   GlobeLand ground=globeLand(ecef);
   float inlandWater=ground.inland;
   float elevKm=ground.height;
-  float latDeg=asin(clamp(ecef.y,-1.,1.))*(180./PI);
-  float lonDeg=atan(ecef.z,ecef.x)*(180./PI);
+  vec2 latLonDeg=ecefToLatLon(ecef)*(180./PI);
+  float latDeg=latLonDeg.x,lonDeg=latLonDeg.y;
   float absLat=abs(latDeg);
   float orbitalShare=mix(smoothstep(8.,32.,cameraAltitudeKm),1.,orbitalBlend());
 

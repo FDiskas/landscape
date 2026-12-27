@@ -1,7 +1,7 @@
 ---
 name: seabed-and-tides
-description: How the sea floor under shallow water is built, lit and overgrown, when caustics may show, ground swell, measured cost, and the WebGL coastline difference
-keywords: [seabed, sea floor, shallow water, caustics, seaweed, algae, tide zone, sand, platform, swell, webgl coastline]
+description: How the sea floor under shallow water is built, lit and overgrown, when caustics may show, ground swell, measured cost, and why no shader may place the Earth with asin or atan
+keywords: [seabed, sea floor, shallow water, caustics, seaweed, algae, tide zone, sand, platform, swell, webgl coastline, asin, atan, inside a cliff]
 source: user seabed task Dec 2026
 updated: 2026-12-27
 ---
@@ -23,7 +23,8 @@ updated: 2026-12-27
 
 ### How to apply
 - Cost on an RTX 4080 SUPER, WebGPU, acceptance coast, wall time until refined: 960x540 13.2 s (9.7 s before the seabed work), 1600x900 30.0 s (21.8 s before). The sea floor itself is about 0.8 s at 960x540; the other 2.7 s were not split further.
-- WebGL (Direct3D) shows the acceptance coast without its rocks and cliffs, only their reflection. It bakes another coastline there than WebGPU. Older than the wave work of Dec 2026. Cause not known, so do not compare the two there.
+- WebGL and WebGPU bake the same coast (mean 0.014 m apart at 2048²), so the two can be compared there. **Find places on the Earth with `ecefToLatLon` (`earthMap.ts`), never with `asin` or `atan`:** Direct3D's are up to 430 m and 75 m off on the ground, which bakes another coast. `earthMap.test.ts` guards this.
+- Land gone but its reflection there means that the camera is inside a cliff: `TerrainBake.groundHeight` knows only the plain heightfield, `coastAt` adds up to about 17 m. Each camera ray then hits at distance 0, which `splitFrame.ts` reads as no hit. Either renderer can do this.
 - Check golden light (no caustics), noon (caustics on open floor only) and a cove from above.
 
 Related: [[coast-form-and-surf]], [[shader-source-layout]], [[shader-compile-time]]
