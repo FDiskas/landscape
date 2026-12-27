@@ -85,6 +85,7 @@ export class LiveView {
           pastTanHalfFov: before.tanHalfFov,
           hasPast: follows ? 1 : 0,
           isFrozen: this.shows(frame, basis) ? 1 : 0,
+          elapsed: follows && this.frame ? frame.time - this.frame.time : 0,
         },
         textures: { traced: traced.light, tracedStats: traced.stats, past: past.light, pastTrack: past.track },
       },

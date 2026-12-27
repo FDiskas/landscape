@@ -47,7 +47,7 @@ import { BAKE_TREE_VOLUME } from "./shaders/bakeTree";
 import { FINISH } from "./shaders/finish";
 import { BLOCK_SIZE, REFINEMENT, WARMUP_SAMPLES } from "./shaders/refinement";
 import { WavePatch } from "./wavePatch";
-import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
+import { CLOUD_SHADOW_PASS, SHORE_PASS, TREE_GRID_PASS, WAVE_PASS, traceShader } from "./shaders/trace";
 import { earthTextureRows, needsRegionMap, regionMapSize, RegionRelief } from "./regionRelief";
 import { GlRegionTextures } from "./glRegionTextures";
 import { isPlanetView, TraceChoice, type TraceScope } from "./traceChoice";
@@ -73,6 +73,7 @@ const MOBILE_STARTUP_SLICES = 8;
 
 interface Programs extends TerrainPrograms {
   readonly waves: ShaderProgram;
+  readonly shore: ShaderProgram;
   readonly cloudShadow: ShaderProgram;
   readonly refinement: ShaderProgram;
   readonly noise: ShaderProgram;
@@ -132,6 +133,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
       surface: createProgram(gl, BAKE_SURFACE, "Surface"),
       shadow: createProgram(gl, BAKE_SHADOW, "Shadow"),
       waves: createProgram(gl, WAVE_PASS, "Breaking waves"),
+      shore: createProgram(gl, SHORE_PASS, "Shore map"),
       cloudShadow: createProgram(gl, CLOUD_SHADOW_PASS, "Cloud shadow"),
       refinement: createProgram(gl, REFINEMENT, "Preview refinement"),
       probe: createProgram(gl, BAKE_PROBE, "Probe"),
@@ -167,7 +169,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     });
     this.terrain = new TerrainBake(this.terrainTextures);
     this.treeGrid = new TreeGrid(gl, this.programs.treeGrid);
-    this.waves = new WavePatch(gl, this.programs.waves, {
+    this.waves = new WavePatch(gl, this.programs, {
       surfaceFormat: this.capabilities.surfaceFormat,
       deviceClass: this.capabilities.deviceClass,
     });

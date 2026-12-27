@@ -18,6 +18,8 @@ uniform vec3 pastEye, pastForward, pastRight, pastUp;
 uniform float tanHalfFov, pastTanHalfFov, hasPast;
 // One when nothing moves at all, so the earlier picture is right everywhere.
 uniform float isFrozen;
+// Time (s) of the scene since the earlier picture.
+uniform float elapsed;
 layout(location=0) out vec4 light;
 // x distance (km) of what the pixel shows, y how many frames it is built from.
 layout(location=1) out vec4 track;
@@ -33,6 +35,9 @@ const float SAME_GROUND=.008;
 const float MEMORY_WHEN_FAST=0.;
 const vec2 FAST_SHIFT=vec2(.004,.03);
 const float STANDING_SHIFT=.0005;
+/** Frames kept of moving water, whose glints do not run along with it, and the speed (m/s) from which it counts as moving. */
+const float MEMORY_ON_WATER=7.;
+const float MOVING_WATER=.4;
 /** Fall-off of a ray's weight with its distance from the pixel, in traced pixels (alone, and with earlier frames) and in picture pixels. */
 const float SOFT_RECONSTRUCTION=1.7;
 const float RECONSTRUCTION=4.;
@@ -64,11 +69,11 @@ vec4 sharpPast(vec2 uv){
   return max(sum/weight,vec4(0));
 }
 
-/** Where a point at a distance along this pixel's ray was on the earlier picture, and how far away; negative when it was not. */
-vec3 pastPosition(vec2 uv,float distanceKm){
+/** Where a point at a distance along this pixel's ray was on the earlier picture, and how far away; negative when it was not. "moved" is its own way (km) since. */
+vec3 pastPosition(vec2 uv,float distanceKm,vec3 moved){
   vec2 plane=(2.*uv-1.)*vec2(resolution.x/resolution.y,1.);
   vec3 ray=normalize(camForward+tanHalfFov*(plane.x*camRight+plane.y*camUp));
-  vec3 seen=eye-pastEye+ray*distanceKm;
+  vec3 seen=eye-pastEye+ray*distanceKm-moved;
   float depth=dot(seen,pastForward);
   if(depth<=0.)return vec3(-1);
   vec2 onPlane=vec2(dot(seen,pastRight),dot(seen,pastUp))/(depth*pastTanHalfFov);
@@ -84,6 +89,7 @@ void main(){
   float picturePerTraced=resolution.y/tracedSize.y;
 
   vec4 sum=vec4(0),softSum=vec4(0),square=vec4(0);
+  vec3 speed=vec3(0);
   float weights=0.,softWeights=0.,evidence=0.,closeness=0.,middleDistance=1e9;
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     ivec2 p=middle+ivec2(x,y);
@@ -100,7 +106,9 @@ void main(){
     softWeights+=soft;
     square+=soft*c*c;
     evidence=max(evidence,exp(-SHARPNESS*d*picturePerTraced*picturePerTraced));
-    float distanceKm=texelFetch(tracedStats,p,0).z;
+    vec4 seen=texelFetch(tracedStats,p,0);
+    float distanceKm=seen.z;
+    speed+=soft*seen.xwy;
     closeness+=soft/max(distanceKm,1e-5);
     if(x==0&&y==0)middleDistance=distanceKm;
   }
@@ -109,7 +117,7 @@ void main(){
   vec4 deviation=sqrt(max(square/softWeights-mean*mean,vec4(0)));
 
   // Shifts follow one over the distance. Averaged like the light, they show no steps between traced pixels.
-  vec3 before=pastPosition(uv,softWeights/closeness);
+  vec3 before=pastPosition(uv,softWeights/closeness,speed*(elapsed*.001/softWeights));
   bool inside=hasPast>0.&&all(greaterThan(before.xy,vec2(0)))&&all(lessThan(before.xy,vec2(1)));
   float memory=0.;
   vec4 old=fresh;
@@ -123,6 +131,9 @@ void main(){
     float moved=smoothstep(SAME_GROUND,4.*SAME_GROUND,abs(pastSeen.x-before.z)/before.z)*smoothstep(0.,STANDING_SHIFT,shift);
     memory*=1.-moved;
     memory=min(memory,mix(LONGEST_MEMORY,MEMORY_WHEN_FAST,smoothstep(FAST_SHIFT.x,FAST_SHIFT.y,shift)));
+    float runs=smoothstep(0.,MOVING_WATER,length(speed)/softWeights);
+    memory=min(memory,mix(LONGEST_MEMORY,MEMORY_ON_WATER,runs));
+    moved=max(moved,.6*runs);
     vec4 reach=mix(LOOSE_CLIP,TIGHT_CLIP,moved)*deviation+.004;
     vec4 kept=isFrozen>0.?old:clamp(old,min(mean-reach,fresh),max(mean+reach,fresh));
     float changed=length((old-kept).rgb)/(.02+length(deviation.rgb)+.25*length(mean.rgb));

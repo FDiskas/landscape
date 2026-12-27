@@ -23,7 +23,7 @@ updated: 2026-12-27
 
 ### How to apply
 - Cost on an RTX 4080 SUPER, WebGPU, acceptance coast, wall time until refined: 960x540 13.2 s (9.7 s before the seabed work), 1600x900 30.0 s (21.8 s before). The sea floor itself is about 0.8 s at 960x540; the other 2.7 s were not split further.
-- WebGL and WebGPU bake different coastlines at the same place, also before the seabed work. Cause not known. A camera near the shore can stand inside land in WebGL, so do not compare the two there.
+- WebGL (Direct3D) shows the acceptance coast without its rocks and cliffs, only their reflection. It bakes another coastline there than WebGPU. Older than the wave work of Dec 2026. Cause not known, so do not compare the two there.
 - Check golden light (no caustics), noon (caustics on open floor only) and a cove from above.
 
 Related: [[coast-form-and-surf]], [[shader-source-layout]], [[shader-compile-time]]

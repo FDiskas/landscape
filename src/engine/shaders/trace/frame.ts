@@ -8,7 +8,6 @@ import {
   REFLECTION_WEIGHTS,
   SAMPLE_AVERAGE,
   SAMPLE_STATISTICS,
-  SPRAY_LIGHT,
   SUN_GLARE,
 } from "./framePieces";
 
@@ -57,8 +56,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
   bool aboveAllClouds=pointAltitudeKm(ro)>max(cloudShellTop,maxHeight)+.4&&cloudShellBase>maxHeight+.15;
   tEnd=MAX_DIST;
   float tCloudEnd=1e9;
-  float spray=0.;
-  vec3 sprayPoint=vec3(0);
+  vec4 spray=vec4(0,0,0,1);
   float open=0.;
   float veil=1.;
   vec4 cloud=vec4(0,0,0,1);
@@ -100,7 +98,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
       PlantProbe plants;
       bool wet;
 
-      float tHit=traceTerrain(ro,rd,tLocalMax,steps,cone,plants,wet,spray,sprayPoint);
+      float tHit=traceTerrain(ro,rd,tLocalMax,steps,cone,plants,wet);
       if(tHit>0.&&wet){tWater=tHit;tHit=-1.;}
       float hitRadius=0.;
       if(tHit>0.){
@@ -160,6 +158,7 @@ vec4 renderLocalView(vec3 ro,vec3 rd,float jitter,float cone,out Reflection ray,
           tCloudEnd=1e9;
         }
       }
+      if(!secondary)spray=seaSpray(ro,rd,veil>0.?tEnd:MAX_DIST,jitter);
       if(veil>0.){
         AirLayer path=airBetween(ro,rd,tEnd,air);
         color=color*path.transmit+path.glow;
@@ -181,13 +180,11 @@ ${SUN_GLARE}  vec4 rain=rainVolume(ro,rd,cloud.a<CLOUD_SHOWS?min(tEnd,cloudDista
 #ifdef VIEW_DISTANCE
   if(!secondary)viewEffects=vec3(viewEffects.x*cloud.a*rain.a,1.-rain.a,sunlitRain);
 #endif
-  if(spray>.001){
-${SPRAY_LIGHT}    color=mix(color,lit,opacity);
-    ray.weight*=1.-opacity;
+  color=color*spray.a+spray.rgb;
+  ray.weight*=spray.a;
 #ifdef VIEW_DISTANCE
-    if(!secondary)viewEffects*=1.-opacity;
+  if(!secondary)viewEffects*=spray.a;
 #endif
-  }
   // The fog lies on the ground, in front of the clouds when viewed from the valleys, and under opaque decks from above.
 #ifdef VIEW_DISTANCE
   if(!secondary)viewDistance=cloud.a<CLOUD_SHOWS?min(tEnd,cloudDistance):tEnd;
@@ -285,7 +282,7 @@ ${PIXEL_RAY}  vec4 result=renderView(eye,rd,jitter);
   vec4 previous=texelFetch(history,localPixel,0);
   previous.rgb=accumulated(previous.rgb);
 #ifdef SAMPLE_STATS
-${SAMPLE_AVERAGE}  stats=stillPicture?vec4(viewEffects.xy,viewDistance,viewEffects.z):vec4(spread,count+1.,viewDistance,0.);
+${SAMPLE_AVERAGE}  stats=stillPicture?vec4(viewEffects.xy,viewDistance,viewEffects.z):movingPicture?vec4(0,0,viewDistance,0):vec4(spread,count+1.,viewDistance,0.);
 #else
   vec4 average=mix(result,previous,blend);
 #endif

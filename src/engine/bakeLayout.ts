@@ -8,6 +8,8 @@ export const UNIT = {
   wave: 5, flow: 7, coast: 8, treeGrid: 6, cloudShadow: 14, refinement: 15,
   // Global bloom & light-shaft guide bound during tiled still resolve.
   bloomGuide: 1,
+  // Past the units of a split camera trace: only the pass that draws the waves reads the shore under them.
+  shore: 23,
 } as const;
 
 /** Texture units of what the passes of a split camera trace hand over, by the name of the shader's input. */

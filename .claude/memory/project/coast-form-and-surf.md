@@ -11,7 +11,7 @@ updated: 2026-12-27
 - User rule: no visible patterns (parallel bands, white foam ribbon, regular ripples), and no foam brighter than the sky.
 - The coast has two scales. Bays above 200 m are in the baked terrain (`coastalBends`, `bake.ts`); on steep land only the bays cut deeper. A lift of the points moves the shoreline and buries saved cameras in land. Cliffs, ledges, stacks and shore rocks are in `trace/coast.ts`, added by `groundSample`, because a 47 m texel cannot hold them.
 - `cliffProfile` (`coast.ts`) builds the foot of a cliff: wave-cut platform, talus, fallen blocks, bench, brink. Under water every coast has a wave-cut platform, then a gradual descent ([[seabed-and-tides]]).
-- Surf and foam are in `trace/surf.ts` and follow the real shore distance and depth. Thin foam fades as a whole; cut by a threshold it leaves white specks.
+- Waves, surf, foam and spray, at the coast and at sea: [[sea-waves-and-spray]].
 - `seaRoughness` (`waves.ts`) calms the lee of the land, so ripples differ between sheltered and open water.
 - By the sea the shadow march reaches 340 m (`COAST_SHADOW_REACH`), for cliff shadows on the water.
 

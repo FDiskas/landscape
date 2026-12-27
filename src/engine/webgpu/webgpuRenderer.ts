@@ -211,7 +211,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       earthDem: this.earthDemTexture,
     });
     this.terrain = new TerrainBake(this.terrainTextures);
-    this.waves = new GpuWavePatch(gpu, this.passes.waves, deviceClass);
+    this.waves = new GpuWavePatch(gpu, this.passes, deviceClass);
     this.treeGrid = new GpuTreeGrid(gpu, this.passes.treeGrid, this.copier);
     this.cloudShadow = new GpuCloudShadow(gpu, this.passes.cloudShadow, deviceClass);
     this.starCubes = new GpuStarCubes(gpu, this.copier);

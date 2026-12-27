@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CLOUD_SHADOW_PASS, traceShader } from "./trace";
+import { CLOUD_SHADOW_PASS, SHORE_PASS, WAVE_PASS, traceShader } from "./trace";
 import { CLOUDS } from "./trace/clouds";
 
 /** Names that the shader gives to more than one constant. WebGL 2 refuses them; WebGPU silently takes one. */
@@ -22,13 +22,11 @@ function reservedNames(source: string): string[] {
 
 describe("camera shader", () => {
   test("gives no variable a reserved name", () => {
-    expect(reservedNames(traceShader("solid"))).toEqual([]);
-    expect(reservedNames(CLOUD_SHADOW_PASS)).toEqual([]);
+    for (const shader of [traceShader("solid"), CLOUD_SHADOW_PASS, SHORE_PASS, WAVE_PASS]) expect(reservedNames(shader)).toEqual([]);
   });
 
   test("names every constant once", () => {
-    expect(repeatedConstants(traceShader("solid"))).toEqual([]);
-    expect(repeatedConstants(CLOUD_SHADOW_PASS)).toEqual([]);
+    for (const shader of [traceShader("solid"), CLOUD_SHADOW_PASS, SHORE_PASS, WAVE_PASS]) expect(repeatedConstants(shader)).toEqual([]);
   });
 });
 

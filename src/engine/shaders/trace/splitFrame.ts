@@ -7,7 +7,6 @@ import {
   REFLECTION_WEIGHTS,
   SAMPLE_AVERAGE,
   SAMPLE_STATISTICS,
-  SPRAY_LIGHT,
   SUN_GLARE,
 } from "./framePieces";
 
@@ -154,19 +153,14 @@ void main(){
   int steps=marchSteps(fine);
   PlantProbe plants;
   bool wet;
-  float spray;
-  vec3 sprayPoint;
-  float tHit=traceTerrain(ro,rd,tLocalMax,steps,cone,plants,wet,spray,sprayPoint);
+  float tHit=traceTerrain(ro,rd,tLocalMax,steps,cone,plants,wet);
   if(tHit>0.&&wet){tWater=tHit;tHit=-1.;}
   if(length((ro+rd*tHit).xz)>LOCAL_PATCH_LIMIT_KM)tHit=-1.;
   bool onWater=tHit<=0.&&tWater<MAX_DIST&&length((ro+rd*tWater).xz)<=LOCAL_PATCH_LIMIT_KM;
 
   LandHit hit=LandHit(tHit>0.?tHit:onWater?-tWater:0.,plants,vec3(0),0.);
-  if(spray>.001){
-${SPRAY_LIGHT}
-    hit.spray=lit;
-    hit.sprayOpacity=opacity;
-  }
+  vec4 spray=secondary?vec4(0,0,0,1):seaSpray(ro,rd,hit.distance==0.?MAX_DIST:abs(hit.distance),jitter);
+  if(spray.a<1.)hit=LandHit(hit.distance,plants,spray.rgb/(1.-spray.a),1.-spray.a);
   hitOut=packHit(hit);
 }
 `;
@@ -356,6 +350,12 @@ void main(){
 ${SAMPLE_AVERAGE}  frag=average;
   vec4 view=texelFetch(viewTex,layerPixel,0)*vec2(1.-globeBlend,1).xxyx;
   stats=stillPicture?view:vec4(spread,count+1.,view.z,0.);
+  if(movingPicture)stats=vec4(0,0,view.z,0);
+  if(movingPicture&&isOcean>.5&&view.x>0.){
+    vec2 uv=(2.*(tileOrigin+gl_FragCoord.xy+subpixel)-fullResolution)/fullResolution.y;
+    vec3 rd=normalize(camForward+tanHalfFov*(uv.x*camRight+uv.y*camUp));
+    stats.xyw=seaVelocity((eye+rd*view.z).xz).xzy;
+  }
 #else
   frag=mix(result,previous,blend);
 #endif

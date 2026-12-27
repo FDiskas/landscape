@@ -41,6 +41,10 @@ uniform float windPhase;
 uniform vec3 rockTint, desertSand;
 uniform sampler2D flowTex;
 uniform highp sampler2DArray coastTex;
+// Wave vector (radians per metre), height and phase of each wave of the swell and the chop: see seaSpectrum.ts.
+uniform vec4 seaWaves[26];
+// How far those of each train draw their crests to a point.
+uniform vec2 seaPinch;
 uniform vec4 swell, chop, inlandAbsorption, marineAbsorption, inlandScatter, marineScatter;
 uniform vec3 swellShape, chopShape, inlandSolids, marineSolids, inlandFoam, marineFoam;
 uniform float dischargeScale, windSpeed, currentRapids, suspendedLoad, frozenBanks, waterDetail, declinationDeg;

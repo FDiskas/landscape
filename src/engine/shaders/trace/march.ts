@@ -1,37 +1,6 @@
 /** The terrain march with its bisection, plant probe and normal. */
 export const MARCH = /* glsl */ `
 // ---------------------------------------------------------------- march
-// Integrate spindrift in the plane of travel. Larger drops follow
-// the jet down, while fine spray blows clear of the rolling face.
-void integrateSpray(vec3 p,float height,vec4 section,float range,float t,float stepKm,
-                    inout float surface,inout float spray,inout vec3 sprayPoint){
-  float radius=section.z*range;
-  if(radius<.1)return;
-  vec2 arc=vec2(section.y,height-section.w*range)/radius;
-  if(arc.x< -1.1||arc.x>3.1||arc.y< -.98||arc.y>2.85)return;
-  // Wind shears a thin fan off the tangent of the crest. Larger drops
-  // follow the curved lip and fall into the first trough.
-  float age=sat((arc.x+.62)/3.72);
-  float flight=1.06+age*(2.34-3.53*age);
-  float spread=.20+.58*age;
-  float fan=exp(-abs(arc.y-flight)/spread)*smoothstep(.0,.14,age)*(1.-smoothstep(.22,1.,age));
-  float sheet=exp(-abs(length(arc)-1.12)*8.)*smoothstep(-.75,.28,arc.x)*smoothstep(-.98,.12,arc.y);
-  float mist=(1.18*fan+.59*sheet)*smoothstep(.16,1.06,radius)*sat(windSpeed*.041);
-  mist*=smoothstep(.08,.84,arc.y)*(1.-smoothstep(1.89,2.77,arc.y));
-  if(mist<.001)return;
-  vec3 q=p-vec3(swell.x,.14,swell.y)*cloudTime*windSpeed*.00036;
-  vec3 axis=vec3(dot(q.xz,swell.xy)*.21,q.y,dot(q.xz,vec2(-swell.y,swell.x)));
-  float fp=max(t*pixelAngle,.00007);
-  vec4 wind=solidNoise(axis,.021,fp);
-  float billow=solidNoise(axis+.0014*wind.gba,.0048,fp).b;
-  float torn=smoothstep(.22,.71,.46*wind.g+.54*billow);
-  float tau=mist*(.068+.86*torn)*min(1.1,stepKm*1000./radius);
-  float opacity=(1.-spray)*(1.-exp(-tau));
-  spray+=opacity;
-  sprayPoint=mix(sprayPoint,p,opacity/max(spray,.00001));
-  surface=min(surface,.00028+.00068*age);
-}
-
 /**
  * Distance to the terrain along a ray, or -1. A reflected ray has a cone, over which rough water blurs what it shows.
  * A detailed march includes the relief and plants, and near hits probe the plants for shading (plants).
@@ -48,14 +17,14 @@ int marchSteps(bool fine){
   return isOcean>.5?min(steps*2,MARCH_LIMIT):steps;
 }
 
-float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantProbe plants,out bool wet,out float spray,out vec3 sprayPoint){
+float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantProbe plants,out bool wet){
   bool secondary=cone>0.;
   // A ray off wet rock starts among the relief that it would lose, so only water blurs what it mirrors.
   bool mirrored=secondary&&waterAt(ro.xz)>baseHeight(ro.xz);
   float blurAtStart=mirrored?distance(ro,eye):0.;
   float blurGrowth=mirrored?max(1.,cone/pixelAngle):1.;
   plants=noPlants();
-  wet=false;spray=0.;sprayPoint=vec3(0);
+  wet=false;
   float top=maxHeight+TREE_HEIGHT*1.6+.03;
   float t=0.;
   if(ro.y>top){
@@ -136,19 +105,7 @@ float traceTerrain(vec3 ro,vec3 rd,float tMax,int maxSteps,float cone,out PlantP
     float surface=secondary?1e9:pFlat.y-gaps.level;
     bool displaced=cameraAltitudeKm<.48&&s<WAVE_LIMIT_KM&&surface<.055&&surface<gaps.soil+.002;
     if(displaced){
-      vec4 section=breakerAt(p.xz);
-      float range=waveRange(p.xz);
-      float lip;
-      surface=.001*surfaceGap(section,surface*1000.,range,lip);
-      // The leading sheet is thinner than a trough. Shorten only steps
-      // close enough to jump over the lip or the air pocket beneath it.
-      if(section.z>.08&&abs(section.y)<section.z*2.35&&surface>0.
-         &&abs((pFlat.y-gaps.level)*1000.-section.w*range)<section.z*2.1)
-        surface=min(surface*.52,section.z*.000135);
-      if(section.z>.09&&range>.01&&bisections==0){
-        float height=(pFlat.y-gaps.level)*1000.;
-        integrateSpray(p,height,section,range,s,s-previous,surface,spray,sprayPoint);
-      }
+      surface-=.001*seaAt(p.xz).x*waveRange(p.xz);
     }
     wet=surface<gap;
     gap=min(surface,gap);

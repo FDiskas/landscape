@@ -11,7 +11,7 @@ import {
   EROSION_STEP,
 } from "../shaders/bake";
 import { BAKE_TREE_VOLUME } from "../shaders/bakeTree";
-import { CLOUD_SHADOW_PASS, TREE_GRID_PASS, WAVE_PASS } from "../shaders/trace";
+import { CLOUD_SHADOW_PASS, SHORE_PASS, TREE_GRID_PASS, WAVE_PASS } from "../shaders/trace";
 import { FullscreenPass } from "./fullscreenPass";
 import type { GpuDevice } from "./gpuDevice";
 
@@ -27,6 +27,7 @@ const BAKES = {
   surface: { label: "Surface", glsl: BAKE_SURFACE, formats: ["rgba16float"] },
   shadow: { label: "Shadow", glsl: BAKE_SHADOW, formats: ["r8unorm"] },
   waves: { label: "Breaking waves", glsl: WAVE_PASS, formats: ["rgba16float"] },
+  shore: { label: "Shore map", glsl: SHORE_PASS, formats: ["rgba16float"] },
   cloudShadow: { label: "Cloud shadow", glsl: CLOUD_SHADOW_PASS, formats: ["rg8unorm"] },
   noise: { label: "Noise", glsl: BAKE_NOISE_VOLUME, formats: ["rgba8unorm"] },
   tree: { label: "Tree volume", glsl: BAKE_TREE_VOLUME, formats: ["rgba8unorm"] },

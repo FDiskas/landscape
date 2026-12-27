@@ -8,7 +8,7 @@ updated: 2026-12-19
 
 ### Rule / Fact
 - Goal: renders as close to real landscape photos as possible, near and far. The user judges close-ups too. The look follows Cloud Lab (MIT); README.md credits it. Keep that credit.
-- **Do not change the open-water surface shading** (surf at the shore is separate, see [[coast-form-and-surf]]) (`waterNormal`, `shadeWater`: waves, Fresnel, absorption, foam). The user rated the water the strongest part. Haze is not part of that: water, its reflections, terrain and clouds all go through the same `airBetween`, or the lake stays dark and sharp while its shores fade (the user flagged this).
+- **Do not change the shading of lakes and rivers** (`shadeWater`: Fresnel, absorption). The user rated that water the strongest part. The sea has its own rules: [[sea-waves-and-spray]]. Haze is not part of that: water, its reflections, terrain and clouds all go through the same `airBetween`, or the lake stays dark and sharp while its shores fade (the user flagged this).
 - The user runs the dev server on port 3000. Do not start a second one.
 - `<main data-refined="true">` means the preview has converged (40 samples). Headless screenshot tests wait for it. Headless Chrome with `--headless=new --use-angle=d3d11 --enable-gpu` on its own debug port renders WebGL2 fine on the Windows dev machine.
 - Top-down debug view: `c.altitude=3&c.pitch=-1.39` (pitch in radians).

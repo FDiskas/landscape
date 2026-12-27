@@ -24,24 +24,6 @@ export const SUN_GLARE = /* glsl */ `  if(open>0.&&sunDir.y>-.02){
   }
 `;
 
-/** Colour and opacity of the spray that a ray crossed. */
-export const SPRAY_LIGHT = /* glsl */ `    vec3 q=sprayPoint-vec3(swell.x,.19,swell.y)*cloudTime*windSpeed*.00049;
-    float fp=pixelAngle*distance(sprayPoint,ro);
-    vec3 axis=vec3(dot(q.xz,swell.xy)*.26,q.y,dot(q.xz,vec2(-swell.y,swell.x)));
-    float sheet=solidNoise(axis,.018,fp).b;
-    float fine=solidNoise(axis,.0033,fp/waterDetail).a;
-    float sprayNoise=solidNoise(axis,.0017,fp/waterDetail).b;
-    float droplets=smoothstep(.33,.64,sheet*.39+fine*.32+sprayNoise*.29);
-    float cover=cloudShadow(sprayPoint);
-    float forward=pow(sat(dot(rd,sunDir)),9.);
-    float density=smoothstep(.16,.88,spray);
-    float sunlit=smoothstep(.18,.95,sheet*.48+fine*.14+.51*forward);
-    vec3 lit=overcastSky(cover)*(1.77-.92*density)+sunColor*(.029+1.26*forward*sunlit)*(.47+.53*cover)*sunRise()*vec3(1.,.88,.7);
-    float glitter=smoothstep(.39,.75,sprayNoise*.68+fine*.32);
-    lit*=.82+.28*droplets+.14*glitter;
-    float opacity=sat(spray*(.74+.34*droplets));
-`;
-
 /** Which reflections deserve a ray, and what the others show. */
 export const REFLECTION_WEIGHTS = /* glsl */ `/** Weight up to which a moving view does not follow a reflection, off a smooth surface and off a rough one, which shows no shapes. */
 const vec2 FAINT_REFLECTION=vec2(.035,.12);
@@ -119,8 +101,10 @@ export const PIXEL_RAY = /* glsl */ `  // Keep camera FOV consistent with camera
 
 /** The statistics that a pixel keeps beside its average, and whether that average is good enough. */
 export const SAMPLE_STATISTICS = /* glsl */ `// Per pixel: x spread of the samples (perceptual), y their number, z distance (km) of what the last one shows.
-// A still picture for VR has single samples, and keeps its effects (x, y and w) in their place.
+// A still picture for VR has single samples, and keeps its effects (x, y and w) in their place. So does a frame of a
+// moving view, for the speed (m/s) of what the pixel shows: x and y over the ground, w upward.
 uniform sampler2D statsTex;
+uniform bool movingPicture;
 const float ADAPTIVE_SAMPLES=12.;
 /** Error of the average, as a share of its brightness, that no longer shows. */
 const float SETTLED_ERROR=.006;

@@ -1,5 +1,6 @@
 - [shader-source-layout](shader-source-layout.md) — trace.ts joins GLSL chunks in shaders/trace/ (order = declaration order); renderer module split; how to verify a refactor. tags: trace, glsl, layout, renderer, refactor
 - [coast-form-and-surf](coast-form-and-surf.md) — cliff foot, stacks, surf, sea roughness; no trees in water or on cliffs; march artifact causes; cost. tags: coast, surf, foam, cliff, trees, march
+- [sea-waves-and-spray](sea-waves-and-spray.md) — sharp-crested travelling waves, foam that rides on the water, volumetric spray, rock contact, water speed for Play. tags: sea, waves, foam, spray, storm, play
 - [seabed-and-tides](seabed-and-tides.md) — sea floor under clear water, sand, weed, tide zones, caustics rule, ground swell, cost; WebGL coastline differs. tags: seabed, caustics, weed, tide, swell
 - [webgpu-renderer](webgpu-renderer.md) — WebGPU first, WebGL 2 fallback; GLSL to WGSL translator; live-view reconstruction; pacing; rejected march hints; how to test both. tags: webgpu, wgsl, fallback, temporal, taau, pacing
 - [shader-compile-time](shader-compile-time.md) — Trace shader compile: about 55 s on a first WebGPU visit on Windows, cost per part; D3D inlines each call site; one call per heavy function; background link; NaN normal gotcha; how to measure. tags: compile, angle, d3d, trees, performance

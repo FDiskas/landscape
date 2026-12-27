@@ -47,7 +47,9 @@ export interface WaveUpdate {
   readonly visible: boolean;
   /** Cascades to draw again now; zero when the ones on the GPU still fit. */
   readonly layers: number;
-  /** The only part of them that has to be drawn; null for all of it. */
+  /** Layers of the shore map under them to draw again now, whole: it lasts while only the waves move. */
+  readonly shoreLayers: number;
+  /** The only part of the cascades that has to be drawn; null for all of it. */
   readonly view: PlanView | null;
 }
 
@@ -73,23 +75,23 @@ export class WaveSchedule {
     const { camera, scene, time } = frame;
     const snap = (km: number) => Math.round(km / SNAP_KM) * SNAP_KM;
     const centre = [snap(camera.x), snap(camera.z)];
-    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM || !showsPatch(frame)) return { centre, visible: false, layers: 0, view };
+    if (camera.altitude >= WAVE_VISIBLE_ALTITUDE_KM || !showsPatch(frame)) return { centre, visible: false, layers: 0, shoreLayers: 0, view };
     const layers = camera.altitude >= 0.16 ? 2 : camera.altitude >= 0.06 || detail < 0.7 ? 3 : WAVE_CASCADES;
     const isMoving = this.previous?.scene === scene && this.previous.time !== time;
-    const dirty =
+    const hasNewShore =
       this.previous?.scene !== scene ||
-      this.previous.time !== time ||
       this.layers < layers ||
-      !coversView(this.drawnView, view) ||
       camera.offsetX !== this.previous.camera.offsetX ||
       camera.offsetZ !== this.previous.camera.offsetZ ||
       centre.some((km, axis) => Math.abs(km - this.centre[axis]!) > this.allowedDrift(layers));
-    if (!dirty) return { centre: this.centre, visible: true, layers: 0, view };
+    const hasNewWaves = hasNewShore || this.previous?.time !== time || !coversView(this.drawnView, view);
+    if (!hasNewWaves) return { centre: this.centre, visible: true, layers: 0, shoreLayers: 0, view };
+    // A shore drawn for a camera close by still fits, so the waves on it keep its centre.
+    if (hasNewShore) this.centre = centre;
     this.layers = layers;
     this.previous = frame;
-    this.centre = centre;
     this.drawnView = isMoving ? view : null;
-    return { centre, visible: true, layers, view: this.drawnView };
+    return { centre: this.centre, visible: true, layers, shoreLayers: hasNewShore ? layers : 0, view: this.drawnView };
   }
 
   /** The finest cascade of all is too small to stay behind. */
@@ -104,11 +106,17 @@ export class WaveSchedule {
   }
 }
 
-function createWaveArray(gl: WebGL2RenderingContext, format: number, width: number): WebGLTexture {
+interface LayeredTextureSpec {
+  readonly unit: number;
+  readonly format: number;
+  readonly width: number;
+}
+
+function createLayers(gl: WebGL2RenderingContext, { unit, format, width }: LayeredTextureSpec): WebGLTexture {
   if (gl.isContextLost()) throw new GpuContextLostError();
   const texture = gl.createTexture();
   if (!texture) throw gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, gl.getError());
-  bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, texture);
+  bindTexture(gl, unit, gl.TEXTURE_2D_ARRAY, texture);
   while (gl.getError() !== gl.NO_ERROR);
   gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, format, width, width, DESKTOP_SPACING_KM.length);
   const err = gl.getError();
@@ -123,58 +131,73 @@ function createWaveArray(gl: WebGL2RenderingContext, format: number, width: numb
   return texture;
 }
 
+/** The cascades on the GPU, with the map of the shore that their waves run over. */
+interface WaveTextures {
+  readonly waves: WebGLTexture;
+  readonly shore: WebGLTexture;
+  readonly framebuffer: WebGLFramebuffer;
+}
+
+interface LayerDraw {
+  readonly program: ShaderProgram;
+  readonly texture: WebGLTexture;
+  readonly framebuffer: WebGLFramebuffer;
+  readonly layers: number;
+  readonly uniforms: UniformValues;
+}
+
 export class WavePatch {
   private readonly placeholder: WebGLTexture;
-  private texture: WebGLTexture | null = null;
-  private framebuffer: WebGLFramebuffer | null = null;
+  private textures: WaveTextures | null = null;
   private readonly grid: WaveGrid;
   private readonly schedule: WaveSchedule;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
-    private readonly program: ShaderProgram,
+    private readonly programs: { readonly waves: ShaderProgram; readonly shore: ShaderProgram },
     private readonly config: { readonly surfaceFormat: number; readonly deviceClass: DeviceClass },
   ) {
     this.grid = waveGrid(config.deviceClass);
     this.schedule = new WaveSchedule(config.deviceClass);
-    this.placeholder = createWaveArray(gl, config.surfaceFormat, 1);
+    this.placeholder = createLayers(gl, { unit: UNIT.wave, format: config.surfaceFormat, width: 1 });
   }
 
   prepare(frame: Frame, environment: UniformValues, detail: number): UniformValues {
     const gl = this.gl;
-    const { centre, visible, layers } = this.schedule.next(frame, detail);
+    const { centre, visible, layers, shoreLayers } = this.schedule.next(frame, detail);
     const uniforms = { waveCentre: centre, waveTex: UNIT.wave };
     if (!visible) {
       if (!showsPatch(frame)) this.releaseFull();
-      bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.texture ?? this.placeholder);
+      bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, this.textures?.waves ?? this.placeholder);
       return uniforms;
     }
-    const target = this.ensureFull();
-    bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, target.texture);
-    const { width, spacingKm } = this.grid;
-    for (let layer = 0; layer < layers; layer++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target.texture, 0, layer);
-      this.program.use({
-        ...environment,
-        waveCentre: centre,
-        resolution: [width, width],
-        waveSpacing: spacingKm[layer]!,
-        surfaceTex: UNIT.surface,
-      });
-      drawInStrips(gl, target.framebuffer, width, WAVE_STRIP_ROWS);
-    }
+    const { waves, shore, framebuffer } = (this.textures ??= this.createTextures());
+    bindTexture(gl, UNIT.wave, gl.TEXTURE_2D_ARRAY, waves);
+    const shared = { ...environment, waveCentre: centre, surfaceTex: UNIT.surface };
+    this.drawLayers({ program: this.programs.shore, texture: shore, framebuffer, layers: shoreLayers, uniforms: shared });
+    bindTexture(gl, UNIT.shore, gl.TEXTURE_2D_ARRAY, shore);
+    this.drawLayers({ program: this.programs.waves, texture: waves, framebuffer, layers, uniforms: { ...shared, shoreTex: UNIT.shore } });
     return uniforms;
   }
 
-  releaseFull(): void {
-    if (this.texture) {
-      this.gl.deleteTexture(this.texture);
-      this.texture = null;
+  private drawLayers({ program, texture, framebuffer, layers, uniforms }: LayerDraw): void {
+    const { gl } = this;
+    const { width, spacingKm } = this.grid;
+    for (let layer = 0; layer < layers; layer++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, layer);
+      program.use({ ...uniforms, resolution: [width, width], waveSpacing: spacingKm[layer]!, waveLayer: layer });
+      drawInStrips(gl, framebuffer, width, WAVE_STRIP_ROWS);
     }
-    if (this.framebuffer) {
-      this.gl.deleteFramebuffer(this.framebuffer);
-      this.framebuffer = null;
+  }
+
+  releaseFull(): void {
+    if (this.textures) {
+      const { waves, shore, framebuffer } = this.textures;
+      this.gl.deleteTexture(waves);
+      this.gl.deleteTexture(shore);
+      this.gl.deleteFramebuffer(framebuffer);
+      this.textures = null;
     }
     this.schedule.reset();
   }
@@ -184,18 +207,20 @@ export class WavePatch {
     this.gl.deleteTexture(this.placeholder);
   }
 
-  private ensureFull(): { readonly texture: WebGLTexture; readonly framebuffer: WebGLFramebuffer } {
-    if (this.texture && this.framebuffer) {
-      return { texture: this.texture, framebuffer: this.framebuffer };
+  private createTextures(): WaveTextures {
+    const { gl } = this;
+    const spec = { format: this.config.surfaceFormat, width: this.grid.width };
+    const waves = createLayers(gl, { ...spec, unit: UNIT.wave });
+    try {
+      const shore = createLayers(gl, { ...spec, unit: UNIT.shore });
+      const framebuffer = gl.createFramebuffer();
+      if (framebuffer) return { waves, shore, framebuffer };
+      gl.deleteTexture(shore);
+    } catch (problem) {
+      gl.deleteTexture(waves);
+      throw problem;
     }
-    const texture = createWaveArray(this.gl, this.config.surfaceFormat, this.grid.width);
-    const framebuffer = this.gl.createFramebuffer();
-    if (!framebuffer) {
-      this.gl.deleteTexture(texture);
-      throw this.gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, this.gl.getError());
-    }
-    this.texture = texture;
-    this.framebuffer = framebuffer;
-    return { texture, framebuffer };
+    gl.deleteTexture(waves);
+    throw gl.isContextLost() ? new GpuContextLostError() : new GpuAllocationError(0, gl.getError());
   }
 }

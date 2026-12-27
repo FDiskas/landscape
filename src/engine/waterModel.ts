@@ -69,7 +69,8 @@ const WINDS = { glass: 0, breeze: 4, whitecaps: 10, gale: 19, storm: 30, powerfu
 
 export function waveTrains(wind: number, direction: number) {
   const scale = wind / 42;
-  const length = 17 + 86 * scale;
+  // A gale has had days to build its waves: they grow longer faster than the wind grows stronger.
+  const length = 17 + 86 * scale + 72 * scale * scale;
   const height = 0.00735 * wind * wind;
   return {
     wind,

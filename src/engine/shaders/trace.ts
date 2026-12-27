@@ -33,8 +33,9 @@ import { BAKE_CLOUD_SHADOW, CLOUD_SHADE } from "./trace/cloudShade";
 import { SURFACE_SHADING } from "./trace/surfaceShading";
 import { MEADOW } from "./trace/meadow";
 import { TERRAIN_SHADING } from "./trace/terrainShading";
-import { WAVES, WATER_GEOMETRY, BAKE_WAVES } from "./trace/waves";
-import { SURF } from "./trace/surf";
+import { WAVES, WATER_GEOMETRY, BAKE_SHORE, BAKE_WAVES } from "./trace/waves";
+import { SEA_FOAM } from "./trace/seaFoam";
+import { SPRAY } from "./trace/spray";
 import { SEABED } from "./trace/seabed";
 import { WATER } from "./trace/water";
 import { GLOBE } from "./trace/globe";
@@ -46,6 +47,7 @@ const SHARED = [
   AIR_CONSTANTS, FOG_CONSTANTS, CLOUD_CONSTANTS, NOISE, COAST, GROUND,
 ].join("");
 export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
+export const SHORE_PASS = SHARED + BAKE_SHORE;
 export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + GULLIES + TREE_STAND + PLANT_PLACES + BAKE_TREE_GRID;
 const ATMOSPHERE = [EARTH_MAP, WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
@@ -83,7 +85,8 @@ const SCENE = [
   SURFACE_SHADING,
   FAR_WOODS,
   TERRAIN_SHADING,
-  SURF,
+  SPRAY,
+  SEA_FOAM,
   SEABED,
   WATER,
   GLOBE,

@@ -70,8 +70,8 @@ vec3 draftWaveNormal(vec2 xz,float t){
   float range=waveRange(xz);
   if(range<=0.)return vec3(0,1,0);
   float stepKm=max(DRAFT_WAVE_STEP_KM,2.*t*pixelAngle);
-  float height=breakerAt(xz).x;
-  vec2 rise=vec2(breakerAt(xz+vec2(stepKm,0)).x,breakerAt(xz+vec2(0,stepKm)).x)-height;
+  float height=seaAt(xz).x;
+  vec2 rise=vec2(seaAt(xz+vec2(stepKm,0)).x,seaAt(xz+vec2(0,stepKm)).x)-height;
   vec2 slope=rise*range/(1000.*stepKm);
   return normalize(vec3(-slope.x,1.,-slope.y));
 }
@@ -91,9 +91,7 @@ vec4 renderView(vec3 ro,vec3 rd,float jitter){
   tMost=min(tMost,max(WAVE_LIMIT_KM,tWater+.002));
   PlantProbe plants;
   bool wet;
-  float spray;
-  vec3 sprayPoint;
-  float tGround=traceTerrain(ro,rd,tMost,DRAFT_MARCH_STEPS,0.,plants,wet,spray,sprayPoint);
+  float tGround=traceTerrain(ro,rd,tMost,DRAFT_MARCH_STEPS,0.,plants,wet);
   if(tGround>0.&&wet){tWater=tGround;tGround=-1.;}
   if(length((ro+rd*tWater).xz)>LOCAL_PATCH_LIMIT_KM)tWater=1e9;
 

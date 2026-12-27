@@ -121,15 +121,18 @@ float snowAt(vec2 xz,float ground,vec3 baked,float upness,float gully,float holl
 struct CoastCover{float bare;float beach;float wet;float earth;vec3 earthColour;};
 
 /** How much of their colour rock and sand keep while they are soaked. */
-const vec3 SOAKED_ROCK=vec3(.52,.50,.48);
+const vec3 SOAKED_ROCK=vec3(.16,.17,.18);
+/** Height (m) over the sea that the waves of this coast keep wet. */
+float waveReach(){return .45+.62*min(swell.w+.5*chop.w,6.);}
 
 /**
  * Turf thins out toward the brink, where wind, salt and falls keep the ground open, and holds nowhere on a face. The
  * rock stays wet as high as the waves and their spray reach, higher on the points than in the coves.
  */
-CoastCover coastCover(vec2 xz,Coast coast,float upness,float fp,vec4 fine){
+CoastCover coastCover(vec2 xz,Coast coast,vec3 baked,float fp,vec4 fine){
   CoastCover c=CoastCover(0.,0.,0.,0.,vec3(0));
   if(coast.share<=0.)return c;
+  float upness=baked.y;
   vec4 tufts=detailNoise(xz,.031,.43,fp);
   vec4 patches=detailNoise(xz,.12,.71,fp);
   vec4 clumps=detailNoise(xz,.0088,.27,fp);
@@ -140,8 +143,12 @@ CoastCover coastCover(vec2 xz,Coast coast,float upness,float fp,vec4 fine){
   float level=smoothstep(.60,.90,upness+(tufts.b-.48)*.34+(clumps.b-.48)*.26);
   c.bare=coast.share*(1.-turf*level);
   c.beach=coast.share*(1.-smoothstep(.22,.52,coast.hard+(tufts.g-.48)*.5))*(1.-smoothstep(1.4,3.8,coast.ground+(patches.g-.48)*5.))*smoothstep(.74,.90,upness);
-  float reached=mix(.5,1.7,coast.hard)*(.35+1.35*patches.b)+(tufts.b-.48)*2.2+(fine.a-.48)*1.4;
-  c.wet=coast.share*(1.-smoothstep(reached*.45,max(reached,.3),coast.ground));
+  // Every wave soaks the rock as high as it runs up, higher where it runs straight at the face.
+  float reached=waveReach()*(.62+.55*sat(.35-dot(baked.xz,swell.xy)))*(.72+.62*patches.b)+(tufts.b-.48)*1.3+(fine.a-.48)*.9;
+  float soaked=1.-smoothstep(reached*.72,max(reached,.3)*1.12,coast.ground);
+  // Splashes leave stains above that, which dry between the waves.
+  float stained=(1.-smoothstep(reached,reached*2.1+.4,coast.ground))*smoothstep(.50,.62,tufts.g*.5+fine.g*.3+clumps.g*.2);
+  c.wet=coast.share*max(soaked,.72*stained);
   // On the brink lie thin soil, dead stalks and low mats of plants that stand the salt.
   c.earth=coast.share*level*smoothstep(4.,9.,coast.ground+(tufts.a-.48)*6.)*(1.-c.beach);
   vec3 soil=mix(vec3(.082,.070,.054),vec3(.150,.134,.108),tufts.g*.5+clumps.b*.5)*(.72+.58*fine.a);
@@ -230,10 +237,13 @@ vec4 beddedRock(vec3 p,vec3 n,float fp){
   return cut;
 }
 
-/** Heights (m) over the sea up to which weed, then barnacles, then black lichen hold on rock that the tide wets. */
+/** Heights (m) over a sea without waves up to which weed, then barnacles, then black lichen hold on rock that the tide wets. */
 const vec3 TIDE_ZONES=vec3(.55,1.25,2.3);
 /** Depth (m) by which the light for weed has fallen to a third. */
 const float WEED_LIGHT_M=6.5;
+
+/** Where rock stands in those zones: waves that run up higher stretch them. */
+float tideHeight(float height){return height>0.?height/(1.+.24*min(swell.w,6.)):height;}
 
 /** What grows on rock by the sea, above and below the water alike. */
 struct SeaGrowth{float weed;float green;vec3 colour;};
@@ -247,7 +257,7 @@ SeaGrowth seaGrowth(vec3 p,float height,float level,float fp){
   vec4 stands=solidNoise(p,.0147,fp);
   vec4 tufts=solidNoise(p,.0038,fp);
   vec4 fine=solidNoise(p,.00083,fp);
-  float edge=height+(stands.b-.48)*1.5+(tufts.g-.48)*.7;
+  float edge=tideHeight(height)+(stands.b-.48)*1.5+(tufts.g-.48)*.7;
   float lit=exp(min(edge,0.)/WEED_LIGHT_M);
   float rooted=smoothstep(.55-.09*lit,.67-.09*lit,broad.g*.44+broad.b*.16+stands.b*.22+tufts.b*.12+fine.g*.06);
   SeaGrowth g;
@@ -271,7 +281,7 @@ vec3 coastRock(vec3 rock,vec3 p,float height,float level,float tone,float fp){
   // Up close the rock is pitted, and its pits are dark.
   vec4 pits=solidNoise(p,.00117,fp);
   washed*=tone*(.62+.52*pits.g+.30*(pits.a-.2));
-  float edge=height+(stains.b-.48)*1.9+(grain.g-.48)*.6;
+  float edge=tideHeight(height)+(stains.b-.48)*1.9+(grain.g-.48)*.6;
   float lichen=smoothstep(TIDE_ZONES.y-.2,TIDE_ZONES.y+.3,edge)*(1.-smoothstep(TIDE_ZONES.z-.5,TIDE_ZONES.z+.5,edge));
   washed*=mix(vec3(1.),vec3(.55,.55,.56),lichen*smoothstep(.40,.60,breaks.g*.6+grain.g*.4));
   float barnacles=smoothstep(TIDE_ZONES.x-.1,TIDE_ZONES.x+.2,edge)*(1.-smoothstep(TIDE_ZONES.y-.2,TIDE_ZONES.y+.2,edge))*smoothstep(.42,.58,grain.a*.6+stains.a*.4);
@@ -396,7 +406,7 @@ vec3 shadeTerrain(vec3 p,vec3 rd,float footprintDistance,bool detailed,PlantProb
   float verge=smoothstep(.0003,.0021,rel+shoreWide*.0023+shoreFine*.0012);
   float vegetation=smoothstep(-.003,.003,rel+(fine.g-.47)*.018+shoreWide*.005);
   grassCover=max(grassCover,max(alluvium*verge,vegetation*scarp*(1.-smoothstep(.0,.004,rel)))*(1.-sand)*sat(humid+wetland*.75));
-  CoastCover shore=coastCover(xz,coast,nBase.y,fp,fine);
+  CoastCover shore=coastCover(xz,coast,nBase,fp,fine);
   grassCover*=1.-shore.bare;
   // Turf ends in stands, then in clumps. A smooth edge would look airbrushed.
   float frayed=(detailNoise(xz,.0125,.87,fp).g-.48)*1.5+(detailNoise(xz,.0036,.93,fp).b-.48)*1.2;

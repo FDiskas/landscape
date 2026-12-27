@@ -18,7 +18,7 @@ describe("WaveSchedule", () => {
   test("keeps the drawn cascades and their centre for a short way on a phone", () => {
     const schedule = new WaveSchedule("mobile");
     const drawn = schedule.next(frameAt(0), COARSE_DETAIL);
-    expect(schedule.next(frameAt(0.012), COARSE_DETAIL)).toEqual({ centre: drawn.centre, visible: true, layers: 0, view: null });
+    expect(schedule.next(frameAt(0.012), COARSE_DETAIL)).toEqual({ centre: drawn.centre, visible: true, layers: 0, shoreLayers: 0, view: null });
   });
 
   test("draws them again on a phone once the camera is too far away", () => {
@@ -42,5 +42,18 @@ describe("WaveSchedule", () => {
     expect(schedule.next(frameAt(0, 1), FULL_DETAIL, ahead).layers).toBe(0);
     expect(schedule.next(frameAt(0, 1), FULL_DETAIL, turned)).toMatchObject({ layers: 4, view: null });
     expect(schedule.next(frameAt(0, 1), FULL_DETAIL, ahead).layers).toBe(0);
+  });
+
+  test("keeps the map of the shore while only the waves move", () => {
+    const schedule = new WaveSchedule("desktop");
+    expect(schedule.next(frameAt(0, 0), FULL_DETAIL).shoreLayers).toBe(4);
+    expect(schedule.next(frameAt(0, 1), FULL_DETAIL)).toMatchObject({ layers: 4, shoreLayers: 0 });
+    expect(schedule.next(frameAt(0.012, 1), FULL_DETAIL).shoreLayers).toBe(4);
+  });
+
+  test("keeps moving waves on the shore that is drawn for a camera close by", () => {
+    const schedule = new WaveSchedule("mobile");
+    const drawn = schedule.next(frameAt(0, 0), COARSE_DETAIL);
+    expect(schedule.next(frameAt(0.012, 1), COARSE_DETAIL)).toMatchObject({ centre: drawn.centre, layers: 3, shoreLayers: 0 });
   });
 });

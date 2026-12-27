@@ -6,6 +6,7 @@ import type { Frame } from "./frame";
 import type { UniformValues } from "./gl";
 import { lightningUniforms } from "./lightning";
 import type { AccumulateOptions, ImageTarget, TileResolveSpec } from "./landscapeRenderer";
+import { seaUniforms } from "./seaSpectrum";
 import type { ResolvedScene } from "./settings";
 
 /** Cloud drift (km per second of animation): a time-lapse, several times a real breeze. */
@@ -61,9 +62,11 @@ export function viewOrigin({ camera, scene }: Frame): { readonly lat: number; re
 export function environmentUniforms(frame: Frame, peakHeightKm: number) {
   const { lat, lon } = viewOrigin(frame);
   const enu = enuFrameAt(lat, lon);
+  const { scene, camera, time } = frame;
   return {
-    ...frame.scene.shading,
+    ...scene.shading,
     ...cloudLayerUniforms(frame),
+    ...seaUniforms(scene.waterModel, [camera.offsetX ?? 0, camera.offsetZ ?? 0], time),
     earthEast: enu.east,
     earthUp: enu.up,
     earthNorth: enu.north,
@@ -128,6 +131,7 @@ export function imageUniforms(target: ImageTarget, options: AccumulateOptions): 
     fullResolution: options.fullResolution ?? [target.width, target.height],
     tileOrigin: options.tileOrigin ?? [0, 0],
     stillPicture: 0,
+    movingPicture: options.live ? 1 : 0,
   };
 }
 

@@ -29,52 +29,68 @@ function drawStrips(gpu: GpuDevice, { pass, inputs, view, area, stripRows }: Str
   }
 }
 
+interface LayerDraw {
+  readonly pass: FullscreenPass;
+  readonly target: GpuTexture;
+  readonly inputs: PassInputs;
+  readonly layers: number;
+  readonly view: PlanView | null;
+}
+
 /** Breaking-wave cascades around the camera, drawn again only where they are seen and out of date. */
 export class GpuWavePatch {
   private readonly grid: WaveGrid;
   private readonly schedule: WaveSchedule;
   private readonly marginKm: number;
   private readonly placeholder: GpuTexture;
-  private cascades: GpuTexture | null = null;
+  /** The cascades, and the map of the shore that their waves run over. */
+  private textures: { readonly waves: GpuTexture; readonly shore: GpuTexture } | null = null;
 
   constructor(
     private readonly gpu: GpuDevice,
-    private readonly pass: FullscreenPass,
+    private readonly passes: Pick<BakePasses, "waves" | "shore">,
     deviceClass: DeviceClass,
   ) {
     this.grid = waveGrid(deviceClass);
     this.schedule = new WaveSchedule(deviceClass);
     this.marginKm = waveMarginKm(deviceClass);
-    this.placeholder = this.createCascades(1);
+    this.placeholder = this.createLayers("Wave placeholder", 1);
   }
 
   prepare(frame: Frame, environment: PatchEnvironment, sight: { readonly detail: number; readonly view: PlanView | null }): PassInputs {
-    const { centre, visible, layers, view } = this.schedule.next(frame, sight.detail, sight.view);
+    const { centre, visible, layers, shoreLayers, view } = this.schedule.next(frame, sight.detail, sight.view);
     const uniforms: UniformValues = { waveCentre: centre };
     if (!visible) {
       if (!showsPatch(frame)) this.release();
-      return { uniforms, textures: { waveTex: this.cascades ?? this.placeholder } };
+      return { uniforms, textures: { waveTex: this.textures?.waves ?? this.placeholder } };
     }
+    const { width } = this.grid;
+    const { waves, shore } = (this.textures ??= { waves: this.createLayers("Wave cascades", width), shore: this.createLayers("Shore map", width) });
+    const inputs = { uniforms: { ...environment.uniforms, ...uniforms }, textures: environment.textures };
+    this.drawLayers({ pass: this.passes.shore, target: shore, inputs, layers: shoreLayers, view: null });
+    const onShore = { ...inputs, textures: { ...inputs.textures, shoreTex: shore } };
+    this.drawLayers({ pass: this.passes.waves, target: waves, inputs: onShore, layers, view });
+    return { uniforms, textures: { waveTex: waves } };
+  }
+
+  private drawLayers({ pass, target, inputs, layers, view }: LayerDraw): void {
     const { width, spacingKm } = this.grid;
-    this.cascades ??= this.createCascades(width);
     for (let layer = 0; layer < layers; layer++) {
+      const waveSpacing = spacingKm[layer]!;
       drawStrips(this.gpu, {
-        pass: this.pass,
-        inputs: {
-          uniforms: { ...environment.uniforms, ...uniforms, resolution: [width, width], waveSpacing: spacingKm[layer]! },
-          textures: environment.textures,
-        },
-        view: this.cascades.levelView(0, layer),
-        area: seenRegion(view, { texels: width, spacingKm: spacingKm[layer]!, marginKm: this.marginKm }),
+        pass,
+        inputs: { ...inputs, uniforms: { ...inputs.uniforms, resolution: [width, width], waveSpacing, waveLayer: layer } },
+        view: target.levelView(0, layer),
+        area: seenRegion(view, { texels: width, spacingKm: waveSpacing, marginKm: this.marginKm }),
         stripRows: WAVE_STRIP_ROWS,
       });
     }
-    return { uniforms, textures: { waveTex: this.cascades } };
   }
 
   release(): void {
-    this.cascades?.destroy();
-    this.cascades = null;
+    this.textures?.waves.destroy();
+    this.textures?.shore.destroy();
+    this.textures = null;
     this.schedule.reset();
   }
 
@@ -83,15 +99,8 @@ export class GpuWavePatch {
     this.placeholder.destroy();
   }
 
-  private createCascades(width: number): GpuTexture {
-    return new GpuTexture(this.gpu, {
-      label: "Wave cascades",
-      format: "rgba16float",
-      width,
-      height: width,
-      layers: WAVE_CASCADES,
-      shape: "2d-array",
-    });
+  private createLayers(label: string, width: number): GpuTexture {
+    return new GpuTexture(this.gpu, { label, format: "rgba16float", width, height: width, layers: WAVE_CASCADES, shape: "2d-array" });
   }
 }
 
