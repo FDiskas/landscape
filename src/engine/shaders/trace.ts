@@ -16,6 +16,7 @@ import { FOREST } from "./trace/forest";
 import { TREE_STAND } from "./trace/treeStand";
 import { FAR_WOODS } from "./trace/farWoods";
 import { GULLIES } from "./trace/gullies";
+import { EYE_GROUND } from "./trace/eyeGround";
 import { GROUND_DETAIL } from "./trace/groundDetail";
 import { PLANT_PLACES } from "./trace/plantPlaces";
 import { PLANT_MODELS } from "./trace/plantModels";
@@ -49,6 +50,8 @@ const SHARED = [
 export const WAVE_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + WAVES + BAKE_WAVES;
 export const SHORE_PASS = SHARED + BAKE_SHORE;
 export const TREE_GRID_PASS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + GULLIES + TREE_STAND + PLANT_PLACES + BAKE_TREE_GRID;
+/** Not a pass: the functions that tell where the ground lies under the camera. */
+export const EYE_GROUND_FUNCTIONS = SHARED + LAND_COVER + FOREST + GROUND_DETAIL + GULLIES + EYE_GROUND;
 const ATMOSPHERE = [EARTH_MAP, WEATHER, SKY, CLOUDS, CLOUD_SHADE].join("");
 export const CLOUD_SHADOW_PASS = SHARED + ATMOSPHERE + BAKE_CLOUD_SHADOW;
 

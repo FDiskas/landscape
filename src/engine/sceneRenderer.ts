@@ -1,6 +1,7 @@
 import { ORBITAL_SKIP_BAKE_KM } from "./bakeLayout";
 import { cameraBasis, type CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
+import { CoastGround, eyeOutOfGround } from "./coastGround";
 import { sampleEarthDem, type EarthDem } from "./earthDem";
 import { QUALITY, showsPatch, type Frame } from "./frame";
 import { viewOrigin } from "./frameUniforms";
@@ -25,6 +26,7 @@ export abstract class SceneRenderer<StarCube> {
   protected abstract readonly terrain: TerrainBake;
   protected abstract readonly starMap: StarMapLoader<StarCube>;
   protected hasBakedTerrain = false;
+  private readonly coastGround = new CoastGround();
   private previewNeedsDetail = false;
   /** A still also draws small helper pictures, which must not drop the 16K map as the live view does. */
   private isDrawingStill = false;
@@ -86,7 +88,15 @@ export abstract class SceneRenderer<StarCube> {
   }
 
   basis(frame: Frame): CameraBasis {
-    return cameraBasis(frame.camera, this.surfaceLevelForFrame(frame));
+    return cameraBasis(frame.camera, this.surfaceLevelForFrame(frame) + this.liftOutOfCoast(frame));
+  }
+
+  /** How far (km) the eye must rise so that it does not stand inside a cliff, which the heightfield does not hold. */
+  private liftOutOfCoast(frame: Frame): number {
+    const { fields } = this.terrain;
+    if (!fields || !this.hasBakedTerrain || !showsPatch(frame)) return 0;
+    const eye = this.surfaceLevelForFrame(frame) + frame.camera.altitude;
+    return eyeOutOfGround(eye, this.coastGround.heightUnder(frame, eye, fields)) - eye;
   }
 
   /** Ensures the star map is ready for a dark-sky or orbital still export (plus 16K detail for 4K/5K on desktop). */

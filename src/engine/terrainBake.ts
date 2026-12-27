@@ -57,6 +57,11 @@ export class TerrainBake {
     return this.peak;
   }
 
+  /** The heights and rivers that the textures hold now. */
+  get fields(): WaterFields | undefined {
+    return this.installed;
+  }
+
   matches(scene: ResolvedScene): boolean {
     return scene.terrainKey === this.terrainKey;
   }
