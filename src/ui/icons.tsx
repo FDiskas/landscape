@@ -124,6 +124,13 @@ export const PlayIcon = () => (
   </Icon>
 );
 
+export const SkipIcon = () => (
+  <Icon>
+    <path d="M5 4.5v15l10.5-7.5Z" fill="currentColor" />
+    <path d="M19 5v14" strokeWidth={2.6} />
+  </Icon>
+);
+
 export const PauseIcon = () => (
   <Icon>
     <path d="M8 5v14M16 5v14" strokeWidth={2.6} />

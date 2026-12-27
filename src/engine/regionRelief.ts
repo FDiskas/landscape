@@ -13,6 +13,10 @@ export const REGION_KM = 448;
 const RECENTRE_KM = 90;
 /** From this altitude (km) down the map is made. The shader starts to show it a little lower. */
 export const REGION_PREPARE_ALTITUDE_KM = 220;
+/** Altitudes (km) between which the map gives way to the global one. */
+export const REGION_FADE_KM = { full: 60, gone: 170 } as const;
+/** Above the middle between them another map makes no visible difference. */
+const REGION_NOTICED_BELOW_KM = (REGION_FADE_KM.full + REGION_FADE_KM.gone) / 2;
 const MAP_SIZE: Readonly<Record<DeviceClass, number>> = { desktop: 2048, mobile: 1024 };
 /** Rows drawn for one frame of a moving view, so that a new map never holds the view up. */
 const LIVE_ROWS: Readonly<Record<DeviceClass, number>> = { desktop: 128, mobile: 32 };
@@ -78,6 +82,13 @@ export class RegionRelief {
   advance(frame: Frame): UniformValues {
     if (this.start(frame) && this.job) this.draw(this.job, LIVE_ROWS[this.deviceClass]);
     return this.uniforms(frame);
+  }
+
+  /** Names the map that a frame shows; null from so high up that nobody notices which. */
+  shownIn({ scene, camera }: Frame): string | null {
+    if (camera.altitude >= REGION_NOTICED_BELOW_KM) return null;
+    if (this.shown?.shapeKey !== scene.shapeKey) return "none";
+    return `${this.shown.shapeKey}|${this.shown.axes.up.join()}`;
   }
 
   dispose(): void {

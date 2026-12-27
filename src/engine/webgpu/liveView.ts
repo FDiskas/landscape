@@ -19,12 +19,22 @@ interface Picture {
   readonly track: GpuTexture;
 }
 
+/** The rays of one frame of a moving view, and how they become part of its picture. */
+interface LiveShot {
+  readonly traced: SampleAverage;
+  readonly basis: CameraBasis;
+  readonly subpixel: readonly [number, number];
+  readonly canvas: HTMLCanvasElement;
+  /** Share (0..1) by which this frame replaces the picture before it, of other land; null when it only refines it. */
+  readonly fade: number | null;
+}
+
 /** Whether both frames show the same land, be it from two patches of it. */
 function showSameLand(frame: Frame, before: Frame): boolean {
   if (frame.scene.terrainKey === before.scene.terrainKey) return true;
   const step = { from: patchOrigin(before), to: patchOrigin(frame) };
   const isAnotherPatch = step.from.latDeg !== step.to.latDeg || step.from.lonDeg !== step.to.lonDeg;
-  return isAnotherPatch && frame.scene.shapeKey === before.scene.shapeKey && isNearPatch(step);
+  return isAnotherPatch && frame.scene.shapeKey === before.scene.shapeKey && isNearPatch(step, frame.camera.altitude);
 }
 
 function cameraOf(basis: CameraBasis): string {
@@ -60,11 +70,11 @@ export class LiveView {
   advance(
     encoder: GPUCommandEncoder,
     frame: Frame,
-    view: { readonly traced: SampleAverage; readonly basis: CameraBasis; readonly subpixel: readonly [number, number]; readonly canvas: HTMLCanvasElement },
+    view: LiveShot,
   ): GpuTexture {
-    const { traced, basis, canvas } = view;
+    const { traced, basis, canvas, fade } = view;
     const [next, past] = this.picturesFor(canvas);
-    const follows = this.frame !== null && showSameLand(frame, this.frame) && performance.now() - this.drawnAt < LONGEST_GAP_MS;
+    const follows = this.frame !== null && (fade !== null || showSameLand(frame, this.frame)) && performance.now() - this.drawnAt < LONGEST_GAP_MS;
     const before =
       follows && this.basis && this.frame ? basisInPatch(this.basis, { from: patchOrigin(this.frame), to: patchOrigin(frame) }) : basis;
     this.temporal.draw(
@@ -84,6 +94,7 @@ export class LiveView {
           pastUp: before.up,
           pastTanHalfFov: before.tanHalfFov,
           hasPast: follows ? 1 : 0,
+          fade: fade ?? 0,
           isFrozen: this.shows(frame, basis) ? 1 : 0,
           elapsed: follows && this.frame ? frame.time - this.frame.time : 0,
         },

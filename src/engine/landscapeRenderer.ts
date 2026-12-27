@@ -80,6 +80,8 @@ export interface LandscapeRenderer extends GpuFences {
   readonly backend: RenderBackend;
   readonly capabilities: GpuCapabilities;
   readonly isContextLost: boolean;
+  /** Whether the moving view still fades from one land into another. */
+  readonly isFading: boolean;
   readonly maxImageSize: number;
   /** Set when live frames build on each other and work can be sent ahead; null when each piece must be awaited. */
   readonly streaming: StreamingSupport | null;

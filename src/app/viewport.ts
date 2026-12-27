@@ -53,6 +53,7 @@ import type { VrPicture } from "../engine/vr/vrPicture";
 import type { BakeOptions } from "../engine/vr/panoramaBaker";
 import { StoredVrScene } from "./storedVrScene";
 import { TerrainPatches, type PatchView } from "./terrainPatches";
+import { isWorthFlying, ViewFlight, type FlightMoment } from "./viewFlight";
 import { vrSceneUrl } from "./vrScenes";
 import { VrSafety } from "./vrSafety";
 import type { VrVisit } from "./vrVisit";
@@ -81,6 +82,8 @@ export interface ViewportListener {
   /** The clouds that the settings show are now those of another place. */
   onWeatherPlaced(settings: SceneSettings): void;
   onConverge(samples: number, total: number): void;
+  /** The view sets off to another one, or has arrived there. */
+  onFlight(isFlying: boolean): void;
   /** How far the shaders and volumes are that the view waits for; null once it can be drawn. */
   onStartUp(readiness: Readiness | null): void;
   onQualityChange(snapshot: QualitySnapshot): void;
@@ -239,6 +242,11 @@ function resolveEarthLocation(dem: EarthDem, settings: SceneSettings, camera: Ca
   return seedToEarthLocation(dem, settings.seed);
 }
 
+/** Longest time (s) that one step of a flight to another view makes up for, after a frame that took long. */
+const LONGEST_FLIGHT_STEP_S = 1;
+/** Altitude (km) at which only the shader for the planet draws. A flight needs that one too. */
+const SPACE_ALTITUDE_KM = 1_000;
+
 /** Pause (ms) after a flight step that ends the flight. */
 const ARRIVAL_DELAY_MS = 700;
 
@@ -326,6 +334,8 @@ export class ViewportController {
   private activeSettings?: SceneSettings;
   private baking = false;
   private readonly patches: TerrainPatches;
+  /** The flight to another view, and what it shows now. */
+  private flight: { readonly course: ViewFlight; moment: Pick<FlightMoment, "patchShare" | "cut"> } | null = null;
   private disposed = false;
   private earthCache: { key: string; location: EarthLocation } | null = null;
   private weatherCache: { key: string; sites: WeatherSites } | null = null;
@@ -622,6 +632,65 @@ export class ViewportController {
     }, ARRIVAL_DELAY_MS);
   }
 
+  /** Flies to another view. False when that is not possible here, or when the views are too close: the caller then shows it at once. */
+  flyTo(destination: ViewState): boolean {
+    if (!this.canFly) return false;
+    const { scene, cameraState: camera, clock: time } = this;
+    const target = this.resolveLocation(destination.settings, destination.camera);
+    const goal = placeUnder({ scene: { ...scene, earth: target }, camera: destination.camera });
+    if (!isWorthFlying(this.placeInView, goal)) return false;
+    this.setPlaying(false);
+    this.clearHeldInput();
+    clearTimeout(this.arrivalTimer);
+    const host = {
+      renderer: this.renderer,
+      resolveScene: (view: ViewState) => this.resolveCurrentScene(view.settings, view.camera),
+      hasRoom: () => !this.pacer.isFull && this.renderer.canPrepare,
+    };
+    const course = new ViewFlight(host, { settings: this.settings, camera, scene, time }, destination);
+    this.flight = { course, moment: { patchShare: this.patches.share, cut: 0 } };
+    this.settings = destination.settings;
+    this.patches.reset();
+    this.listener.onFlight(true);
+    this.touch();
+    return true;
+  }
+
+  /** Ends the flight and shows the view that it leads to. */
+  land(): CameraState {
+    if (!this.flight) return this.cameraState;
+    const { settings, camera } = this.flight.course.destination;
+    return this.setView(settings, camera);
+  }
+
+  private endFlight(): void {
+    if (!this.flight) return;
+    this.flight = null;
+    this.listener.onFlight(false);
+  }
+
+  /** Only a desktop draws fast enough to fly far, and all of its shaders must be there. */
+  private get canFly(): boolean {
+    if (this.deviceClass !== "desktop" || isHeadsetBrowser() || this.prefersCalm.matches) return false;
+    if (this.contextLost || this.vrActive || this.busy || this.baking || this.startUp || document.hidden) return false;
+    return this.renderer.isReady({ ...this.currentFrame, camera: { ...this.cameraState, altitude: SPACE_ALTITUDE_KM } });
+  }
+
+  private followFlight({ course }: NonNullable<ViewportController["flight"]>, seconds: number): void {
+    const { scene, camera, time, patchShare, cut, isOver } = course.advance(seconds);
+    if (isOver) {
+      this.land();
+      this.pendingCameraNotify = true;
+      this.scheduleUiNotify();
+      return;
+    }
+    this.flight = { course, moment: { patchShare, cut } };
+    this.clock = time;
+    this.applyPatchView({ scene, camera });
+    this.pendingCameraNotify = true;
+    this.scheduleUiNotify();
+  }
+
   private beginBake(): void {
     if (this.baking || this.cameraState.altitude >= ORBITAL_SKIP_BAKE_KM) return;
     this.baking = true;
@@ -645,6 +714,11 @@ export class ViewportController {
     // The page does not know of a place that was left a moment ago, so the places here count.
     let settings = { ...wanted, weatherPlaces: this.settings.weatherPlaces };
     if (areSettingsEqual(this.settings, settings)) return;
+    if (this.flight) {
+      this.settings = settings;
+      this.flight.course.changeSettings(settings);
+      return;
+    }
     const gradeOnly = isGradeOnlyChange(this.settings, settings);
     if (settings.time !== this.settings.time) this.clock = settings.time;
     if (isWeatherChange(this.settings, settings)) {
@@ -682,11 +756,13 @@ export class ViewportController {
       clamped.offsetZ !== this.cameraState.offsetZ;
     this.setPlaying(false);
     this.clock = settings.time;
-    if (!settingsChanged && !cameraChanged && this.activeFrame?.time === this.clock) return this.cameraState;
+    const wasFlying = this.flight !== null;
+    this.endFlight();
+    if (!wasFlying && !settingsChanged && !cameraChanged && this.activeFrame?.time === this.clock) return this.cameraState;
     this.pendingCameraNotify = false;
     this.pendingSunNotify = null;
     this.clearHeldInput();
-    const gradeOnly = settingsChanged && !cameraChanged && isGradeOnlyChange(this.settings, settings);
+    const gradeOnly = settingsChanged && !cameraChanged && !wasFlying && isGradeOnlyChange(this.settings, settings);
     this.settings = settings;
     this.cameraState = clamped;
     this.changeScene(settings, clamped);
@@ -748,7 +824,9 @@ export class ViewportController {
     const originChanged = clamped.lat !== this.cameraState.lat || clamped.lon !== this.cameraState.lon;
     this.cameraState = clamped;
     this.cameraVersion += 1;
-    if (originChanged) this.changeScene(this.settings, clamped);
+    const wasFlying = this.flight !== null;
+    this.endFlight();
+    if (originChanged || wasFlying) this.changeScene(this.settings, clamped);
     else if (!this.renderer.hasTerrain(this.scene)) this.patches.reset();
     this.touch();
     this.notifyViewListeners();
@@ -896,7 +974,8 @@ export class ViewportController {
   }
 
   private get currentFrame(): Frame {
-    return { scene: this.scene, camera: this.cameraState, time: this.clock, patchShare: this.patches.share };
+    const { patchShare, cut } = this.flight?.moment ?? { patchShare: this.patches.share, cut: 0 };
+    return { scene: this.scene, camera: this.cameraState, time: this.clock, patchShare, cut };
   }
 
   /** A picture belongs to one view: after any change it would show the wrong place. */
@@ -1349,7 +1428,7 @@ export class ViewportController {
   }
 
   private isInteracting(now: number): boolean {
-    return this.drag !== null || this.keys.size > 0 || now - this.lastInteraction < SETTLE_MS;
+    return this.flight !== null || this.drag !== null || this.keys.size > 0 || now - this.lastInteraction < SETTLE_MS;
   }
 
   private rememberFrame(frame: Frame): void {
@@ -1446,7 +1525,8 @@ export class ViewportController {
   private readonly tick = (now: number): void => {
     this.animation = 0;
     if (this.disposed || this.contextLost || document.hidden) return;
-    const dt = Math.min(0.1, (now - (this.lastTick || now)) / 1000);
+    const elapsed = (now - (this.lastTick || now)) / 1000;
+    const dt = Math.min(0.1, elapsed);
     this.lastTick = now;
     if (this.busy || this.vrActive) {
       this.scheduleTick();
@@ -1463,15 +1543,19 @@ export class ViewportController {
         this.scheduleTick();
         return;
       }
-      this.flyWithKeys(dt);
-      this.followPatches(dt);
+      if (this.flight) {
+        this.followFlight(this.flight, Math.min(LONGEST_FLIGHT_STEP_S, elapsed));
+      } else {
+        this.flyWithKeys(dt);
+        this.followPatches(dt);
+      }
       if (showsPatch(this.currentFrame) && !this.renderer.hasTerrain(this.scene)) {
         this.scheduleTick();
         return;
       }
 
       this.followStorm(now / 1000);
-      const moving = this.isInteracting(now) || this.patches.isSettling(this.currentFrame);
+      const moving = this.isInteracting(now) || this.patches.isSettling(this.currentFrame) || this.renderer.isFading;
       if (this.renderer.streaming) {
         this.drawStreamed(this.renderer.streaming, { moving, deltaSeconds: dt });
         return;
@@ -1798,7 +1882,7 @@ export class ViewportController {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType === "mouse" && event.button !== 0 && event.button !== 2) return;
+    if (this.flight || (event.pointerType === "mouse" && event.button !== 0 && event.button !== 2)) return;
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     this.lastInteraction = performance.now();
@@ -1888,7 +1972,7 @@ export class ViewportController {
   private readonly onWheel = (event: WheelEvent): void => {
     event.preventDefault();
     const deltaPx = normalizeWheelPixels(event);
-    if (Math.abs(deltaPx) < WHEEL_MIN_PX) return;
+    if (this.flight || Math.abs(deltaPx) < WHEEL_MIN_PX) return;
     const effectiveAltitude = Math.min(this.cameraState.altitude, MAX_SPEED_ALTITUDE_KM);
     const distance = -deltaPx * 0.0006 * (0.25 + effectiveAltitude * 1.5);
     this.moveCameraForward(distance);
@@ -1936,6 +2020,7 @@ export class ViewportController {
     }
     if (!MOVE_KEYS.has(event.code)) return;
     event.preventDefault();
+    if (this.flight) return;
     this.keys.add(event.code);
     this.lastInteraction = performance.now();
     this.scheduleTick();

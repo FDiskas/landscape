@@ -21,6 +21,8 @@ export interface Frame {
   readonly viewAspect?: number;
   /** How far (0..1) the baked patch of terrain shows in the place of the map of the region; 1 when left out. */
   readonly patchShare?: number;
+  /** Counts the moments at which the whole scene changed at once, so that a moving view fades from one to the other. */
+  readonly cut?: number;
   /** Lightning that strikes now; only the lens pass draws it. */
   readonly flash?: LightningFlash;
 }

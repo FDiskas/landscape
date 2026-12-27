@@ -3,12 +3,16 @@ import type { InteractionMode } from "../app/viewport";
 import { GalleryMenu, type GalleryMenuProps } from "./GalleryMenu";
 import { QualityMenu, type QualityMenuProps } from "./QualityMenu";
 import { VrButton, type VrButtonProps } from "./VrButton";
-import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SunIcon } from "./icons";
+import { CameraIcon, EyeIcon, ExpandIcon, HideIcon, LogoIcon, PauseIcon, PlayIcon, ResetIcon, ShareIcon, SkipIcon, SunIcon } from "./icons";
+
+/** The view stands still, moves in place, or is on its way to another one. */
+export type Playback = "paused" | "playing" | "flying";
 
 export interface TopBarProps {
   readonly mode: InteractionMode;
   readonly onMode: (mode: InteractionMode) => void;
-  readonly playing: boolean;
+  /** What the first button of the toolbar does now. */
+  readonly playback: Playback;
   readonly onPlay: () => void;
   readonly onResetView: () => void;
   readonly onSave: () => void;
@@ -20,6 +24,12 @@ export interface TopBarProps {
   readonly qualityMenu: QualityMenuProps;
 }
 
+const PLAY_BUTTONS: Readonly<Record<Playback, { readonly label: string; readonly hint: string; readonly icon: () => React.JSX.Element }>> = {
+  paused: { label: "Play", hint: "Play water, weather and birds (Space)", icon: PlayIcon },
+  playing: { label: "Pause", hint: "Pause water, weather and birds (Space)", icon: PauseIcon },
+  flying: { label: "Skip", hint: "Skip the flight (Space)", icon: SkipIcon },
+};
+
 const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: () => React.JSX.Element }[] = [
   { id: "look", label: "Look", hint: "Drag to look around, scroll to move", icon: EyeIcon },
   { id: "sun", label: "Sun", hint: "Drag to move the sun", icon: SunIcon },
@@ -28,7 +38,7 @@ const MODES: readonly { id: InteractionMode; label: string; hint: string; icon: 
 export const TopBar = memo(function TopBar({
   mode,
   onMode,
-  playing,
+  playback,
   onPlay,
   onResetView,
   onSave,
@@ -39,6 +49,7 @@ export const TopBar = memo(function TopBar({
   gallery,
   qualityMenu,
 }: TopBarProps) {
+  const playButton = PLAY_BUTTONS[playback];
   return (
     <header className="topbar">
       <div className="brand">
@@ -58,12 +69,12 @@ export const TopBar = memo(function TopBar({
           <button
             type="button"
             className="icon-button"
-            title={playing ? "Pause water, weather and birds (Space)" : "Play water, weather and birds (Space)"}
-            aria-label={playing ? "Pause" : "Play"}
-            aria-pressed={playing}
+            title={playButton.hint}
+            aria-label={playButton.label}
+            aria-pressed={playback === "playing"}
             onClick={onPlay}
           >
-            {playing ? <PauseIcon /> : <PlayIcon />}
+            <playButton.icon />
           </button>
           <button type="button" className="icon-button" title="Reset view (R)" aria-label="Reset view" onClick={onResetView}>
             <ResetIcon />

@@ -5,7 +5,9 @@ import { CoastGround, eyeOutOfGround } from "./coastGround";
 import { sampleEarthDem, type EarthDem } from "./earthDem";
 import { QUALITY, showsPatch, type Frame } from "./frame";
 import { viewOrigin } from "./frameUniforms";
-import type { AccumulateOptions, ImageTarget, Readiness } from "./landscapeRenderer";
+import { LandFade } from "./landFade";
+import type { AccumulateOptions, ImageTarget, PresentMode, Readiness } from "./landscapeRenderer";
+import type { RegionRelief } from "./regionRelief";
 import type { ResolvedScene } from "./settings";
 import type { StarMapLoader, StarMapState } from "./starMap";
 import type { TerrainBake } from "./terrainBake";
@@ -25,7 +27,9 @@ export abstract class SceneRenderer<StarCube> {
   abstract readonly capabilities: GpuCapabilities;
   protected abstract readonly terrain: TerrainBake;
   protected abstract readonly starMap: StarMapLoader<StarCube>;
+  protected abstract readonly region: RegionRelief;
   protected hasBakedTerrain = false;
+  private readonly landFade = new LandFade();
   private readonly coastGround = new CoastGround();
   private previewNeedsDetail = false;
   /** A still also draws small helper pictures, which must not drop the 16K map as the live view does. */
@@ -89,6 +93,21 @@ export abstract class SceneRenderer<StarCube> {
 
   basis(frame: Frame): CameraBasis {
     return cameraBasis(frame.camera, this.surfaceLevelForFrame(frame) + this.liftOutOfCoast(frame));
+  }
+
+  /** Whether the moving view still turns into other land, and so needs more pictures. */
+  get isFading(): boolean {
+    return this.landFade.isFading(performance.now());
+  }
+
+  /** Share (0..1) by which this picture replaces the one before it, while land in a moving view changes; null when it just follows. */
+  protected fadeShare(frame: Frame, mode: PresentMode): number | null {
+    if (mode === "still") {
+      this.landFade.reset();
+      return null;
+    }
+    const land = { patch: showsPatch(frame) ? frame.scene.terrainKey : null, region: this.region.shownIn(frame) };
+    return this.landFade.next({ frame, basis: this.basis(frame), land, at: performance.now() });
   }
 
   /** How far (km) the eye must rise so that it does not stand inside a cliff, which the heightfield does not hold. */

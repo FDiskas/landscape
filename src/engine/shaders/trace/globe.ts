@@ -1,5 +1,5 @@
 import { ORBITAL_SKIP_BAKE_KM } from "../../bakeLayout";
-import { REGION_KM } from "../../regionRelief";
+import { REGION_FADE_KM, REGION_KM } from "../../regionRelief";
 import { ORBITAL_ATMOSPHERE } from "./orbitalAtmosphere";
 
 /** Altitudes (km) between which the view of the baked land gives way to the one of the planet. */
@@ -12,7 +12,7 @@ ${ORBITAL_ATMOSPHERE}
 const float GLOBE_ATMO_KM=110.;
 const float GLOBE_MAX_PEAK_KM=10.5;
 // Altitudes between which the region map gives way to the global one.
-const vec2 REGION_FADE_KM=vec2(60.,170.);
+const vec2 REGION_FADE_KM=vec2(${REGION_FADE_KM.full}.,${REGION_FADE_KM.gone}.);
 // Where that map ends, as a share of its edge: a wide belt, so that no rim shows.
 const vec2 REGION_RIM=vec2(.26,.49);
 const float REGION_KM=${REGION_KM.toFixed(1)};

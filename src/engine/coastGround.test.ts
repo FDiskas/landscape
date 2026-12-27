@@ -6,6 +6,7 @@ import { CoastGround, eyeOutOfGround } from "./coastGround";
 import type { EarthDem } from "./earthDem";
 import type { Frame } from "./frame";
 import type { WaterFields } from "./hydrology";
+import type { RegionRelief } from "./regionRelief";
 import { SceneRenderer } from "./sceneRenderer";
 import { defaultSettings, resolveScene, type ResolvedScene } from "./settings";
 import type { StarMapLoader } from "./starMap";
@@ -75,6 +76,7 @@ describe("ground of a coast", () => {
 class CoastRenderer extends SceneRenderer<string> {
   readonly capabilities = {} as GpuCapabilities;
   protected readonly terrain = { fields } as TerrainBake;
+  protected readonly region = {} as RegionRelief;
   protected readonly starMap = {} as StarMapLoader<string>;
   protected override hasBakedTerrain = true;
 

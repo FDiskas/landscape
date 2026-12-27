@@ -5,6 +5,8 @@ import type { ResolvedScene } from "./settings";
 
 /** Further apart than this (km) two patches share too little land to carry a picture over. */
 const NEAR_PATCH_KM = 60;
+/** From high up more land is in view, so patches may lie this share of the altitude apart. */
+const NEAR_PATCH_PER_ALTITUDE = 0.5;
 
 /** Two patches of terrain, by the place on Earth where each has its origin. */
 export interface PatchStep {
@@ -76,9 +78,10 @@ export function travelled({ camera }: PatchCamera): number {
   return Math.hypot(camera.x, camera.z);
 }
 
-export function isNearPatch({ from, to }: PatchStep): boolean {
+/** Whether a view from this altitude (km) sees much of the same land from both patches. */
+export function isNearPatch({ from, to }: PatchStep, altitudeKm: number): boolean {
   const [east, , north] = pointInPatch([0, 0, 0], { from, to });
-  return Math.hypot(east, north) < NEAR_PATCH_KM;
+  return Math.hypot(east, north) < Math.max(NEAR_PATCH_KM, altitudeKm * NEAR_PATCH_PER_ALTITUDE);
 }
 
 /** The camera's place and axes, in the coordinates of another patch. */

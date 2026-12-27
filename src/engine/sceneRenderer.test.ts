@@ -3,6 +3,7 @@ import type { CameraBasis } from "./camera";
 import type { GpuCapabilities } from "./capabilities";
 import type { EarthDem } from "./earthDem";
 import { QUALITY, type Frame } from "./frame";
+import type { RegionRelief } from "./regionRelief";
 import { SceneRenderer } from "./sceneRenderer";
 import type { ResolvedScene } from "./settings";
 import type { StarMapLoader } from "./starMap";
@@ -34,6 +35,7 @@ class FakeStarMap {
 class NightRenderer extends SceneRenderer<string> {
   readonly capabilities = {} as GpuCapabilities;
   protected readonly terrain = {} as TerrainBake;
+  protected readonly region = {} as RegionRelief;
   protected readonly starMap = new FakeStarMap() as unknown as StarMapLoader<string>;
 
   constructor() {

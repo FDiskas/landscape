@@ -59,6 +59,8 @@ export interface ViewportHandle {
   /** True only while the current main 3D view has finished refining. */
   readonly mainRefined: boolean;
   readonly baking: boolean;
+  /** Whether the view is on its way to another one. */
+  readonly isFlying: boolean;
   /** What the first picture still waits for; null once it can be drawn, and before the renderer starts. */
   readonly startUp: Readiness | null;
 }
@@ -80,6 +82,7 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
   const [error, setError] = useState<string | null>(null);
   const [fatalWebGlError, setFatalWebGlError] = useState(false);
   const [baking, setBaking] = useState(false);
+  const [isFlying, setIsFlying] = useState(false);
   const [startUp, setStartUp] = useState<Readiness | null>(null);
   const [mainRefined, setMainRefined] = useState(false);
   const [quality, setQuality] = useState<QualitySnapshot | null>(null);
@@ -179,6 +182,7 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
           onCameraChange: (camera) => handlersRef.current.onCameraChange(camera),
           onWeatherPlaced: (settings) => handlersRef.current.onWeatherPlaced(settings),
           onQualityChange: setQuality,
+          onFlight: setIsFlying,
           onStartUp: setStartUp,
           onConverge: (samples, total) => {
             const previous = refinementRef.current;
@@ -217,6 +221,7 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
       });
     return () => {
       cancelled = true;
+      setIsFlying(false);
       created?.dispose();
     };
   }, [canvasRef, canvasKey, isWanted]);
@@ -237,6 +242,7 @@ export function useViewport({ canvasRef, view, isWanted }: ViewportRequest, hand
     refinementStore,
     mainRefined,
     baking,
+    isFlying,
     startUp,
   };
 }

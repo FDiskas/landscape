@@ -25,7 +25,7 @@ import {
 } from "./gl";
 import { GlStarCubes } from "./glStarCubes";
 import { GlTerrainTextures, type TerrainPrograms } from "./glTerrain";
-import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, TileResolveSpec } from "./landscapeRenderer";
+import type { AccumulateOptions, GpuFence, ImageTarget, LandscapeRenderer, PresentMode, TileResolveSpec } from "./landscapeRenderer";
 import { NoiseVolumeBaker, uploadBlueNoiseTable } from "./noiseTextures";
 import { SceneRenderer } from "./sceneRenderer";
 import { needsSplitTrace, SplitTrace } from "./splitTrace";
@@ -82,6 +82,9 @@ interface Programs extends TerrainPrograms {
   readonly finish: ShaderProgram;
 }
 
+/** Share of each new picture while land changes. The one before stays where it was on the canvas, so a fast view would smear if more of it were kept. */
+const FADE_SHARE = 0.3;
+
 /**
  * Owns the WebGL 2 context. Bakes terrain and noise incrementally into textures,
  * adds jittered samples to accumulation targets, and resolves them through the lens
@@ -102,7 +105,7 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
   private readonly treeBaker: TreeVolumeBaker;
   private readonly blueNoiseTable: WebGLTexture;
   private readonly earthDemTexture: WebGLTexture;
-  private readonly region: RegionRelief;
+  protected readonly region: RegionRelief;
   protected readonly starMap: StarMapLoader<WebGLTexture>;
   private readonly startupSliceBudget: number;
   onStarMapReady: (() => void) | null = null;
@@ -448,9 +451,17 @@ export class WebGlRenderer extends SceneRenderer<WebGLTexture> implements Landsc
     gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  present(target: AccumulationTarget, frame: Frame): void {
-    const { width, height } = this.gl.canvas;
+  present(target: AccumulationTarget, frame: Frame, mode: PresentMode): void {
+    const { gl } = this;
+    const { width, height } = gl.canvas;
+    if (this.fadeShare(frame, mode) !== null) {
+      // The canvas still holds the picture before.
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, FADE_SHARE);
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+    }
     this.resolve(target, frame, { framebuffer: null, width, height });
+    gl.disable(gl.BLEND);
   }
 
   /** Runs the lens pass into the canvas (no framebuffer) or into `output`. */

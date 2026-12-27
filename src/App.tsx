@@ -136,6 +136,7 @@ export function App() {
     refinementStore,
     mainRefined,
     baking,
+    isFlying,
     startUp,
   } = useViewport({ canvasRef, view: { settings, camera }, isWanted: isLive }, {
     onSunDrag,
@@ -216,6 +217,24 @@ export function App() {
     [controller],
   );
 
+  /** Flies to a view where the device can, and shows it at once where it cannot. */
+  const travelTo = useCallback(
+    (view: ViewState): void => {
+      if (!controller?.flyTo(view)) {
+        applyView(view);
+        return;
+      }
+      homeCamera.current = galleryCamera(view);
+      setPlaying(false);
+      setSettings(view.settings);
+    },
+    [applyView, controller],
+  );
+
+  const skipFlight = useCallback((): void => {
+    if (controller) setCamera(controller.land());
+  }, [controller]);
+
   useViewHistory({ settings, camera }, applyView);
 
   const changeSeed = useCallback(
@@ -267,15 +286,14 @@ export function App() {
     [controller],
   );
 
-  const applyGalleryItem = useCallback(
-    (id: string): void => {
-      const item = GALLERY.find((candidate) => candidate.id === id);
-      if (!item) return;
-      applyView(item.view);
-      setPanel(null);
-    },
-    [applyView],
-  );
+  const openGalleryItem = useCallback((id: string, open: (view: ViewState) => void): void => {
+    const item = GALLERY.find((candidate) => candidate.id === id);
+    if (!item) return;
+    open(item.view);
+    setPanel(null);
+  }, []);
+  const travelToGalleryItem = useCallback((id: string) => openGalleryItem(id, travelTo), [openGalleryItem, travelTo]);
+  const applyGalleryItem = useCallback((id: string) => openGalleryItem(id, applyView), [openGalleryItem, applyView]);
 
   const savedViewRef = useRef(savedView);
   savedViewRef.current = savedView;
@@ -283,9 +301,9 @@ export function App() {
   const applySavedView = useCallback((): void => {
     const entry = savedViewRef.current.saved;
     if (!entry) return;
-    applyView(entry.view);
+    travelTo(entry.view);
     setPanel(null);
-  }, [applyView]);
+  }, [travelTo]);
 
   const exporterRef = useRef(exporter);
   exporterRef.current = exporter;
@@ -317,12 +335,13 @@ export function App() {
   );
 
   const pause = useCallback(() => {
+    if (isFlying) skipFlight();
     if (!playing || !controller) return;
     const time = controller.snapshot().settings.time;
     controller.setPlaying(false);
     setPlaying(false);
     setSettings((current) => ({ ...current, time }));
-  }, [controller, playing]);
+  }, [controller, playing, isFlying, skipFlight]);
   const startLive = useCallback(() => setIsLive(true), []);
   const view = useMemo<ViewState>(() => ({ settings, camera }), [settings, camera]);
   const vr = useVr(controller, { view, problem: error, pause, startLive, onSceneChosen: applyGalleryItem });
@@ -340,7 +359,8 @@ export function App() {
     },
     [pause, setSplitsTrace],
   );
-  const togglePlaying = useCallback(() => (playing ? pause() : setPlaying(isLive)), [playing, pause, isLive]);
+  const togglePlaying = useCallback(() => (playing || isFlying ? pause() : setPlaying(isLive)), [playing, isFlying, pause, isLive]);
+  const playback = isFlying ? "flying" : playing ? "playing" : "paused";
   const changeWater = useCallback((change: WaterChange) => {
     setSettings((current) => {
       if (!("layer" in change)) return { ...current, ...change };
@@ -410,6 +430,10 @@ export function App() {
   }, []);
 
   const resetView = useCallback((): void => {
+    if (isFlying) {
+      skipFlight();
+      return;
+    }
     const currentCamera = cameraRef.current;
     const currentSettings = settingsRef.current;
     const currentLat = currentCamera.lat;
@@ -426,7 +450,7 @@ export function App() {
     }
     const framing = defaultCamera(currentSettings.landscape, currentSettings.seed);
     updateCamera({ ...framing, lat: currentLat, lon: currentLon });
-  }, [controller, earthDem, updateCamera]);
+  }, [controller, earthDem, updateCamera, isFlying, skipFlight]);
 
   const shortcuts: Record<string, () => void> = {
     KeyN: () => changeSeed(randomSeed()),
@@ -493,12 +517,12 @@ export function App() {
       savedView: savedView.saved,
       saving: savedView.saving,
       onToggle: toggleGallery,
-      onSelect: applyGalleryItem,
+      onSelect: travelToGalleryItem,
       onSelectSaved: applySavedView,
       onSaveCurrent: saveCurrentToGallery,
       onImageError: onGalleryImageError,
     }),
-    [panel, thumbnails.gallery, savedView.saved, savedView.saving, toggleGallery, applyGalleryItem, applySavedView, saveCurrentToGallery, onGalleryImageError],
+    [panel, thumbnails.gallery, savedView.saved, savedView.saving, toggleGallery, travelToGalleryItem, applySavedView, saveCurrentToGallery, onGalleryImageError],
   );
 
   const rendererInfo = useMemo(
@@ -606,7 +630,7 @@ export function App() {
         <TopBar
           mode={mode}
           onMode={setMode}
-          playing={playing}
+          playback={playback}
           onPlay={togglePlaying}
           onResetView={resetView}
           onSave={openExport}

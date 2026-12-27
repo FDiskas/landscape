@@ -3,7 +3,7 @@ name: terrain-patches-in-flight
 description: How flight goes on while the next terrain patch bakes, the region map that shows the same land from high up, and what was measured or rejected
 keywords: [flight, freeze, stutter, recentre, patch, region map, regionRelief, terrainPatches, patchShare, descent, performance, startup]
 source: user performance request, Dec 2026
-updated: 2026-12-22
+updated: 2026-12-27
 ---
 
 ### Rule / Fact
@@ -11,6 +11,7 @@ updated: 2026-12-22
 - `Frame.patchShare` (0..1) says how far the baked patch shows. At 0 the globe is drawn from the region map. `showsPatch(frame)` is the one test for "needs baked terrain".
 - `engine/regionRelief.ts` draws a 448 km map with the same `BAKE_TERRAIN` program (`regional: 1`), so land from high up and near matches. It lies in the rows below the Earth map in one texture, because WebGPU has no texture slot left.
 - The region map fades in from 170 to 60 km altitude. Live frames draw 128 rows each (`advance`), stills finish it at once (`complete`).
+- New land fades in over the old land ([[gallery-flight]]).
 - A jump, preset or setting change still waits for its own patch (`TerrainPatches.reset`).
 
 ### Why

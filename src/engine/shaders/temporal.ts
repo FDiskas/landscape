@@ -20,6 +20,8 @@ uniform float tanHalfFov, pastTanHalfFov, hasPast;
 uniform float isFrozen;
 // Time (s) of the scene since the earlier picture.
 uniform float elapsed;
+// Share of this frame while the land in view turns into other land; zero when both pictures show the same.
+uniform float fade;
 layout(location=0) out vec4 light;
 // x distance (km) of what the pixel shows, y how many frames it is built from.
 layout(location=1) out vec4 track;
@@ -38,6 +40,9 @@ const float STANDING_SHIFT=.0005;
 /** Frames kept of moving water, whose glints do not run along with it, and the speed (m/s) from which it counts as moving. */
 const float MEMORY_ON_WATER=7.;
 const float MOVING_WATER=.4;
+/** While land changes: ground this far off (km) whose distance differs by this much (km) has come over the horizon. */
+const vec2 FAR_GROUND=vec2(150.,400.);
+const vec2 OTHER_GROUND=vec2(8.,30.);
 /** Fall-off of a ray's weight with its distance from the pixel, in traced pixels (alone, and with earlier frames) and in picture pixels. */
 const float SOFT_RECONSTRUCTION=1.7;
 const float RECONSTRUCTION=4.;
@@ -121,12 +126,16 @@ void main(){
   bool inside=hasPast>0.&&all(greaterThan(before.xy,vec2(0)))&&all(lessThan(before.xy,vec2(1)));
   float memory=0.;
   vec4 old=fresh;
+  float fadeHere=1.;
   if(inside){
     vec2 pastSeen=textureLod(pastTrack,before.xy,0.).xy;
     memory=pastSeen.y;
     old=sharpPast(before.xy);
     old.rgb=compress(old.rgb);
     float shift=distance(before.xy,uv);
+    // Earlier light would be stretched over ground that just came into view.
+    float risen=smoothstep(FAR_GROUND.x,FAR_GROUND.y,min(pastSeen.x,before.z))*smoothstep(OTHER_GROUND.x,OTHER_GROUND.y,abs(pastSeen.x-before.z));
+    fadeHere=mix(fade,1.,risen);
     // What stood in place cannot have come out from behind something else.
     float moved=smoothstep(SAME_GROUND,4.*SAME_GROUND,abs(pastSeen.x-before.z)/before.z)*smoothstep(0.,STANDING_SHIFT,shift);
     memory*=1.-moved;
@@ -135,7 +144,7 @@ void main(){
     memory=min(memory,mix(LONGEST_MEMORY,MEMORY_ON_WATER,runs));
     moved=max(moved,.6*runs);
     vec4 reach=mix(LOOSE_CLIP,TIGHT_CLIP,moved)*deviation+.004;
-    vec4 kept=isFrozen>0.?old:clamp(old,min(mean-reach,fresh),max(mean+reach,fresh));
+    vec4 kept=isFrozen>0.||fade>0.?old:clamp(old,min(mean-reach,fresh),max(mean+reach,fresh));
     float changed=length((old-kept).rgb)/(.02+length(deviation.rgb)+.25*length(mean.rgb));
     memory=min(memory,mix(LONGEST_MEMORY,MEMORY_AFTER_CHANGE,sat(changed*2.)));
     old=kept;
@@ -145,7 +154,7 @@ void main(){
   float sharp=sat(memory/FRAMES_FOR_SHARP);
   fresh=mix(mean,fresh,sharp);
   evidence=mix(1.,max(evidence,.04),sharp);
-  float share=evidence/(memory+evidence);
+  float share=fade>0.?fadeHere:evidence/(memory+evidence);
   vec4 blended=mix(old,fresh,share);
   light=vec4(expand(blended.rgb),blended.a);
   track=vec4(middleDistance,min(memory+evidence,LONGEST_MEMORY),0.,0.);

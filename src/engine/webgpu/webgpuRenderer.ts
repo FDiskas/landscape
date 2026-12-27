@@ -121,7 +121,7 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
   private readonly treeTiles: TreeAtlasDimensions;
   private readonly blueNoise: GpuTexture;
   private readonly earthDemTexture: GpuTexture;
-  private readonly region: RegionRelief;
+  protected readonly region: RegionRelief;
   private readonly waves: GpuWavePatch;
   private readonly treeGrid: GpuTreeGrid;
   private readonly cloudShadow: GpuCloudShadow;
@@ -466,16 +466,17 @@ export class WebGpuRenderer extends SceneRenderer<GpuTexture> implements Landsca
       this.display = new GpuTexture(this.gpu, { label: "Display", format: DISPLAY_FORMAT, width, height });
     }
     const { display } = this;
+    const fade = this.fadeShare(frame, mode);
     this.gpu.submit((encoder) => {
-      const picture = mode === "live" ? this.advanceLiveView(encoder, target, frame) : this.stillPicture(encoder, target, frame);
+      const picture = mode === "live" ? this.advanceLiveView(encoder, target, { frame, fade }) : this.stillPicture(encoder, target, frame);
       this.drawFinish(encoder, frame, { picture, target, output: display });
       this.showDisplay(encoder, display);
     });
   }
 
-  private advanceLiveView(encoder: GPUCommandEncoder, target: GpuImageTarget, frame: Frame): GpuTexture {
+  private advanceLiveView(encoder: GPUCommandEncoder, target: GpuImageTarget, { frame, fade }: { readonly frame: Frame; readonly fade: number | null }): GpuTexture {
     const subpixel = subpixelOffset(this.liveView.frameNumber);
-    return this.liveView.advance(encoder, frame, { traced: target.latest, basis: this.basis(frame), subpixel, canvas: this.canvas });
+    return this.liveView.advance(encoder, frame, { traced: target.latest, basis: this.basis(frame), subpixel, canvas: this.canvas, fade });
   }
 
   /** The average, helped by the moving view that came before it while it has few samples. */

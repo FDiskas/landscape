@@ -50,6 +50,10 @@ test("the basis of an unmoved patch is returned as it is", () => {
 });
 
 test("patches count as near only while they share land", () => {
-  expect(isNearPatch(THERE)).toBe(true);
-  expect(isNearPatch({ from: FROM, to: { latDeg: 48, lonDeg: 8 } })).toBe(false);
+  expect(isNearPatch(THERE, 1)).toBe(true);
+  expect(isNearPatch({ from: FROM, to: { latDeg: 48, lonDeg: 8 } }, 1)).toBe(false);
+});
+
+test("patches further apart count as near from high up", () => {
+  expect(isNearPatch({ from: FROM, to: { latDeg: 48, lonDeg: 8 } }, 1000)).toBe(true);
 });
